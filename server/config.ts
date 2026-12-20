@@ -1,0 +1,34 @@
+// Deployment configuration only: where the server listens, where its data and
+// mounts are, and its secrets. Everything about your network (machines,
+// sites, metrics, the LAN) is in data/settings.json, see settings.ts.
+
+const env = process.env;
+
+function list(value: string | undefined, fallback: string[]): string[] {
+  return value ? value.split(",").map((s) => s.trim()).filter(Boolean) : fallback;
+}
+
+export const CONFIG = {
+  listenHost: env.HOLONET_LISTEN_HOST ?? "127.0.0.1",
+  port: Number(env.HOLONET_PORT ?? 8095),
+  /** File with a Grafana service account token (read-only alerts). */
+  grafanaTokenFile: env.HOLONET_GRAFANA_TOKEN_FILE ?? "",
+  /** vulnwatch API tokens: the read one (CVE details) and the VEX one ("not applicable" statements). */
+  vulnwatchTokenFile: env.HOLONET_VULNWATCH_TOKEN_FILE ?? "",
+  vulnwatchVexTokenFile: env.HOLONET_VULNWATCH_VEX_TOKEN_FILE ?? "",
+  /** Bearer token the hooks on other machines send. */
+  hookToken: env.HOLONET_HOOK_TOKEN ?? "",
+  /** Claude Code config dirs whose sessions/ registry is read. */
+  claudeDirs: list(env.HOLONET_CLAUDE_DIRS, [`${env.HOME}/.claude`, `${env.HOME}/.claude-rc`]),
+  /** /proc of the machine the registries belong to (mounted at /host/proc in Docker). */
+  procDir: env.HOLONET_PROC_DIR ?? "/proc",
+  dataDir: env.HOLONET_DATA_DIR ?? "./data",
+  webDir: env.HOLONET_WEB_DIR ?? "./web/dist",
+  refreshMs: 20_000,
+  routeRefreshMs: 120_000,
+  lanRefreshMs: 15 * 60_000,
+  /** Hook sessions with no event for this long are shown as offline... */
+  hookOfflineMs: 6 * 3600_000,
+  /** ...and dropped after this long. */
+  hookForgetMs: 24 * 3600_000,
+};

@@ -1,0 +1,390 @@
+// holonet server: JSON API, server-sent events, hook intake and the static web client.
+
+import { createReadStream, existsSync, statSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
+import { timingSafeEqual } from "node:crypto";
+import { createGzip, gzipSync } from "node:zlib";
+import type { HoloState } from "../shared/types.ts";
+import { CONFIG } from "./config.ts";
+import { makePatch, stableKey } from "./patch.ts";
+import { applyHook, loadHookSessions } from "./sessions.ts";
+import { loadSettings, saveSettings, settings } from "./settings.ts";
+import { loadEvents, loadLan, refreshInfra, refreshLan, refreshRoutes, refreshSessions, snapshot } from "./state.ts";
+import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
+import { accountsExist, audit, login, logout, sessionUser } from "./auth.ts";
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".json": "application/json",
+  ".woff2": "font/woff2",
+};
+const COMPRESSIBLE = new Set([".html", ".js", ".css", ".svg", ".json"]);
+const TICK_MS = 15_000;
+
+const webRoot = resolve(CONFIG.webDir);
+const streams = new Set<ServerResponse>();
+/** What every open stream has been told so far. */
+let sent: HoloState | null = null;
+let sentKey = "";
+
+const wantsGzip = (req: IncomingMessage) => /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
+
+function json(req: IncomingMessage, res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  const headers: Record<string, string> = { "Content-Type": "application/json", "Cache-Control": "no-store", Vary: "Accept-Encoding" };
+  if (text.length > 1024 && wantsGzip(req)) {
+    res.writeHead(status, { ...headers, "Content-Encoding": "gzip" });
+    res.end(gzipSync(text));
+    return;
+  }
+  res.writeHead(status, headers);
+  res.end(text);
+}
+
+/** Sends the open streams what changed, if anything did. */
+function push(): void {
+  if (!streams.size) return;
+  const next = snapshot();
+  const key = stableKey(next);
+  if (key === sentKey) return;
+  const patch = makePatch(sent, next);
+  sent = next;
+  sentKey = key;
+  const message = `event: patch\ndata: ${JSON.stringify(patch)}\n\n`;
+  for (const res of streams) res.write(message);
+}
+
+function tick(): void {
+  if (!streams.size) return;
+  const { generatedAt, sources } = snapshot();
+  const message = `event: tick\ndata: ${JSON.stringify({ generatedAt, sources })}\n\n`;
+  for (const res of streams) res.write(message);
+}
+
+function openStream(req: IncomingMessage, res: ServerResponse): void {
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+  // Everyone shares one baseline: a new client gets the state the next patch applies to.
+  if (!sent || !streams.size) {
+    sent = snapshot();
+    sentKey = stableKey(sent);
+  }
+  res.write(`retry: 3000\ndata: ${JSON.stringify(sent)}\n\n`);
+  streams.add(res);
+  req.on("close", () => streams.delete(res));
+}
+
+function tokenOk(req: IncomingMessage): boolean {
+  if (!CONFIG.hookToken) return false;
+  const given = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
+  const want = Buffer.from(CONFIG.hookToken);
+  return given.length === want.length && timingSafeEqual(given, want);
+}
+
+/** The Host header without port or IPv6 brackets. */
+const hostName = (req: IncomingMessage) =>
+  String(req.headers.host ?? "")
+    .toLowerCase()
+    .replace(/^\[([^\]]+)\](:\d+)?$/, "$1")
+    .replace(/:\d+$/, "");
+
+/** Names that always reach the server, whatever the settings say (so a bad save cannot lock you out). */
+const alwaysAllowed = (name: string) => name === "localhost" || name === "127.0.0.1" || name === CONFIG.listenHost.toLowerCase();
+
+/**
+ * True when the Host header names this server: anything else gets 421, so a
+ * web page on another name cannot read the state through DNS rebinding.
+ */
+function hostAllowed(req: IncomingMessage, names = settings().allowedHosts): boolean {
+  const host = hostName(req);
+  return alwaysAllowed(host) || names.includes(host);
+}
+
+/**
+ * Saves come only from holonet's own page: the browser sends an Origin with
+ * the same host it is talking to, and a custom header no other site can add
+ * without a CORS preflight this server never answers.
+ */
+function writeAllowed(req: IncomingMessage): boolean {
+  if (req.headers["x-holonet-write"] !== "1") return false;
+  if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return false;
+  try {
+    return new URL(String(req.headers.origin)).host.toLowerCase() === String(req.headers.host ?? "").toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Changes need holonet's own page (writeAllowed) and a logged-in user. Answers
+ * the request and returns null when either is missing.
+ */
+function writer(req: IncomingMessage, res: ServerResponse): string | null {
+  if (!writeAllowed(req)) {
+    json(req, res, 403, { error: "only accepted from holonet's own page" });
+    return null;
+  }
+  const user = sessionUser(req);
+  if (!user) {
+    json(req, res, 401, accountsExist()
+      ? { error: "log in to change anything", login: true }
+      : { error: "no accounts yet: create one on the server with node server/auth.ts set-password <user>", login: true, noAccounts: true });
+    return null;
+  }
+  return user;
+}
+
+async function handleLogin(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (!writeAllowed(req)) return json(req, res, 403, { error: "only accepted from holonet's own page" });
+  let body: { user?: unknown; password?: unknown };
+  try {
+    body = JSON.parse(await readBody(req, 4 * 1024));
+  } catch {
+    return json(req, res, 400, { error: "bad json" });
+  }
+  const result = await login(String(body.user ?? ""), String(body.password ?? ""), res);
+  if (result.ok) return json(req, res, 200, { user: result.user });
+  if (result.retryAfter) res.setHeader("Retry-After", String(result.retryAfter));
+  json(req, res, result.status, { error: result.error, retryAfter: result.retryAfter });
+}
+
+async function handleSettings(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const user = writer(req, res);
+  if (!user) return;
+  let body: unknown;
+  try {
+    body = JSON.parse(await readBody(req, 256 * 1024));
+  } catch {
+    return json(req, res, 400, { error: "bad json" });
+  }
+  // never save a list of names that would shut out the page doing the saving
+  const names = (body as { allowedHosts?: unknown })?.allowedHosts;
+  if (Array.isArray(names) && !hostAllowed(req, names.map((n) => String(n).toLowerCase().trim()))) {
+    return json(req, res, 400, { error: `allowedHosts must keep "${hostName(req)}", the name you are using now` });
+  }
+  const before = settings();
+  const result = saveSettings(body);
+  if (!result.ok) return json(req, res, result.status, { error: result.error, settings: result.settings });
+  console.log(`settings saved by ${user}: rev ${result.settings.rev}`);
+  audit(user, "settings_saved", { rev: result.settings.rev, changed: (Object.keys(result.settings) as (keyof typeof before)[]).filter((k) => k !== "rev" && JSON.stringify(before[k]) !== JSON.stringify(result.settings[k])) });
+  json(req, res, 200, { ok: true, settings: result.settings });
+  // refresh what depends on what changed, then tell every open page
+  const changed = (k: keyof typeof before) => JSON.stringify(before[k]) !== JSON.stringify(result.settings[k]);
+  const jobs: Promise<void>[] = [];
+  if (changed("hosts") || changed("prometheusUrl") || changed("grafanaUrl") || changed("extraUnits") || changed("factions")) jobs.push(refreshInfra());
+  if (changed("routes")) jobs.push(refreshRoutes());
+  if (changed("localHost")) refreshSessions();
+  if (changed("lanCidr")) jobs.push(refreshLan());
+  push();
+  await Promise.allSettled(jobs);
+  push();
+}
+
+async function readBody(req: IncomingMessage, limit: number): Promise<string> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > limit) throw new Error("too large");
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function handleHook(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (!tokenOk(req)) return json(req, res, 401, { error: "unauthorized" });
+  let body: unknown;
+  try {
+    body = JSON.parse(await readBody(req, 64 * 1024));
+  } catch {
+    return json(req, res, 400, { error: "bad json" });
+  }
+  const error = applyHook(body);
+  if (error) return json(req, res, 400, { error });
+  refreshSessions();
+  push();
+  json(req, res, 200, { ok: true });
+}
+
+function vulnFailure(req: IncomingMessage, res: ServerResponse, err: unknown): void {
+  if (res.headersSent) return void res.destroy();
+  if (err instanceof VulnError) return json(req, res, err.status, { error: err.message });
+  console.error("vulnwatch call failed:", err);
+  json(req, res, 502, { error: "vulnwatch did not answer" });
+}
+
+async function handleVulns(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  const host = url.searchParams.get("host") ?? "";
+  const container = url.searchParams.get("container") ?? "";
+  if (!host || !container) return json(req, res, 400, { error: "host and container are required" });
+  json(req, res, 200, await vulnDetails(host, container));
+}
+
+/** "Not applicable" marks: same protection as settings saves (holonet's own page only). */
+async function handleVex(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const user = writer(req, res);
+  if (!user) return;
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(await readBody(req, 8 * 1024));
+  } catch {
+    return json(req, res, 400, { error: "bad json" });
+  }
+  if (req.method === "DELETE") {
+    const details = await unmark(String(body.id ?? ""), String(body.host ?? ""), String(body.container ?? ""));
+    console.log(`vex statement removed by ${user} for ${details.host}/${details.container}`);
+    audit(user, "vex_unmarked", { statement: String(body.id ?? ""), host: details.host, container: details.container });
+    return json(req, res, 200, details);
+  }
+  const request = markRequest(body);
+  if (typeof request === "string") return json(req, res, 400, { error: request });
+  const details = await mark(request, user);
+  console.log(`vex: ${request.vulnerability} in ${request.package} marked not applicable by ${user} for ${request.host}/${request.container} (${request.scope})`);
+  audit(user, "vex_marked", { vulnerability: request.vulnerability, package: request.package, host: request.host, container: request.container, scope: request.scope, justification: request.justification, note: request.impact_statement || undefined });
+  json(req, res, 200, details);
+}
+
+function serveStatic(req: IncomingMessage, res: ServerResponse): void {
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname);
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain" }).end("bad url");
+    return;
+  }
+  let file = resolve(join(webRoot, path));
+  const rel = relative(webRoot, file);
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    res.writeHead(403).end();
+    return;
+  }
+  if (!existsSync(file) || statSync(file).isDirectory()) file = join(webRoot, "index.html");
+  if (!existsSync(file)) {
+    res.writeHead(404, { "Content-Type": "text/plain" }).end("web client not built: run npm run build");
+    return;
+  }
+  const ext = extname(file);
+  const immutable = file.startsWith(join(webRoot, "assets") + "/");
+  const gzip = COMPRESSIBLE.has(ext) && wantsGzip(req);
+  res.writeHead(200, {
+    "Content-Type": MIME[ext] ?? "application/octet-stream",
+    "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+    "X-Content-Type-Options": "nosniff",
+    Vary: "Accept-Encoding",
+    ...(gzip ? { "Content-Encoding": "gzip" } : {}),
+  });
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  const stream = createReadStream(file);
+  stream.on("error", () => res.destroy());
+  (gzip ? stream.pipe(createGzip()) : stream).pipe(res);
+}
+
+function route(req: IncomingMessage, res: ServerResponse): void {
+  const url = req.url ?? "/";
+  if (req.method === "GET" && url === "/healthz") return json(req, res, 200, { ok: true });
+  if (!hostAllowed(req)) {
+    res.writeHead(421, { "Content-Type": "text/plain" }).end("unknown host");
+    return;
+  }
+  if (req.method === "GET" && url === "/api/state") return json(req, res, 200, snapshot());
+  if (req.method === "GET" && url === "/api/stream") return openStream(req, res);
+  if (req.method === "GET" && url === "/api/settings") return json(req, res, 200, settings());
+  if (req.method === "GET" && url === "/api/me") return json(req, res, 200, { user: sessionUser(req), accounts: accountsExist() });
+  if (req.method === "POST" && url === "/api/login") {
+    handleLogin(req, res).catch((err) => {
+      console.error("login failed:", err);
+      if (!res.headersSent) json(req, res, 500, { error: "internal" });
+    });
+    return;
+  }
+  if (req.method === "POST" && url === "/api/logout") {
+    if (!writeAllowed(req)) return json(req, res, 403, { error: "only accepted from holonet's own page" });
+    logout(req, res);
+    return json(req, res, 200, { user: null });
+  }
+  if (req.method === "PUT" && url === "/api/settings") {
+    handleSettings(req, res).catch((err) => {
+      console.error("settings save failed:", err);
+      if (!res.headersSent) json(req, res, 500, { error: "internal" });
+    });
+    return;
+  }
+  if (req.method === "GET" && url.startsWith("/api/vulns?")) {
+    handleVulns(req, res, new URL(url, "http://x")).catch((err) => vulnFailure(req, res, err));
+    return;
+  }
+  if ((req.method === "POST" || req.method === "DELETE") && url === "/api/vex") {
+    handleVex(req, res).catch((err) => vulnFailure(req, res, err));
+    return;
+  }
+  if (req.method === "POST" && url === "/api/hook") {
+    handleHook(req, res).catch(() => {
+      if (!res.headersSent) json(req, res, 500, { error: "internal" });
+      else res.destroy();
+    });
+    return;
+  }
+  if (req.method === "GET" || req.method === "HEAD") return serveStatic(req, res);
+  res.writeHead(405).end();
+}
+
+const server = createServer((req, res) => {
+  try {
+    route(req, res);
+  } catch (err) {
+    // One bad request must never take the server down.
+    console.error("request failed:", req.method, req.url, err);
+    if (!res.headersSent) res.writeHead(500, { "Content-Type": "text/plain" }).end("internal error");
+    else res.destroy();
+  }
+});
+
+function loop(fn: () => Promise<void> | void, everyMs: number, firstAfterMs = 0): void {
+  const run = async () => {
+    try {
+      await fn();
+    } catch (err) {
+      console.error("refresh failed:", err);
+    } finally {
+      push();
+      setTimeout(run, everyMs);
+    }
+  };
+  if (firstAfterMs) setTimeout(run, firstAfterMs);
+  else void run();
+}
+
+function shutdown(signal: string): void {
+  // everything is already on disk: every change is appended as it happens
+  console.log(`${signal}: closing`);
+  for (const res of streams) res.end();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+
+loadSettings();
+loadEvents();
+loadHookSessions();
+loop(refreshSessions, 3_000);
+loop(refreshInfra, CONFIG.refreshMs);
+loop(refreshRoutes, CONFIG.routeRefreshMs);
+loadLan();
+// the scan is gentle but not free: let the rest settle first
+loop(refreshLan, CONFIG.lanRefreshMs, 10_000);
+setInterval(tick, TICK_MS);
+
+server.listen(CONFIG.port, CONFIG.listenHost, () => {
+  console.log(`holonet listening on http://${CONFIG.listenHost}:${CONFIG.port}`);
+  if (!CONFIG.hookToken) console.log("HOLONET_HOOK_TOKEN not set: /api/hook rejects every request");
+});

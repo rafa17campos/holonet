@@ -1,0 +1,379 @@
+// Shapes exchanged between the holonet server and the web client.
+
+export type HostId = string;
+
+/** Visual faction a container is drawn as. */
+export type Faction =
+  | "protocol" // user-facing apps
+  | "astromech" // data and storage
+  | "probe" // monitoring and observability
+  | "trooper" // edge, proxies, tunnels, security
+  | "hunter" // scrapers and downloaders
+  | "bb8" // the Hermes agent
+  | "jawa"; // anything unclassified
+
+export interface Vulns {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  fixableCritical: number;
+  fixableHigh: number;
+}
+
+export interface Container {
+  host: HostId;
+  name: string;
+  image: string;
+  tag: string;
+  status: string; // running, exited, restarting, ...
+  faction: Faction;
+  stack: string | null;
+  update: { tag: string; kind: string } | null;
+  vulns: Vulns | null;
+  /** A host process checked over HTTP rather than a Docker container. */
+  process?: boolean;
+  busy?: boolean;
+}
+
+/** How bad an alert is, from its `severity` label. */
+export type AlertLevel = "critical" | "warning" | "info";
+
+export interface Alert {
+  /** All labels of the instance; stable while it fires. */
+  id: string;
+  name: string;
+  host: HostId | null;
+  severity: string;
+  level: AlertLevel;
+  state: string; // Alerting, Pending
+  summary: string;
+  since: string | null;
+}
+
+export interface HostState {
+  id: HostId;
+  /** null when no exporter reports on this host. */
+  up: boolean | null;
+  cpu: number | null; // 0..1
+  mem: number | null; // 0..1
+  disk: number | null; // 0..1, fullest real filesystem
+  uptimeS: number | null;
+  gpu: { load: number | null; tempC: number | null } | null;
+  tunnelConnections: number | null;
+  containers: Container[];
+  alerts: Alert[];
+}
+
+export type SessionState = "busy" | "idle" | "waiting" | "offline" | "ended";
+
+export interface Session {
+  key: string;
+  host: HostId;
+  source: "registry" | "hook";
+  id: string;
+  name: string;
+  project: string;
+  kind: string; // interactive, bg, ...
+  entrypoint: string | null;
+  /** true = reachable through Remote Control; null = unknown. */
+  rc: boolean | null;
+  state: SessionState;
+  stateSince: number | null; // epoch ms
+  startedAt: number | null;
+  mission: string | null; // first prompt
+  lastPrompt: string | null;
+  message: string | null; // last notification (what it waits for)
+  pr: { number: number; url: string; repo: string } | null;
+  version: string | null;
+}
+
+export interface Route {
+  url: string;
+  host: HostId | "edge";
+  ok: boolean | null;
+  /** TLS answered by someone else (ISP blocking of Cloudflare IPs during football). */
+  blocked: boolean;
+  status: number | null;
+  ms: number | null;
+  error: string | null;
+  checkedAt: number | null;
+}
+
+export type EventKind =
+  | "session_started"
+  | "session_ended"
+  | "session_done"
+  | "session_waiting"
+  | "container_down"
+  | "container_up"
+  | "container_new"
+  | "container_gone"
+  | "update_available"
+  | "vulns_up"
+  | "vulns_down"
+  | "host_down"
+  | "host_up"
+  | "route_down"
+  | "route_up"
+  | "blockade_start"
+  | "blockade_end"
+  | "alert_firing"
+  | "alert_resolved"
+  | "tunnel_down"
+  | "tunnel_up"
+  | "lan_new";
+
+export interface HoloEvent {
+  at: number;
+  kind: EventKind;
+  host: HostId | null;
+  subject: string;
+  detail?: string;
+  /** For alert events: how bad it is. */
+  level?: AlertLevel;
+}
+
+/** What a device on the home LAN looks like it is. */
+export type LanKind =
+  | "router"
+  | "network" // access points, switches, repeaters
+  | "server"
+  | "nas"
+  | "vm"
+  | "pc"
+  | "phone"
+  | "tv"
+  | "speaker"
+  | "printer"
+  | "camera"
+  | "iot"
+  | "unknown";
+
+/** What a device most likely is; the client words it. */
+export type LanWhat =
+  | "router"
+  | "network_gear"
+  | "hyperv_vm"
+  | "printer"
+  | "nas"
+  | "home_assistant"
+  | "cast_tv"
+  | "airplay_tv"
+  | "tv_or_phone"
+  | "sonos"
+  | "echo"
+  | "amazon_device"
+  | "spotify_speaker"
+  | "iphone"
+  | "alarm"
+  | "camera"
+  | "smart_home"
+  | "windows_pc"
+  | "linux"
+  | "mac"
+  | "private_mac"
+  | "computer"
+  | "unknown";
+
+export interface LanPort {
+  port: number;
+  service: string;
+  /** What a web port answered: status, page title, Server header, redirect, TLS certificate. */
+  web: { status: number; title: string | null; server: string | null; redirect: string | null; cert?: string | null } | null;
+  /** First line of an SSH server. */
+  banner: string | null;
+}
+
+export interface LanDevice {
+  mac: string;
+  ip: string;
+  /** Maker from the MAC prefix; null for random (private) MACs. */
+  maker: string | null;
+  randomMac: boolean;
+  /** Names it announces (mDNS, NetBIOS, UPnP), best first. */
+  names: string[];
+  kind: LanKind;
+  what: LanWhat;
+  /** Brand or detail that goes with `what` (maker without the legal suffix, Linux distro…). */
+  brand: string | null;
+  model: string | null;
+  /** The holonet host this device is, if any. */
+  host: HostId | null;
+  ports: LanPort[];
+  /** mDNS service types (_googlecast._tcp, …). */
+  services: string[];
+  firstSeen: number;
+  lastSeen: number;
+  /** Answered in the last scan. */
+  online: boolean;
+  /** Your own words about it (from the settings). */
+  note: string | null;
+  /** Named or described by you: it is not news any more. */
+  labelled: boolean;
+}
+
+// --- settings: everything about your network, edited from the interface --------------
+
+/** The fixed places of the map a machine can be put in. */
+export type Place = "base" | "bridge" | "computer" | "hangar" | "copilot" | "pod" | "planet1" | "planet2";
+export const PLACES: Place[] = ["base", "bridge", "computer", "hangar", "copilot", "pod", "planet1", "planet2"];
+
+export interface HostSettings {
+  id: HostId;
+  /** What the machine is, in each language. */
+  role: { es: string; en: string };
+  place: Place | null;
+  /** Its address on the home LAN, to recognise it in the scan. */
+  lanIp: string | null;
+  /** Prometheus job of its node_exporter. */
+  nodeJob: string | null;
+  /** Prometheus jobs of windows_exporter and of the OpenHardwareMonitor exporter. */
+  winJob: string | null;
+  ohmJob: string | null;
+  /** WUD watcher name, as in wud_containers{watcher=...}. */
+  wudWatcher: string | null;
+  /** Mountpoint for the disk gauge; null = the fullest real filesystem. */
+  diskMount: string | null;
+}
+
+export interface RouteSettings {
+  url: string;
+  host: HostId | "edge";
+}
+
+/** A process outside Docker, shown as a unit on its host while its health URL answers. */
+export interface ExtraUnitSettings {
+  host: HostId;
+  name: string;
+  faction: Faction;
+  label: string;
+  healthUrl: string;
+}
+
+/** What you said about a device of the LAN. */
+export interface LanLabel {
+  name: string | null;
+  what: LanWhat | null;
+  host: HostId | null;
+  note: string | null;
+}
+
+export interface Settings {
+  /** Bumped on every save; a save must name the revision it started from. */
+  rev: number;
+  prometheusUrl: string;
+  grafanaUrl: string;
+  /** vulnwatch's API: CVE details and "not applicable" (OpenVEX) statements ("" = off). */
+  vulnwatchUrl: string;
+  /** The machine this server runs on: its local Claude session registries belong to it. */
+  localHost: HostId;
+  /** Names the server answers to besides localhost and its listen address. */
+  allowedHosts: string[];
+  /** Home subnet to scan ("" = no scan). */
+  lanCidr: string;
+  hosts: HostSettings[];
+  routes: RouteSettings[];
+  extraUnits: ExtraUnitSettings[];
+  /** Container name -> faction, before the built-in rules. */
+  factions: Record<string, Faction>;
+  /** MAC -> what you said about it. */
+  lanLabels: Record<string, LanLabel>;
+}
+
+export type VexJustification =
+  | "component_not_present"
+  | "vulnerable_code_not_present"
+  | "vulnerable_code_not_in_execute_path"
+  | "vulnerable_code_cannot_be_controlled_by_adversary"
+  | "inline_mitigations_already_exist";
+
+export const VEX_JUSTIFICATIONS: readonly VexJustification[] = [
+  "vulnerable_code_not_in_execute_path",
+  "vulnerable_code_cannot_be_controlled_by_adversary",
+  "inline_mitigations_already_exist",
+  "vulnerable_code_not_present",
+  "component_not_present",
+];
+
+/** A CRITICAL or HIGH finding in a deployed image, as vulnwatch reports it. */
+export interface VulnFinding {
+  id: string;
+  pkg: string;
+  installed: string;
+  /** Version that fixes it; "" when there is none yet. */
+  fixed: string;
+  severity: "CRITICAL" | "HIGH" | string;
+}
+
+/** An OpenVEX statement that marks a finding not applicable. */
+export interface VexStatement {
+  id: string;
+  status: string;
+  justification: VexJustification | null;
+  impactStatement: string | null;
+  timestamp: string | null;
+  /** "image": this image at any version; "package": that package in every image. */
+  scope: "image" | "package";
+  /** Who made it, e.g. "rafa (holonet)". */
+  author: string | null;
+}
+
+export interface VulnDetails {
+  host: HostId;
+  container: string;
+  tag: string | null;
+  scannedAt: string | null;
+  findings: VulnFinding[];
+  assessed: (VulnFinding & { statement: VexStatement })[];
+  /** Statements can be written (vulnwatch has the VEX token configured here). */
+  canMark: boolean;
+}
+
+export interface SourceStatus {
+  ok: boolean;
+  error: string | null;
+  at: number | null;
+}
+
+export interface HoloState {
+  generatedAt: number;
+  hosts: HostState[];
+  sessions: Session[];
+  routes: Route[];
+  events: HoloEvent[];
+  /** Firing alerts whose labels name no known host. */
+  strayAlerts: Alert[];
+  /** Devices seen on the home LAN (the last 30 days), online first. */
+  lan: LanDevice[];
+  settings: Settings;
+  sources: Record<"prometheus" | "grafana" | "sessions" | "routes" | "lan", SourceStatus>;
+}
+
+/**
+ * What changed since the previous message on /api/stream. Lists of hosts are
+ * the changed hosts only (merge by id); events are the new ones, newest
+ * first, to put in front of the log (then trimEvents). Absent = unchanged.
+ */
+/** A changed host; `containers` is left out when only the gauges changed. */
+export type HostPatch = Omit<HostState, "containers"> & { containers?: Container[] };
+
+export interface HoloPatch {
+  generatedAt: number;
+  sources?: HoloState["sources"];
+  hosts?: HostPatch[];
+  sessions?: Session[];
+  routes?: Route[];
+  strayAlerts?: Alert[];
+  lan?: LanDevice[];
+  settings?: Settings;
+  newEvents?: HoloEvent[];
+  /** Sent instead of newEvents when the log cannot be patched (e.g. after a restart). */
+  events?: HoloEvent[];
+}
+
+/** Sent every few seconds even when nothing changed, so the client knows the link is alive. */
+export interface HoloTick {
+  generatedAt: number;
+  sources: HoloState["sources"];
+}

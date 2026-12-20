@@ -1,0 +1,285 @@
+// Assembles the full state from every source, keeps the last good value of a
+// source that fails, and derives a log of events by diffing consecutive states.
+
+import { Journal, takeLegacy } from "./journal.ts";
+import { join } from "node:path";
+import type { HoloEvent, HoloState, HostState, LanDevice, Route, Session, SourceStatus } from "../shared/types.ts";
+import { trimEvents } from "../shared/events.ts";
+import { CONFIG } from "./config.ts";
+import { collectAlerts, collectInfra } from "./infra.ts";
+import { LAN_FORGET_MS, LAN_RESAVE_MS, applyLanSettings, lanKey, mergeLan, scanLan, sortLan } from "./lan.ts";
+import { settings } from "./settings.ts";
+import { collectRoutes } from "./routes.ts";
+import { collectHookSessions, collectRegistrySessions } from "./sessions.ts";
+
+/** Consecutive bad readings before a host counts as down. */
+const DOWN_AFTER = 2;
+
+const ok = (): SourceStatus => ({ ok: true, error: null, at: Date.now() });
+/** Answered, but some of it is missing: the old values are kept for that part. */
+const partial = (error: string): SourceStatus => ({ ok: false, error, at: Date.now() });
+const fail = (err: unknown, prev: SourceStatus): SourceStatus => ({
+  ok: false,
+  error: err instanceof Error ? err.message : String(err),
+  at: prev.at,
+});
+
+let hosts: HostState[] = [];
+let alerts: HostState["alerts"] = [];
+let routes: Route[] = [];
+let sessions: Session[] = [];
+let events: HoloEvent[] = [];
+let lan: LanDevice[] = [];
+const sources: HoloState["sources"] = {
+  prometheus: { ok: false, error: "not yet", at: null },
+  grafana: { ok: false, error: "not yet", at: null },
+  sessions: { ok: false, error: "not yet", at: null },
+  routes: { ok: false, error: "not yet", at: null },
+  lan: { ok: false, error: "not yet", at: null },
+};
+let primed = { infra: false, routes: false, sessions: false, alerts: false };
+
+/**
+ * The log on disk: one event per line, appended as it happens. It keeps far
+ * more than the screen shows (the last KEEP_EVENTS after a compaction).
+ */
+const KEEP_EVENTS = 10_000;
+let journal: Journal<HoloEvent> | null = null;
+const eventJournal = () => (journal ??= new Journal<HoloEvent>(join(CONFIG.dataDir, "events.jsonl"), 4 * 1024 * 1024));
+
+export function loadEvents(): void {
+  const j = eventJournal();
+  if (!j.exists) {
+    // events.json (newest first, rewritten on every change) from before
+    const legacy = takeLegacy<HoloEvent>(join(CONFIG.dataDir, "events.json"));
+    if (legacy?.length) j.compact([...legacy].reverse());
+  }
+  events = trimEvents(j.read().reverse());
+}
+
+function emit(list: HoloEvent[]): void {
+  if (!list.length) return;
+  const j = eventJournal();
+  for (const e of list) j.append(e);
+  if (j.oversized) j.compact(j.read().slice(-KEEP_EVENTS));
+  events = trimEvents([...list.reverse(), ...events]);
+}
+
+export function diffInfra(prev: HostState[], next: HostState[]): HoloEvent[] {
+  const out: HoloEvent[] = [];
+  const at = Date.now();
+  for (const h of next) {
+    const p = prev.find((x) => x.id === h.id);
+    if (!p) continue;
+    if (p.up === true && h.up === false) out.push({ at, kind: "host_down", host: h.id, subject: h.id });
+    if (p.up === false && h.up === true) out.push({ at, kind: "host_up", host: h.id, subject: h.id });
+    if (p.tunnelConnections && h.tunnelConnections === 0) out.push({ at, kind: "tunnel_down", host: h.id, subject: h.id });
+    if (p.tunnelConnections === 0 && h.tunnelConnections) out.push({ at, kind: "tunnel_up", host: h.id, subject: h.id, detail: String(h.tunnelConnections) });
+    // A watcher that returns no containers is a scrape gap, not a mass exodus.
+    if (!h.containers.length || !p.containers.length) continue;
+    for (const c of h.containers) {
+      const pc = p.containers.find((x) => x.name === c.name);
+      if (!pc) {
+        out.push({ at, kind: "container_new", host: h.id, subject: c.name, detail: `${c.image}:${c.tag}` });
+        continue;
+      }
+      if (pc.status === "running" && c.status !== "running") out.push({ at, kind: "container_down", host: h.id, subject: c.name, detail: c.status });
+      if (pc.status !== "running" && c.status === "running") out.push({ at, kind: "container_up", host: h.id, subject: c.name });
+      if (!pc.update && c.update) out.push({ at, kind: "update_available", host: h.id, subject: c.name, detail: c.update.tag });
+      const sev = (v: typeof c.vulns) => (v ? v.critical * 1000 + v.high : 0);
+      if (pc.vulns && c.vulns && sev(c.vulns) > sev(pc.vulns)) {
+        out.push({ at, kind: "vulns_up", host: h.id, subject: c.name, detail: `C${c.vulns.critical} H${c.vulns.high}` });
+      } else if (pc.vulns && c.vulns && sev(c.vulns) < sev(pc.vulns)) {
+        out.push({ at, kind: "vulns_down", host: h.id, subject: c.name, detail: `C${c.vulns.critical} H${c.vulns.high}` });
+      }
+    }
+    for (const pc of p.containers) {
+      if (!h.containers.some((x) => x.name === pc.name)) out.push({ at, kind: "container_gone", host: h.id, subject: pc.name });
+    }
+  }
+  return out;
+}
+
+export function diffAlerts(prev: HostState["alerts"], next: HostState["alerts"]): HoloEvent[] {
+  const at = Date.now();
+  const id = (a: HostState["alerts"][number]) => a.id;
+  const firing = (list: typeof next) => new Set(list.filter((a) => a.state === "Alerting").map(id));
+  const before = firing(prev);
+  const after = firing(next);
+  const out: HoloEvent[] = [];
+  for (const a of next) if (a.state === "Alerting" && !before.has(id(a))) out.push({ at, kind: "alert_firing", host: a.host, subject: a.name, detail: a.summary, level: a.level });
+  for (const a of prev) if (a.state === "Alerting" && !after.has(id(a))) out.push({ at, kind: "alert_resolved", host: a.host, subject: a.name, level: a.level });
+  return out;
+}
+
+export function diffSessions(prev: Session[], next: Session[]): HoloEvent[] {
+  const at = Date.now();
+  const out: HoloEvent[] = [];
+  for (const s of next) {
+    const p = prev.find((x) => x.key === s.key);
+    if (!p) {
+      if (s.state !== "ended" && s.state !== "offline") out.push({ at, kind: "session_started", host: s.host, subject: s.name, detail: s.project });
+      continue;
+    }
+    if (p.state === "busy" && s.state === "idle") out.push({ at, kind: "session_done", host: s.host, subject: s.name, detail: s.project });
+    if (p.state !== "waiting" && s.state === "waiting") out.push({ at, kind: "session_waiting", host: s.host, subject: s.name, detail: s.message ?? undefined });
+    if (p.state !== "ended" && s.state === "ended") out.push({ at, kind: "session_ended", host: s.host, subject: s.name });
+  }
+  for (const p of prev) {
+    // Offline sessions are forgotten quietly: that is not the moment they ended.
+    if (p.state !== "ended" && p.state !== "offline" && !next.some((x) => x.key === p.key)) out.push({ at, kind: "session_ended", host: p.host, subject: p.name });
+  }
+  return out;
+}
+
+export function diffRoutes(prev: Route[], next: Route[]): HoloEvent[] {
+  const at = Date.now();
+  const out: HoloEvent[] = [];
+  for (const r of next) {
+    const p = prev.find((x) => x.url === r.url);
+    if (!p || p.ok === null || r.ok === null) continue;
+    const name = r.url.replace(/^https?:\/\//, "");
+    if (p.ok && !r.ok) out.push({ at, kind: "route_down", host: r.host === "edge" ? null : r.host, subject: name, detail: r.error ?? String(r.status) });
+    if (!p.ok && r.ok) out.push({ at, kind: "route_up", host: r.host === "edge" ? null : r.host, subject: name });
+  }
+  const blockedBefore = prev.filter((r) => r.blocked).length;
+  const blockedNow = next.filter((r) => r.blocked).length;
+  if (!blockedBefore && blockedNow) out.push({ at, kind: "blockade_start", host: null, subject: String(blockedNow) });
+  if (blockedBefore && !blockedNow) out.push({ at, kind: "blockade_end", host: null, subject: "" });
+  return out;
+}
+
+const downStreak = new Map<string, number>();
+
+/** A single bad reading (a missed scrape) keeps the previous "up". */
+export function debounceDown(prev: HostState[], next: HostState[], streak: Map<string, number>): HostState[] {
+  return next.map((h) => {
+    const p = prev.find((x) => x.id === h.id);
+    if (h.up !== false) {
+      streak.delete(h.id);
+      return h;
+    }
+    const n = (streak.get(h.id) ?? 0) + 1;
+    streak.set(h.id, n);
+    return p?.up === true && n < DOWN_AFTER ? { ...h, up: true } : h;
+  });
+}
+
+export async function refreshInfra(): Promise<void> {
+  try {
+    const { hosts: collected, failed } = await collectInfra(hosts);
+    const next = debounceDown(hosts, collected, downStreak);
+    if (primed.infra) emit(diffInfra(hosts, next));
+    hosts = next;
+    primed.infra = true;
+    sources.prometheus = failed.length ? partial(`${failed.length} queries failed: ${failed.join(", ")}`) : ok();
+  } catch (err) {
+    sources.prometheus = fail(err, sources.prometheus);
+  }
+  try {
+    const next = await collectAlerts();
+    if (primed.alerts) emit(diffAlerts(alerts, next));
+    alerts = next;
+    primed.alerts = true;
+    sources.grafana = ok();
+  } catch (err) {
+    sources.grafana = fail(err, sources.grafana);
+  }
+}
+
+export function refreshSessions(): void {
+  try {
+    const local = collectRegistrySessions();
+    const next = [...local, ...collectHookSessions(new Set(local.map((s) => s.id)))];
+    if (primed.sessions) emit(diffSessions(sessions, next));
+    sessions = next;
+    primed.sessions = true;
+    sources.sessions = ok();
+  } catch (err) {
+    sources.sessions = fail(err, sources.sessions);
+  }
+}
+
+export async function refreshRoutes(): Promise<void> {
+  try {
+    const next = await collectRoutes();
+    if (primed.routes) emit(diffRoutes(routes, next));
+    routes = next;
+    primed.routes = true;
+    sources.routes = ok();
+  } catch (err) {
+    sources.routes = fail(err, sources.routes);
+  }
+}
+
+/**
+ * LAN devices on disk: one line per device whenever it changes (or every
+ * LAN_RESAVE_MS), the last line of a MAC wins.
+ */
+let lanJournal: Journal<LanDevice> | null = null;
+const lanDisk = () => (lanJournal ??= new Journal<LanDevice>(join(CONFIG.dataDir, "lan.jsonl"), 1024 * 1024));
+/** What is on disk per MAC: its key and when it was written. */
+const lanSaved = new Map<string, { key: string; at: number }>();
+let lanBaseline = false;
+let lanScanning = false;
+
+export function loadLan(): void {
+  const j = lanDisk();
+  const byMac = new Map<string, LanDevice>();
+  for (const d of j.read()) byMac.set(d.mac, d);
+  const now = Date.now();
+  lan = sortLan([...byMac.values()].filter((d) => now - d.lastSeen <= LAN_FORGET_MS).map((d) => ({ ...d, online: false })));
+  for (const d of lan) lanSaved.set(d.mac, { key: lanKey(d), at: d.lastSeen });
+  // With nothing known yet, the first scan is the baseline: no "new device" for each of them.
+  lanBaseline = lan.length > 0;
+}
+
+export async function refreshLan(): Promise<void> {
+  const cidr = settings().lanCidr;
+  if (!cidr) {
+    sources.lan = { ok: true, error: null, at: null };
+    return;
+  }
+  if (lanScanning) return;
+  lanScanning = true;
+  try {
+    const scan = await scanLan(cidr);
+    const now = Date.now();
+    const { devices, fresh } = mergeLan(lan, scan.devices, now);
+    if (lanBaseline) {
+      emit(fresh.map((d) => ({ at: now, kind: "lan_new", host: null, subject: d.names[0] ?? d.ip, detail: `${d.what}|${d.brand ?? ""}|${d.ip}` })));
+    }
+    lanBaseline = true;
+    const j = lanDisk();
+    for (const d of devices) {
+      const saved = lanSaved.get(d.mac);
+      const key = lanKey(d);
+      if (d.online && (!saved || saved.key !== key || now - saved.at > LAN_RESAVE_MS)) {
+        j.append(d);
+        lanSaved.set(d.mac, { key, at: now });
+      }
+    }
+    if (j.oversized) j.compact(devices);
+    for (const mac of lanSaved.keys()) if (!devices.some((d) => d.mac === mac)) lanSaved.delete(mac);
+    lan = devices;
+    sources.lan = ok();
+  } catch (err) {
+    sources.lan = fail(err, sources.lan);
+  } finally {
+    lanScanning = false;
+  }
+}
+
+export function snapshot(): HoloState {
+  return {
+    generatedAt: Date.now(),
+    hosts: hosts.map((h) => ({ ...h, alerts: alerts.filter((a) => a.host === h.id) })),
+    sessions,
+    routes,
+    events,
+    strayAlerts: alerts.filter((a) => a.host === null),
+    lan: lan.map((d) => applyLanSettings(d, settings())),
+    settings: settings(),
+    sources,
+  };
+}

@@ -1,0 +1,40 @@
+# holonet. Listens on a private address (HOLONET_LISTEN_HOST) behind a reverse
+# proxy of your own; nothing here is exposed to the internet.
+# Build and start: deploy/deploy.sh (tags the image with the commit, keeps holonet:previous).
+services:
+  holonet:
+    image: holonet:local
+    container_name: holonet
+    restart: unless-stopped
+    # a real PID 1 that forwards SIGTERM, so the server saves its state on stop
+    init: true
+    # host network: the sources are reached over the host's networks (and the
+    # LAN scan needs them); the server binds only HOLONET_LISTEN_HOST.
+    network_mode: host
+    user: "1000:1000"
+    env_file: .env
+    environment:
+      HOLONET_CLAUDE_DIRS: /claude,/claude-rc
+      HOLONET_PROC_DIR: /host/proc
+      HOLONET_GRAFANA_TOKEN_FILE: /run/secrets/grafana.token
+      HOLONET_VULNWATCH_TOKEN_FILE: /run/secrets/vulnwatch.token
+      HOLONET_VULNWATCH_VEX_TOKEN_FILE: /run/secrets/vulnwatch-vex.token
+    volumes:
+      - ${HOME}/docker/holonet/data:/data
+      # session registries and transcripts only, never the credentials
+      - ${HOME}/.claude/sessions:/claude/sessions:ro
+      - ${HOME}/.claude/projects:/claude/projects:ro
+      - ${HOME}/.claude-rc/sessions:/claude-rc/sessions:ro
+      - ${HOME}/.claude-rc/projects:/claude-rc/projects:ro
+      # to tell live sessions from stale registry files. Note: this also lets
+      # the container (uid 1000) read environ/cmdline of every uid-1000
+      # process on the host; the server only reads /proc/<pid>/stat.
+      - /proc:/host/proc:ro
+      # a Grafana service account token (read alerts), path in .env
+      - ${HOLONET_GRAFANA_TOKEN_HOST_FILE}:/run/secrets/grafana.token:ro
+      # optional vulnwatch API tokens: read (CVE details) and VEX ("not
+      # applicable" marks); left unset, the CVE list is off or read-only
+      - ${HOLONET_VULNWATCH_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/vulnwatch.token:ro
+      - ${HOLONET_VULNWATCH_VEX_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/vulnwatch-vex.token:ro
+    cpus: 0.5
+    mem_limit: 256m

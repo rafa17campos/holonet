@@ -1,0 +1,319 @@
+// Unit tests for the server's pure parts: run with `npm test`.
+
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+process.env.HOLONET_DATA_DIR = mkdtempSync(join(tmpdir(), "holonet-test-"));
+
+const { emptySettings, factionOf, loadSettings, saveSettings, settings, validateSettings } = await import("../server/settings.ts");
+const { alertId } = await import("../server/infra.ts");
+const { makePatch, stableKey } = await import("../server/patch.ts");
+const { isBlockade } = await import("../server/routes.ts");
+const { applyLanSettings, classify, hostsOf, isRandomMac, mergeLan, parseDns, readArp, tidyName } = await import("../server/lan.ts");
+const { applyHook, collectHookSessions, notificationState, parseHookBody } = await import("../server/sessions.ts");
+const { debounceDown, diffSessions } = await import("../server/state.ts");
+const { trimEvents, MAX_SESSION_EVENTS } = await import("../shared/events.ts");
+import type { HoloEvent, HoloState, HostState, LanDevice, Session } from "../shared/types.ts";
+
+test("factionOf tries the name before the image", () => {
+  assert.equal(factionOf("immich-web", "nginx"), "protocol");
+  assert.equal(factionOf("cloudflared-tunnel", "cloudflare/cloudflared"), "trooper");
+  assert.equal(factionOf("my-proxy", "nginx"), "trooper");
+  assert.equal(factionOf("whatever", "acme/thing"), "jawa");
+  assert.equal(factionOf("hermes", "nousresearch/hermes"), "bb8");
+});
+
+test("isBlockade tells TLS interception from real failures", () => {
+  assert.equal(isBlockade("DEPTH_ZERO_SELF_SIGNED_CERT"), true);
+  assert.equal(isBlockade("ERR_TLS_CERT_ALTNAME_INVALID"), true);
+  assert.equal(isBlockade("ECONNREFUSED"), false);
+  assert.equal(isBlockade("TimeoutError"), false);
+});
+
+test("alertId keeps two alerts with the same name apart", () => {
+  const a = alertId({ alertname: "DiskFull", host: "alpha", mountpoint: "/" });
+  const b = alertId({ alertname: "DiskFull", host: "alpha", mountpoint: "/data" });
+  assert.notEqual(a, b);
+  assert.equal(alertId({ b: "2", a: "1" }), alertId({ a: "1", b: "2" }));
+});
+
+test("parseHookBody rejects bad input and trims long fields", () => {
+  assert.equal(parseHookBody({ host: "x", event: { session_id: 123, hook_event_name: "Stop" } }), "bad event");
+  assert.equal(parseHookBody({ host: "BAD HOST!", event: { session_id: "a", hook_event_name: "Stop" } }), "bad host");
+  assert.equal(parseHookBody(null), "bad body");
+  const r = parseHookBody({ host: "Beta", event: { session_id: "abc-1", hook_event_name: "UserPromptSubmit", prompt: "x".repeat(10_000) }, registry: { kind: "k".repeat(100_000) } });
+  assert.ok(typeof r === "object");
+  assert.equal(r.host, "beta");
+  assert.equal(r.event.prompt!.length, 2000);
+  assert.equal(r.registry!.kind!.length, 40);
+});
+
+test("notificationState: idle reminders are not questions", () => {
+  assert.equal(notificationState("idle_prompt", "Claude is waiting for your input"), "idle");
+  assert.equal(notificationState("permission_prompt", "Claude needs your permission to use Bash"), "waiting");
+  assert.equal(notificationState("auth_success", null), null);
+  // old hooks without the type
+  assert.equal(notificationState(null, "Claude is waiting for your input"), "idle");
+  assert.equal(notificationState(null, "Claude needs your permission to use Bash"), "waiting");
+});
+
+test("applyHook drops a report that arrives after a newer one", () => {
+  const ev = (name: string, sentAt: number) => ({ host: "testhost", sentAt, event: { session_id: "order-1", hook_event_name: name, prompt: "hola" } });
+  assert.equal(applyHook(ev("UserPromptSubmit", 1000)), null);
+  assert.equal(applyHook(ev("Stop", 3000)), null);
+  // the prompt report overtook by the Stop one arrives late: ignored
+  assert.equal(applyHook(ev("UserPromptSubmit", 2000)), null);
+  const s = collectHookSessions(new Set()).find((x) => x.id === "order-1");
+  assert.equal(s?.state, "idle");
+});
+
+test("an idle reminder clears a session stuck as busy", () => {
+  applyHook({ host: "testhost", event: { session_id: "stuck-1", hook_event_name: "UserPromptSubmit", prompt: "go" } });
+  applyHook({ host: "testhost", event: { session_id: "stuck-1", hook_event_name: "Notification", notification_type: "idle_prompt", message: "Claude is waiting for your input" } });
+  assert.equal(collectHookSessions(new Set()).find((x) => x.id === "stuck-1")?.state, "idle");
+});
+
+const session = (key: string, state: Session["state"]): Session => ({
+  key, host: "h", source: "hook", id: key, name: key, project: "p", kind: "interactive", entrypoint: null, rc: null,
+  state, stateSince: 0, startedAt: 0, mission: null, lastPrompt: null, message: null, pr: null, version: null,
+});
+
+test("diffSessions: forgetting an offline session is not an ending", () => {
+  assert.deepEqual(diffSessions([session("a", "offline")], []), []);
+  assert.equal(diffSessions([session("a", "idle")], [])[0]?.kind, "session_ended");
+  assert.equal(diffSessions([session("a", "busy")], [session("a", "idle")])[0]?.kind, "session_done");
+});
+
+const host = (id: string, up: boolean | null): HostState => ({ id, up, cpu: null, mem: null, disk: null, uptimeS: null, gpu: null, tunnelConnections: null, containers: [], alerts: [] });
+
+test("debounceDown needs two bad readings in a row", () => {
+  const streak = new Map<string, number>();
+  let hosts = [host("a", true)];
+  hosts = debounceDown(hosts, [host("a", false)], streak);
+  assert.equal(hosts[0].up, true);
+  hosts = debounceDown(hosts, [host("a", false)], streak);
+  assert.equal(hosts[0].up, false);
+  hosts = debounceDown(hosts, [host("a", true)], streak);
+  assert.equal(hosts[0].up, true);
+  assert.equal(streak.size, 0);
+});
+
+test("trimEvents caps session events so infra events survive", () => {
+  const ev = (kind: HoloEvent["kind"], i: number): HoloEvent => ({ at: i, kind, host: "h", subject: String(i) });
+  const list = [...Array.from({ length: 120 }, (_, i) => ev("session_done", 1000 - i)), ...Array.from({ length: 20 }, (_, i) => ev("host_down", 500 - i))];
+  const out = trimEvents(list);
+  assert.equal(out.filter((e) => e.kind === "session_done").length, MAX_SESSION_EVENTS);
+  assert.equal(out.filter((e) => e.kind === "host_down").length, 20);
+});
+
+const state = (over: Partial<HoloState> = {}): HoloState => ({
+  generatedAt: 1,
+  hosts: [{ ...host("a", true), cpu: 0.1, containers: [{ host: "a", name: "c", image: "i", tag: "t", status: "running", faction: "jawa", stack: null, update: null, vulns: null }] }],
+  sessions: [],
+  routes: [],
+  events: [],
+  strayAlerts: [],
+  lan: [],
+  settings: emptySettings(),
+  sources: {
+    prometheus: { ok: true, error: null, at: 1 },
+    grafana: { ok: true, error: null, at: 1 },
+    sessions: { ok: true, error: null, at: 1 },
+    routes: { ok: true, error: null, at: 1 },
+    lan: { ok: true, error: null, at: 1 },
+  },
+  ...over,
+});
+
+test("stableKey ignores timestamps; makePatch sends only what changed", () => {
+  const a = state();
+  const b = state({ generatedAt: 2, sources: { ...a.sources, sessions: { ok: true, error: null, at: 99 } } });
+  assert.equal(stableKey(a), stableKey(b));
+  const c = state({ hosts: [{ ...a.hosts[0], cpu: 0.5 }] });
+  const p = makePatch(a, c);
+  assert.equal(p.hosts?.length, 1);
+  assert.equal(p.hosts![0].containers, undefined, "unchanged containers are left out");
+  assert.equal(p.sessions, undefined);
+  const e1: HoloEvent = { at: 1, kind: "host_up", host: "a", subject: "a" };
+  const e2: HoloEvent = { at: 2, kind: "host_down", host: "a", subject: "a" };
+  const q = makePatch(state({ events: [e1] }), state({ events: [e2, e1] }));
+  assert.deepEqual(q.newEvents, [e2]);
+});
+
+test("alertLevel reads the severity label", async () => {
+  const { alertLevel } = await import("../server/infra.ts");
+  assert.equal(alertLevel("critical"), "critical");
+  assert.equal(alertLevel("CRITICAL"), "critical");
+  assert.equal(alertLevel("warning"), "warning");
+  assert.equal(alertLevel("info"), "info");
+  assert.equal(alertLevel(undefined), "warning");
+  assert.equal(alertLevel("whatever"), "warning");
+});
+
+test("Journal appends lines, skips a torn one and compacts atomically", async () => {
+  const { appendFileSync, existsSync, readFileSync } = await import("node:fs");
+  const { Journal } = await import("../server/journal.ts");
+  const path = join(process.env.HOLONET_DATA_DIR!, "j-test.jsonl");
+  const j = new Journal<{ n: number }>(path, 200);
+  for (let n = 0; n < 5; n++) j.append({ n });
+  appendFileSync(path, '{"n": 99'); // power cut mid-line
+  assert.deepEqual(j.read().map((x) => x.n), [0, 1, 2, 3, 4]);
+  for (let n = 5; n < 30; n++) j.append({ n });
+  assert.equal(j.oversized, true);
+  j.compact(j.read().slice(-3));
+  assert.equal(j.oversized, false);
+  assert.equal(existsSync(`${path}.tmp`), false);
+  assert.equal(readFileSync(path, "utf8").trim().split("\n").length, 3);
+});
+
+test("hook sessions survive a restart from the journal, tombstones included", async () => {
+  const { readFileSync } = await import("node:fs");
+  applyHook({ host: "testhost", event: { session_id: "persist-1", hook_event_name: "UserPromptSubmit", prompt: "hola" } });
+  const lines = readFileSync(join(process.env.HOLONET_DATA_DIR!, "hook-sessions.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const last = lines.filter((l) => l.key === "testhost/persist-1").at(-1);
+  assert.equal(last.state, "busy");
+  assert.equal(last.lastPrompt, "hola");
+});
+
+test("hostsOf lists the usable addresses and refuses big ranges", () => {
+  const all = hostsOf("10.20.30.0/24");
+  assert.equal(all.length, 254);
+  assert.equal(all[0], "10.20.30.1");
+  assert.equal(all.at(-1), "10.20.30.254");
+  assert.throws(() => hostsOf("10.0.0.0/8"));
+});
+
+test("readArp keeps complete entries of the subnet", () => {
+  const text = [
+    "IP address       HW type     Flags       HW address            Mask     Device",
+    "10.20.30.1       0x1         0x2         00:1A:2B:3C:4D:5E     *        eth0",
+    "10.20.30.117     0x1         0x0         00:00:00:00:00:00     *        eth0",
+    "172.17.0.2       0x1         0x2         02:42:ac:11:00:02     *        docker0",
+  ].join("\n");
+  assert.deepEqual([...readArp("10.20.30.0/24", text)], [["10.20.30.1", "00:1a:2b:3c:4d:5e"]]);
+  assert.equal(isRandomMac("da:00:00:00:00:01"), true);
+  assert.equal(isRandomMac("00:1a:2b:3c:4d:5e"), false);
+});
+
+test("parseDns reads PTR, SRV, TXT and A records with compression", () => {
+  const name = (s: string) => Buffer.concat([...s.split(".").map((l) => Buffer.concat([Buffer.from([l.length]), Buffer.from(l)])), Buffer.from([0])]);
+  const rr = (n: Buffer, type: number, data: Buffer) => {
+    const h = Buffer.alloc(10);
+    h.writeUInt16BE(type, 0);
+    h.writeUInt16BE(1, 2);
+    h.writeUInt16BE(data.length, 8);
+    return Buffer.concat([n, h, data]);
+  };
+  const header = Buffer.from([0, 0, 0x84, 0, 0, 0, 0, 3, 0, 0, 0, 1]);
+  const ptrName = name("_ipp._tcp.local"); // at offset 12
+  const ptr = rr(ptrName, 12, Buffer.concat([Buffer.from([7]), Buffer.from("Printer"), Buffer.from([0xc0, 12])]));
+  const srvData = Buffer.concat([Buffer.from([0, 0, 0, 0, 0x02, 0x77]), name("hp.local")]);
+  const srv = rr(Buffer.from([0xc0, 12]), 33, srvData);
+  const txt = rr(Buffer.from([0xc0, 12]), 16, Buffer.concat([Buffer.from([8]), Buffer.from("ty=Desk1")]));
+  const a = rr(name("hp.local"), 1, Buffer.from([10, 20, 30, 108]));
+  const out = parseDns(Buffer.concat([header, ptr, srv, txt, a]));
+  assert.deepEqual(out.map((r) => r.type), [12, 33, 16, 1]);
+  assert.equal(out[0].data, "Printer._ipp._tcp.local");
+  assert.deepEqual(out[1].data, { port: 631, target: "hp.local" });
+  assert.deepEqual(out[2].data, ["ty=Desk1"]);
+  assert.equal(out[3].data, "10.20.30.108");
+});
+
+test("tidyName drops machine-made names and decorations", () => {
+  assert.equal(tidyName("nas1 [00:1a:2b:3c:4d:5e]"), "nas1");
+  assert.equal(tidyName("Gateway (10.20.30.2)"), "Gateway");
+  assert.equal(tidyName("28c2e26481fa4b809f935b367a251523"), null);
+  assert.equal(tidyName("40D7EA5B132D5B1B-040A5F7902540701._matter._tcp.local"), null);
+  assert.equal(tidyName("linux-2"), null);
+  assert.equal(tidyName("SpotifyConnect #2"), null);
+  assert.equal(tidyName("Living room TV"), "Living room TV");
+});
+
+test("classify recognises the usual suspects", () => {
+  const base = { ip: "10.20.30.9", mac: "00:11:22:33:44:55", maker: null, gateway: false, ports: [] as number[], mdns: undefined, upnp: undefined, netbios: undefined, web: [], ssh: null };
+  const mdns = (services: string[]) => ({ names: new Set<string>(), instances: new Set<string>(), services: new Set(services), txt: new Map<string, string>() });
+  assert.equal(classify({ ...base, gateway: true, maker: "TP-Link Systems Inc" }).what, "router");
+  assert.equal(classify({ ...base, maker: "QNAP Systems, Inc.", ports: [8123] }).what, "nas");
+  assert.equal(classify({ ...base, maker: "HP Inc.", mdns: mdns(["_ipp._tcp"]) }).kind, "printer");
+  assert.equal(classify({ ...base, maker: "Arcadyan Corporation", ports: [8009] }).what, "cast_tv");
+  assert.equal(classify({ ...base, maker: "Amazon Technologies Inc.", mdns: mdns(["_matter._tcp"]) }).what, "echo");
+  assert.equal(classify({ ...base, mac: "da:00:00:00:00:01" }).what, "private_mac");
+  assert.equal(classify({ ...base, ports: [3389] }).what, "windows_pc");
+  const linux = classify({ ...base, ports: [22], ssh: "SSH-2.0-OpenSSH_10.0p2 Debian-7" });
+  assert.deepEqual([linux.what, linux.brand], ["linux", "Debian"]);
+  assert.equal(classify({ ...base, maker: "Shenzhen Nobody Co., Ltd" }).brand, "Shenzhen Nobody");
+});
+
+test("mergeLan keeps firstSeen, marks missing devices offline and forgets old ones", () => {
+  const dev = (mac: string, over: Partial<LanDevice> = {}): LanDevice => ({
+    mac, ip: "10.20.30.9", maker: null, randomMac: false, names: [], kind: "unknown", what: "unknown", brand: null, note: null, labelled: false,
+    model: null, host: null, ports: [], services: [], firstSeen: 0, lastSeen: 0, online: true, ...over,
+  });
+  const now = 100 * 86400_000;
+  const prev = [dev("aa", { firstSeen: 5, lastSeen: now - 1000 }), dev("bb", { lastSeen: now - 1000 }), dev("cc", { lastSeen: now - 40 * 86400_000 })];
+  const { devices, fresh } = mergeLan(prev, [dev("aa", { firstSeen: now }), dev("dd")], now);
+  assert.deepEqual(fresh.map((d) => d.mac), ["dd"]);
+  assert.deepEqual(devices.map((d) => [d.mac, d.online]), [["aa", true], ["dd", true], ["bb", false]]);
+  assert.equal(devices[0].firstSeen, 5);
+  assert.equal(devices[0].lastSeen, now);
+});
+
+const hostSettings = (id: string, over: Record<string, unknown> = {}) => ({
+  id, role: { es: "", en: "" }, place: null, lanIp: null, nodeJob: null, winJob: null, ohmJob: null, wudWatcher: null, diskMount: null, ...over,
+});
+
+test("validateSettings accepts a full document and rejects the dangerous bits", () => {
+  const good = {
+    ...emptySettings(),
+    prometheusUrl: "http://10.0.0.5:9090/",
+    lanCidr: "10.20.30.0/24",
+    hosts: [hostSettings("alpha", { place: "bridge", lanIp: "10.20.30.4", nodeJob: "alpha_node" }), hostSettings("beta")],
+    routes: [{ url: "https://example.org", host: "alpha" }, { url: "https://cdn.example.org", host: "edge" }],
+    factions: { "my-app": "protocol" },
+    lanLabels: { "00:1A:2B:3C:4D:5E": { name: "Fridge", what: "smart_home", host: null, note: "kitchen" }, "00:1a:2b:3c:4d:5f": { name: "", what: null, host: null, note: "" } },
+  };
+  const ok = validateSettings(good);
+  assert.ok(typeof ok === "object", String(ok));
+  assert.equal(ok.prometheusUrl, "http://10.0.0.5:9090", "trailing slash dropped");
+  assert.deepEqual(Object.keys(ok.lanLabels), ["00:1a:2b:3c:4d:5e"], "MACs lower-cased, empty labels dropped");
+  const bad = (over: Record<string, unknown>) => validateSettings({ ...good, ...over });
+  assert.match(String(bad({ prometheusUrl: "file:///etc/passwd" })), /only http/);
+  assert.match(String(bad({ hosts: [hostSettings("alpha"), hostSettings("alpha")] })), /twice/);
+  assert.match(String(bad({ hosts: [hostSettings("alpha", { place: "bridge" }), hostSettings("beta", { place: "bridge" })] })), /two machines/);
+  assert.match(String(bad({ hosts: [hostSettings("Bad Id")] })), /not valid/);
+  assert.match(String(bad({ routes: [{ url: "https://x.org", host: "nobody" }] })), /no machine/);
+  assert.match(String(bad({ lanCidr: "10.0.0.0/8" })), /22 to \/30/);
+  assert.match(String(bad({ hosts: [hostSettings("alpha", { diskMount: "/x; rm -rf" })] })), /not valid/);
+});
+
+test("saveSettings needs the current revision and keeps the previous file", () => {
+  loadSettings();
+  const first = saveSettings({ ...settings(), hosts: [hostSettings("alpha")] });
+  assert.ok(first.ok);
+  const stale = saveSettings({ ...emptySettings(), rev: 0 });
+  assert.equal(stale.ok, false);
+  assert.equal(!stale.ok && stale.status, 409);
+  const second = saveSettings({ ...settings(), localHost: "alpha" });
+  assert.ok(second.ok && second.settings.rev === settings().rev);
+  loadSettings();
+  assert.equal(settings().localHost, "alpha", "read back from disk");
+  assert.equal(factionOf("my-app", "acme/my-app"), "jawa");
+  assert.ok(saveSettings({ ...settings(), factions: { "my-app": "hunter" } }).ok);
+  assert.equal(factionOf("my-app", "acme/my-app"), "hunter", "your choice before the rules");
+});
+
+test("applyLanSettings: your label wins, machines are matched by LAN address or name", () => {
+  const dev = (over: Partial<LanDevice> = {}): LanDevice => ({
+    mac: "00:1a:2b:3c:4d:5e", ip: "10.20.30.9", maker: "Espressif", randomMac: false, names: [], kind: "iot", what: "smart_home", brand: "Espressif",
+    model: null, host: null, ports: [], services: [], firstSeen: 0, lastSeen: 0, online: true, note: null, labelled: false, ...over,
+  });
+  const s = { ...emptySettings(), hosts: [hostSettings("alpha", { lanIp: "10.20.30.4" }), hostSettings("beta")] };
+  assert.equal(applyLanSettings(dev({ ip: "10.20.30.4" }), s).host, "alpha");
+  const beta = applyLanSettings(dev({ names: ["beta.local"] }), s);
+  assert.deepEqual([beta.host, beta.kind], ["beta", "server"]);
+  const labelled = applyLanSettings(dev(), { ...s, lanLabels: { "00:1a:2b:3c:4d:5e": { name: "Fridge", what: "camera", host: null, note: "kitchen" } } });
+  assert.deepEqual([labelled.names[0], labelled.what, labelled.kind, labelled.note, labelled.labelled], ["Fridge", "camera", "camera", "kitchen", true]);
+});

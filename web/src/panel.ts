@@ -1,0 +1,1177 @@
+// HTML overlay: header, priority strip, side panel (bottom sheet on phones)
+// with tabs and detail cards, tooltip, ticker, map controls and the legend.
+
+import type { Alert, Container, Faction, HoloEvent, HoloState, HostState, LanDevice, Route, Session, Settings } from "../../shared/types.ts";
+import { addRow, containerForm, deleteHost, hostForm, lanForm, newHost, putSettings, removeRow, setPath, settingsHtml, settlePlaces } from "./editor.ts";
+import { ago, duration, getLang, setLang, severityText, t, tEvent, tFaction, tFactionRole, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
+import { LAN_KIND_ORDER, lanName, lanTitles, newLanDevices } from "./landevices.ts";
+import { legendHtml } from "./legend.ts";
+import { factionColor, pickKey, statusKey, type Pick } from "./scene.ts";
+import { VulnView } from "./vulnview.ts";
+import { askLogin, currentUser, logout, onUserChange, refreshUser } from "./auth.ts";
+
+export type Tab = "fleet" | "systems" | "threats" | "routes" | "lan" | "log";
+type LogFilter = "all" | "sessions" | "droids" | "web";
+type SourceKey = keyof HoloState["sources"];
+
+const TABS: Tab[] = ["fleet", "systems", "threats", "routes", "lan", "log"];
+const PHONE = "(max-width: 820px)";
+const isPhone = () => window.matchMedia(PHONE).matches;
+
+export const esc = (s: unknown) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const pct = (v: number | null) => (v === null ? t("none") : `${Math.round(v * 100)}%`);
+const shortUrl = (u: string) => u.replace(/^https?:\/\//, "");
+
+const FACTIONS: Faction[] = ["bb8", "protocol", "astromech", "probe", "trooper", "hunter", "jawa"];
+const SESSION_ORDER = { waiting: 0, busy: 1, idle: 2, offline: 3, ended: 4 } as const;
+/** A source counts as stale after this long without a good answer. */
+const STALE_AFTER: Record<SourceKey, number> = { prometheus: 90_000, grafana: 90_000, sessions: 30_000, routes: 400_000, lan: 40 * 60_000 };
+
+
+const isDown = (h: HostState) => h.up === false;
+const isStopped = (c: Container) => c.status !== "running";
+const fixableCrit = (c: Container) => (c.vulns?.fixableCritical ?? 0) > 0;
+const firing = (a: Alert) => a.state === "Alerting";
+const firingAt = (level: Alert["level"]) => (a: Alert) => firing(a) && a.level === level;
+const LEVEL_ORDER = { critical: 0, warning: 1, info: 2 } as const;
+/** Critical first, then firing before pending. */
+const byUrgency = (a: Alert, b: Alert) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level] || Number(firing(b)) - Number(firing(a));
+
+export interface PanelCallbacks {
+  /** A row was chosen in the panel: select it on the map and bring it into view. */
+  onSelect: (pick: Pick | null) => void;
+  onResetView: () => void;
+  onZoom: (factor: number) => void;
+  onLangChange: () => void;
+  /** The phone sheet changed height (px it covers at the bottom). */
+  onSheet: (px: number) => void;
+  /** The Text/Map button. */
+  onTextMode: (on: boolean) => void;
+  /** A chip of the priority strip was used while in text mode: show that section. */
+  onTextGo: (tab: Tab) => void;
+  /** The server took new settings: show them without waiting for the stream. */
+  onSettingsSaved: (settings: Settings) => void;
+}
+
+/** What the open stream looks like, for the "no signal" banner. */
+export interface LinkStatus {
+  stale: boolean;
+  lastMessageAt: number | null;
+}
+
+export class Panel {
+  private state: HoloState | null = null;
+  private tab: Tab = (localStorage.getItem("holonet.tab") as Tab | null) ?? "fleet";
+  private logFilter: LogFilter = "all";
+  private selected: Pick | null = null;
+  private source: SourceKey | null = null;
+  private link: LinkStatus = { stale: false, lastMessageAt: null };
+  private sheetTall = false;
+  textMode = localStorage.getItem("holonet.view") === "text";
+  /** The card being edited (its pick key) and the settings window: both work on `draft`. */
+  private editKey: string | null = null;
+  private settingsOpen = false;
+  private draft: Settings | null = null;
+  /** CVEs of the container card, with "not applicable" marks (OpenVEX, kept by vulnwatch). */
+  private vulns = new VulnView(() => this.renderDetail(true));
+  private els: {
+    header: HTMLElement;
+    sources: HTMLElement;
+    clock: HTMLElement;
+    strip: HTMLElement;
+    signal: HTMLElement;
+    tabs: HTMLElement;
+    body: HTMLElement;
+    detail: HTMLElement;
+    tooltip: HTMLElement;
+    ticker: HTMLElement;
+    panel: HTMLElement;
+    legend: HTMLElement;
+  };
+
+  private cb: PanelCallbacks;
+  private lastFocus: HTMLElement | null = null;
+
+  constructor(root: HTMLElement, cb: PanelCallbacks) {
+    this.cb = cb;
+    root.insertAdjacentHTML(
+      "beforeend",
+      `<div class="hud-top">
+        <header class="hud-header">
+          <div class="brand"><span class="logo" aria-hidden="true">◎</span><div><h1></h1><p></p></div></div>
+          <div class="hud-meta"><span class="clock"></span><span class="sources"></span>
+            <button class="btn view" aria-pressed="false"></button><button class="btn gear" aria-haspopup="dialog">⚙</button><button class="btn help" aria-haspopup="dialog">?</button><button class="btn lang"></button><button class="btn toggle" aria-controls="panel">☰</button></div>
+        </header>
+        <nav class="strip" aria-live="polite"></nav>
+        <div class="signal" role="status" hidden></div>
+      </div>
+      <aside class="panel" id="panel">
+        <button class="handle" aria-hidden="true" tabindex="-1"><i></i></button>
+        <nav class="tabs" role="tablist"></nav>
+        <section class="detail" hidden></section>
+        <section class="body" role="tabpanel"></section>
+      </aside>
+      <div class="mapctl">
+        <button class="btn zin">+</button><button class="btn zout">−</button><button class="btn reset">◎</button>
+      </div>
+      <div class="legend" role="dialog" aria-modal="true" hidden></div>
+      <div class="legend settings-dlg" role="dialog" aria-modal="true" hidden><div class="legend-card"><button class="close">✕</button><h2></h2><div class="settings-body"></div></div></div>
+      <div class="tooltip" hidden></div>
+      <footer class="ticker" role="button" tabindex="0"></footer>`,
+    );
+    const q = <T extends HTMLElement>(sel: string) => root.querySelector(sel) as T;
+    this.els = {
+      header: q(".hud-header"),
+      sources: q(".sources"),
+      clock: q(".clock"),
+      strip: q(".strip"),
+      signal: q(".signal"),
+      tabs: q(".tabs"),
+      body: q(".body"),
+      detail: q(".detail"),
+      tooltip: q(".tooltip"),
+      ticker: q(".ticker"),
+      panel: q(".panel"),
+      legend: q(".legend"),
+    };
+    // the CVE list of a container card handles its own buttons and fields
+    for (const type of ["click", "change", "toggle"]) {
+      this.els.detail.addEventListener(
+        type,
+        (e) => {
+          const p = this.selected;
+          if (p?.type === "container" && this.vulns.handle(e, p.container)) e.stopPropagation();
+        },
+        type === "toggle",
+      );
+    }
+    q(".reset").addEventListener("click", () => cb.onResetView());
+    q(".zin").addEventListener("click", () => cb.onZoom(1.4));
+    q(".zout").addEventListener("click", () => cb.onZoom(1 / 1.4));
+    q(".lang").addEventListener("click", () => {
+      setLang(getLang() === "es" ? "en" : "es");
+      cb.onLangChange();
+      if (!this.els.legend.hidden) this.els.legend.innerHTML = legendHtml();
+      this.renderStatic();
+      this.render();
+    });
+    q(".toggle").addEventListener("click", () => {
+      document.body.classList.toggle("panel-hidden");
+      this.sheetChanged();
+    });
+    q(".help").addEventListener("click", () => this.showLegend(this.els.legend.hasAttribute("hidden")));
+    q(".view").addEventListener("click", () => {
+      this.textMode = !this.textMode;
+      localStorage.setItem("holonet.view", this.textMode ? "text" : "map");
+      this.renderStatic();
+      cb.onTextMode(this.textMode);
+    });
+    this.els.legend.addEventListener("click", (e) => {
+      if (e.target === this.els.legend || (e.target as HTMLElement).closest(".legend-card .close")) this.showLegend(false);
+    });
+    this.els.legend.addEventListener("keydown", (e) => this.trapFocus(e));
+    q(".gear").addEventListener("click", () => this.openSettings(true));
+    const dlg = q(".settings-dlg");
+    dlg.addEventListener("click", (e) => {
+      const target = e.target as HTMLElement;
+      if (target.closest("[data-logout]")) return void logout();
+      if (target.closest("[data-login]")) return void askLogin();
+      if (e.target === dlg || target.closest(".settings-dlg > .legend-card > .close")) this.openSettings(false);
+    });
+    onUserChange(() => {
+      // only the session line: a save waiting on the login keeps its form
+      const line = document.querySelector(".settings-dlg .session-line");
+      if (line) line.outerHTML = this.sessionLine();
+      if (!this.settingsOpen) this.renderDetail();
+    });
+    void refreshUser();
+    this.bindEditor(root);
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if (!this.els.legend.hidden) this.showLegend(false);
+      else if (this.settingsOpen) this.openSettings(false);
+      else if (this.editKey) this.stopEditing();
+      else if (this.selected) this.choose(null);
+    });
+    if (!localStorage.getItem("holonet.legendSeen")) this.showLegend(true);
+
+    this.els.tabs.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-tab]");
+      if (b) this.setTab(b.dataset.tab as Tab, true);
+    });
+    this.els.tabs.addEventListener("keydown", (e) => {
+      const i = TABS.indexOf(this.tab);
+      const next = e.key === "ArrowRight" ? TABS[(i + 1) % TABS.length] : e.key === "ArrowLeft" ? TABS[(i + TABS.length - 1) % TABS.length] : null;
+      if (!next) return;
+      e.preventDefault();
+      this.setTab(next, true);
+      this.els.tabs.querySelector<HTMLButtonElement>(`[data-tab="${next}"]`)?.focus();
+    });
+    this.els.strip.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-go]");
+      if (!b) return;
+      const [tab, pick] = b.dataset.go!.split("|");
+      if (this.textMode) {
+        this.cb.onTextGo(tab as Tab);
+        return;
+      }
+      this.setTab(tab as Tab, true);
+      if (pick) this.choose(this.resolve(pick));
+      if (isPhone()) document.body.classList.remove("panel-hidden");
+      this.sheetChanged();
+    });
+    this.els.sources.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-src]");
+      if (!b) return;
+      this.source = this.source === b.dataset.src ? null : (b.dataset.src as SourceKey);
+      if (this.source && isPhone()) document.body.classList.remove("panel-hidden");
+      this.render();
+      this.sheetChanged();
+    });
+    this.els.ticker.addEventListener("click", () => this.tickerGo());
+    this.els.ticker.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        this.tickerGo();
+      }
+    });
+    // rows in lists carry data-pick; resolve them against the current state
+    root.addEventListener("click", (e) => {
+      const target = e.target as HTMLElement;
+      const copy = target.closest<HTMLElement>("[data-copy]");
+      if (copy) {
+        void navigator.clipboard?.writeText(copy.dataset.copy!).then(() => {
+          copy.textContent = t("copied");
+          setTimeout(() => (copy.textContent = t("copy")), 1500);
+        });
+        return;
+      }
+      const filter = target.closest<HTMLElement>("[data-filter]");
+      if (filter) {
+        this.logFilter = filter.dataset.filter as LogFilter;
+        this.render();
+        return;
+      }
+      if (target.closest(".detail .close")) {
+        this.choose(null);
+        return;
+      }
+      const el = target.closest<HTMLElement>("[data-pick]");
+      if (el && !target.closest("a")) this.choose(this.resolve(el.dataset.pick!));
+    });
+    root.addEventListener("keydown", (e) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>("[data-pick]");
+      if (el && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        this.choose(this.resolve(el.dataset.pick!));
+      }
+    });
+    this.bindSheet();
+    setInterval(() => this.tick(), 1000);
+    this.renderStatic();
+  }
+
+  get panelWidth(): number {
+    if (document.body.classList.contains("panel-hidden")) return 0;
+    return isPhone() ? 0 : this.els.panel.offsetWidth;
+  }
+
+  /** Pixels of the map the phone sheet (and the ticker) cover. */
+  get sheetHeight(): number {
+    if (!isPhone() || document.body.classList.contains("panel-hidden")) return 30;
+    return this.els.panel.getBoundingClientRect().height + 30;
+  }
+
+  setState(state: HoloState): void {
+    this.state = state;
+    // keep the selection pointing at fresh data
+    if (this.selected) this.selected = this.resolve(pickKey(this.selected)) ?? this.selected;
+    this.render();
+  }
+
+  setLink(link: LinkStatus): void {
+    const changed = link.stale !== this.link.stale;
+    this.link = link;
+    if (changed) this.render();
+  }
+
+  /** Something was picked on the map: open its card, its tab and its row. */
+  selectFromMap(pick: Pick | null): void {
+    this.selected = pick;
+    if (pick) {
+      const tab = this.tabFor(pick);
+      if (tab) this.setTab(tab, false);
+      if (isPhone()) document.body.classList.remove("panel-hidden");
+      this.sheetChanged();
+    }
+    this.render();
+    this.scrollToSelected();
+  }
+
+  showTooltip(pick: Pick | null, x: number, y: number): void {
+    const tip = this.els.tooltip;
+    if (!pick) {
+      tip.hidden = true;
+      return;
+    }
+    tip.innerHTML = this.tooltipHtml(pick);
+    tip.hidden = false;
+    const w = tip.offsetWidth;
+    const h = tip.offsetHeight;
+    tip.style.left = `${Math.min(window.innerWidth - w - 8, x + 14)}px`;
+    tip.style.top = `${Math.min(window.innerHeight - h - 8, y + 14)}px`;
+  }
+
+  /** A row was chosen in the panel. */
+  private choose(pick: Pick | null): void {
+    if (!pick || !this.selected || pickKey(pick) !== pickKey(this.selected)) this.vulns.reset();
+    this.selected = pick;
+    this.cb.onSelect(pick);
+    this.render();
+    if (pick) this.els.detail.scrollTop = 0;
+  }
+
+  private setTab(tab: Tab, byUser: boolean): void {
+    if (this.tab === tab) return;
+    this.tab = tab;
+    localStorage.setItem("holonet.tab", tab);
+    // the card of a row from another tab would only push this list down
+    if (byUser && this.selected && this.tabFor(this.selected) !== tab) {
+      this.selected = null;
+      this.cb.onSelect(null);
+    }
+    this.els.body.scrollTop = 0;
+    this.render();
+  }
+
+  private tabFor(p: Pick): Tab | null {
+    switch (p.type) {
+      case "session": return "fleet";
+      case "host": return "systems";
+      case "container": return fixableCrit(p.container) ? "threats" : "systems";
+      case "route": case "gate": return "routes";
+      case "sith": case "alerts": return "threats";
+      case "lan": return "lan";
+    }
+  }
+
+  private scrollToSelected(): void {
+    if (!this.selected) return;
+    const key = pickKey(this.selected);
+    const row = [...this.els.body.querySelectorAll<HTMLElement>("[data-pick]")].find((el) => el.dataset.pick === key);
+    row?.scrollIntoView({ block: "nearest" });
+  }
+
+  private tickerGo(): void {
+    const waiting = this.waitingSessions()[0];
+    if (waiting) {
+      this.setTab("fleet", true);
+      this.choose({ type: "session", session: waiting });
+    } else {
+      this.setTab("log", true);
+    }
+    if (isPhone()) document.body.classList.remove("panel-hidden");
+    this.sheetChanged();
+  }
+
+  private showLegend(open: boolean): void {
+    const legend = this.els.legend;
+    legend.hidden = !open;
+    localStorage.setItem("holonet.legendSeen", "1");
+    if (open) {
+      this.lastFocus = document.activeElement as HTMLElement | null;
+      legend.innerHTML = legendHtml();
+      legend.querySelector<HTMLElement>(".close")?.focus();
+    } else {
+      this.lastFocus?.focus();
+    }
+  }
+
+  private trapFocus(e: KeyboardEvent): void {
+    if (e.key !== "Tab") return;
+    const focusable = [...this.els.legend.querySelectorAll<HTMLElement>("button, a[href], [tabindex='0']")];
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  /** Phone sheet: drag the handle (or tap it) between a short and a tall height. */
+  private bindSheet(): void {
+    const handle = this.els.panel.querySelector<HTMLElement>(".handle")!;
+    let start: { y: number; h: number } | null = null;
+    handle.addEventListener("pointerdown", (e) => {
+      start = { y: e.clientY, h: this.els.panel.getBoundingClientRect().height };
+      handle.setPointerCapture(e.pointerId);
+    });
+    handle.addEventListener("pointermove", (e) => {
+      if (!start) return;
+      const h = Math.max(120, Math.min(window.innerHeight * 0.9, start.h + (start.y - e.clientY)));
+      this.els.panel.style.height = `${h}px`;
+    });
+    const end = (e: PointerEvent) => {
+      if (!start) return;
+      const moved = Math.abs(e.clientY - start.y) > 6;
+      const h = this.els.panel.getBoundingClientRect().height;
+      this.sheetTall = moved ? h > window.innerHeight * 0.6 : !this.sheetTall;
+      this.els.panel.style.height = "";
+      start = null;
+      this.sheetChanged();
+    };
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+  }
+
+  private sheetChanged(): void {
+    document.body.classList.toggle("sheet-tall", this.sheetTall);
+    requestAnimationFrame(() => this.cb.onSheet(this.sheetHeight));
+  }
+
+  private resolve(key: string): Pick | null {
+    const st = this.state;
+    if (!st) return null;
+    const [kind, rest] = [key.slice(0, 1), key.slice(2)];
+    switch (kind) {
+      case "c": {
+        const [host, ...name] = rest.split("/");
+        const c = st.hosts.find((h) => h.id === host)?.containers.find((x) => x.name === name.join("/"));
+        return c ? { type: "container", container: c } : null;
+      }
+      case "s": {
+        const s = st.sessions.find((x) => x.key === rest);
+        return s ? { type: "session", session: s } : null;
+      }
+      case "h":
+        return { type: "host", id: rest };
+      case "r": {
+        const r = st.routes.find((x) => x.url === rest);
+        return r ? { type: "route", route: r } : null;
+      }
+      case "x":
+        return { type: "sith", host: rest };
+      case "a":
+        return { type: "alerts", host: rest, alerts: st.hosts.find((h) => h.id === rest)?.alerts ?? [] };
+      case "g":
+        return { type: "gate" };
+      case "l": {
+        const d = st.lan.find((x) => x.mac === rest);
+        return d ? { type: "lan", device: d } : null;
+      }
+    }
+    return null;
+  }
+
+  private renderStatic(): void {
+    const h = this.els.header;
+    h.querySelector("h1")!.textContent = t("title");
+    h.querySelector("p")!.textContent = t("subtitle");
+    (h.querySelector(".lang") as HTMLElement).textContent = t("lang");
+    const label = (el: Element | null, text: string) => {
+      if (!el) return;
+      (el as HTMLElement).title = text;
+      el.setAttribute("aria-label", text);
+    };
+    label(h.querySelector(".help"), t("legend"));
+    label(h.querySelector(".gear"), t("settingsTitle"));
+    const view = h.querySelector<HTMLElement>(".view")!;
+    view.textContent = this.textMode ? t("viewMap") : t("viewText");
+    view.setAttribute("aria-pressed", String(this.textMode));
+    label(view, this.textMode ? t("viewMapHint") : t("viewTextHint"));
+    label(document.querySelector(".mapctl .zin"), t("zoomIn"));
+    label(document.querySelector(".mapctl .zout"), t("zoomOut"));
+    label(document.querySelector(".mapctl .reset"), t("centerMap"));
+    document.querySelector("#map")?.setAttribute("aria-label", t("map"));
+    this.tick();
+  }
+
+  private tick(): void {
+    this.els.clock.textContent = new Date().toLocaleTimeString(getLang(), { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+    if (this.link.stale) this.renderSignal();
+  }
+
+  private waitingSessions(): Session[] {
+    return (this.state?.sessions ?? []).filter((s) => s.state === "waiting");
+  }
+
+  private sourceStale(st: HoloState, k: SourceKey): boolean {
+    const s = st.sources[k];
+    return !s.ok || !s.at || Date.now() - s.at > STALE_AFTER[k];
+  }
+
+  render(): void {
+    const st = this.state;
+    this.renderSignal();
+    if (!st) {
+      this.els.body.innerHTML = `<p class="empty">${esc(t("reconnecting"))}</p>`;
+      return;
+    }
+    const hosts = st.hosts;
+    const containers = hosts.flatMap((h) => h.containers);
+    const waiting = this.waitingSessions();
+    const down = hosts.filter(isDown);
+    const stopped = containers.filter((c) => isStopped(c) && !down.some((h) => h.id === c.host));
+    const fixable = containers.filter(fixableCrit);
+    const allAlerts = [...hosts.flatMap((h) => h.alerts), ...st.strayAlerts];
+    const critAlerts = allAlerts.filter(firingAt("critical"));
+    const warnAlerts = allAlerts.filter(firingAt("warning"));
+    const routesDown = st.routes.filter((r) => r.ok === false);
+    const routesBlocked = st.routes.filter((r) => r.blocked);
+    const updates = containers.filter((c) => c.update);
+    const lanNew = newLanDevices(st.lan);
+
+    // tab title: what needs you, at a glance from another tab
+    document.title = waiting.length ? `(${waiting.length}) ${t("title")}` : `${t("title")} · ${t("subtitle")}`;
+
+    // each tab: its badges, [count, tone]
+    const tabs: [Tab, string, [number, string][]][] = [
+      ["fleet", t("tabFleet"), [[waiting.length, "gold"]]],
+      ["systems", t("tabSystems"), [[down.length + stopped.length, "bad"]]],
+      ["threats", t("tabThreats"), [[fixable.length + critAlerts.length, "bad"], [warnAlerts.length, "warn"]]],
+      ["routes", t("tabRoutes"), [[routesDown.length || routesBlocked.length, routesDown.length ? "bad" : "warn"]]],
+      ["lan", t("tabLan"), [[lanNew.length, "warn"]]],
+      ["log", t("tabLog"), []],
+    ];
+    this.els.tabs.innerHTML = tabs
+      .map(([id, label, badges]) => `<button role="tab" data-tab="${id}" aria-selected="${id === this.tab}" tabindex="${id === this.tab ? 0 : -1}" class="${id === this.tab ? "on" : ""}">${esc(label)}${badges.filter(([n]) => n).map(([n, tone]) => `<b class="${tone}">${n}</b>`).join("")}</button>`)
+      .join("");
+
+    const srcLabel: Record<SourceKey, string> = { prometheus: t("srcPrometheus"), grafana: t("srcGrafana"), sessions: t("srcSessions"), routes: t("srcRoutes"), lan: t("srcLan") };
+    this.els.sources.innerHTML = (Object.keys(st.sources) as SourceKey[])
+      .map((k) => {
+        const v = st.sources[k];
+        const bad = this.sourceStale(st, k);
+        return `<button class="src ${bad ? "bad" : "ok"}${this.source === k ? " on" : ""}" data-src="${k}" title="${esc(k)}${v.error ? `: ${esc(v.error)}` : ""}">${esc(srcLabel[k])}</button>`;
+      })
+      .join("");
+
+    // the priority strip: what needs doing, most urgent first
+    const chips: string[] = [];
+    const chip = (tone: string, text: string, go: string) => `<button class="chip ${tone}" data-go="${esc(go)}">${text}</button>`;
+    if (waiting.length) {
+      const names = waiting.map((s) => esc(s.name)).join(", ");
+      chips.push(chip("gold", `<b>${waiting.length}</b> ${esc(t(waiting.length === 1 ? "needYou" : "needYouN"))}<span class="names">: ${names}</span>`, `fleet|s:${waiting[0].key}`));
+    }
+    if (down.length) chips.push(chip("bad", `<b>${down.length}</b> ${esc(t(down.length === 1 ? "hostsDown" : "hostsDownN"))}`, `systems|h:${down[0].id}`));
+    if (routesDown.length) chips.push(chip("bad", `<b>${routesDown.length}</b> ${esc(t(routesDown.length === 1 ? "sitesDown" : "sitesDownN"))}`, `routes|r:${routesDown[0].url}`));
+    if (critAlerts.length) chips.push(chip("bad", `<b>${critAlerts.length}</b> ${esc(t(critAlerts.length === 1 ? "critAlert" : "critAlerts"))}`, critAlerts[0].host ? `threats|a:${critAlerts[0].host}` : "threats|"));
+    if (warnAlerts.length) chips.push(chip("warn", `<b>${warnAlerts.length}</b> ${esc(t(warnAlerts.length === 1 ? "warnAlert" : "warnAlerts"))}`, warnAlerts[0].host ? `threats|a:${warnAlerts[0].host}` : "threats|"));
+    if (stopped.length) chips.push(chip("warn", `<b>${stopped.length}</b> ${esc(t("stoppedShort"))}`, "systems|"));
+    if (fixable.length) chips.push(chip("bad", `<b>${fixable.length}</b> ${esc(t("fixableCves"))}`, "threats|"));
+    if (routesBlocked.length) chips.push(chip("warn", `⛔ ${esc(t("sitesBlocked"))}`, "routes|"));
+    if (updates.length) chips.push(chip("upd", `<b>${updates.length}</b> ${esc(t("updatesShort"))}`, "systems|"));
+    if (lanNew.length) chips.push(chip("warn", `<b>${lanNew.length}</b> ${esc(t(lanNew.length === 1 ? "lanNewChip" : "lanNewChipN"))}`, `lan|l:${lanNew[0].mac}`));
+    this.els.strip.innerHTML = chips.length ? chips.join("") : `<span class="chip ok">✓ ${esc(t("allClear"))}</span>`;
+
+    const notice = this.sourceNotice(st);
+    this.els.body.innerHTML =
+      notice +
+      (this.tab === "fleet" ? this.fleetHtml(st)
+      : this.tab === "systems" ? this.systemsHtml(st, stopped, updates)
+      : this.tab === "threats" ? this.threatsHtml(st)
+      : this.tab === "routes" ? this.routesHtml(st)
+      : this.tab === "lan" ? this.lanHtml(st)
+      : this.logHtml(st));
+    this.markSelected();
+
+    // the ticker: a session that needs you stays pinned there
+    if (waiting.length) {
+      const s = waiting[0];
+      this.els.ticker.className = "ticker needs";
+      this.els.ticker.innerHTML = `<span class="pulse">!</span> «${esc(s.name)}» ${esc(t("needYou"))}${s.message ? `: ${esc(s.message)}` : ""} <em>${esc(ago(s.stateSince))}</em>`;
+    } else {
+      const latest = st.events[0];
+      this.els.ticker.className = "ticker";
+      this.els.ticker.innerHTML = latest
+        ? `<span class="pulse">▶</span> ${esc(tEvent(latest.kind, latest.subject, latest.host, latest.detail, latest.level))} <em>${esc(ago(latest.at))}</em>`
+        : `<span class="pulse">▶</span> ${esc(t("quiet"))}`;
+    }
+    this.renderDetail();
+  }
+
+  private renderSignal(): void {
+    const el = this.els.signal;
+    const stale = this.link.stale;
+    el.hidden = !stale;
+    document.body.classList.toggle("stale", stale);
+    if (!stale) return;
+    const at = this.link.lastMessageAt;
+    el.innerHTML = `<b>${esc(t("noSignal"))}</b>${at ? ` · ${esc(t("dataFrom"))} ${esc(ago(at))}` : ""} · ${esc(t("reconnecting"))}`;
+  }
+
+  /** A note at the top of the tab when the source behind it is not answering. */
+  private sourceNotice(st: HoloState): string {
+    const per: Record<Tab, SourceKey[]> = {
+      fleet: ["sessions"],
+      systems: ["prometheus"],
+      threats: ["prometheus", "grafana"],
+      routes: ["routes"],
+      lan: ["lan"],
+      log: [],
+    };
+    const text: Record<SourceKey, string> = {
+      prometheus: t("srcStalePrometheus"),
+      grafana: t("srcStaleGrafana"),
+      sessions: t("srcStaleSessions"),
+      routes: t("srcStaleRoutes"),
+      lan: t("srcStaleLan"),
+    };
+    const keys = new Set(per[this.tab].filter((k) => this.sourceStale(st, k)));
+    if (this.source) keys.add(this.source);
+    return [...keys]
+      .map((k) => {
+        const v = st.sources[k];
+        const bad = this.sourceStale(st, k);
+        return `<p class="notice ${bad ? "bad" : "ok"}"><b>${esc(k)}</b> ${bad ? esc(text[k]) : "✓"}${v.at ? ` <em>${esc(ago(v.at))}</em>` : ""}${v.error ? `<small>${esc(v.error)}</small>` : ""}</p>`;
+      })
+      .join("");
+  }
+
+  private markSelected(): void {
+    const key = this.selected ? pickKey(this.selected) : null;
+    for (const el of this.els.body.querySelectorAll<HTMLElement>("[data-pick]")) {
+      const on = el.dataset.pick === key;
+      el.classList.toggle("selected", on);
+      if (on) el.setAttribute("aria-current", "true");
+      else el.removeAttribute("aria-current");
+    }
+  }
+
+  // --- editing ------------------------------------------------------------------
+
+  /** The "Edit" button of a card, or its form while it is being edited. */
+  private editBlock(p: Pick, form: () => string): string {
+    const key = pickKey(p);
+    if (this.editKey === key && this.draft) return form();
+    return `<div class="f-open"><button class="btn" data-edit="${esc(key)}">✎ ${esc(t("edit"))}</button></div>`;
+  }
+
+  private startEditing(key: string): void {
+    if (!this.state) return;
+    this.draft = structuredClone(this.state.settings);
+    this.editKey = key;
+    this.renderDetail(true);
+    this.els.detail.querySelector<HTMLElement>("[data-form] input, [data-form] select")?.focus();
+  }
+
+  private stopEditing(): void {
+    this.editKey = null;
+    if (!this.settingsOpen) this.draft = null;
+    this.renderDetail(true);
+  }
+
+  private openSettings(open: boolean): void {
+    const dlg = document.querySelector<HTMLElement>(".settings-dlg")!;
+    this.settingsOpen = open;
+    dlg.hidden = !open;
+    if (open && this.state) {
+      this.lastFocus = document.activeElement as HTMLElement | null;
+      this.draft = structuredClone(this.state.settings);
+      this.renderSettings();
+      dlg.querySelector<HTMLElement>(".close")?.focus();
+    } else {
+      if (!this.editKey) this.draft = null;
+      this.lastFocus?.focus();
+    }
+  }
+
+  private renderSettings(): void {
+    const dlg = document.querySelector<HTMLElement>(".settings-dlg")!;
+    if (!this.draft) return;
+    dlg.querySelector("h2")!.textContent = t("settingsTitle");
+    const body = dlg.querySelector<HTMLElement>(".settings-body")!;
+    const card = dlg.querySelector<HTMLElement>(".legend-card")!;
+    const top = card.scrollTop;
+    // keep the machines that were open, open
+    const openHosts = new Set([...body.querySelectorAll<HTMLDetailsElement>("details.f-host[open] summary b")].map((b) => b.textContent ?? ""));
+    body.innerHTML = `${this.sessionLine()}${settingsHtml(this.draft)}`;
+    for (const d of body.querySelectorAll<HTMLDetailsElement>("details.f-host")) if (openHosts.has(d.querySelector("summary b")?.textContent ?? "")) d.open = true;
+    card.scrollTop = top;
+  }
+
+  private sessionLine(): string {
+    const user = currentUser();
+    return `<p class="session-line">${user
+      ? `${esc(t("sessionAs"))} <b>${esc(user)}</b> <button class="btn small" data-logout>${esc(t("logoutBtn"))}</button>`
+      : `${esc(t("sessionNone"))} <button class="btn small" data-login>${esc(t("loginBtn"))}</button>`}</p>`;
+  }
+
+  /** Where the draft is shown: the settings window, or the card being edited. */
+  private redrawDraft(): void {
+    if (this.settingsOpen) this.renderSettings();
+    else this.renderDetail(true);
+  }
+
+  private async saveDraft(form: HTMLElement): Promise<void> {
+    if (!this.draft) return;
+    const status = form.querySelector<HTMLElement>(".f-status");
+    if (status) {
+      status.className = "f-status";
+      status.textContent = t("saving");
+    }
+    const result = await putSettings(this.draft);
+    if (result.ok) {
+      this.cb.onSettingsSaved(result.settings);
+      if (this.settingsOpen && form.closest(".settings-dlg")) this.openSettings(false);
+      else this.stopEditing();
+      return;
+    }
+    if (status) {
+      status.className = "f-status bad";
+      status.innerHTML = result.conflict
+        ? `${esc(t("conflict"))} <button class="btn" data-reload-draft>${esc(t("reloadDraft"))}</button>`
+        : `${esc(t("saveError"))}: ${esc(result.error)}`;
+    }
+  }
+
+  private bindEditor(root: HTMLElement): void {
+    const onField = (e: Event) => {
+      const el = e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+      const path = el.dataset?.path;
+      if (!path || !this.draft) return;
+      setPath(this.draft, path, el.value);
+      const place = path.match(/^hosts\|(\d+)\|place$/);
+      if (place) {
+        settlePlaces(this.draft, Number(place[1]));
+        if (this.settingsOpen) this.renderSettings();
+      }
+    };
+    root.addEventListener("input", onField);
+    root.addEventListener("change", onField);
+    root.addEventListener("click", (e) => {
+      const target = e.target as HTMLElement;
+      const form = target.closest<HTMLElement>("[data-form]");
+      const edit = target.closest<HTMLElement>("[data-edit]");
+      if (edit) return this.startEditing(edit.dataset.edit!);
+      if (target.closest("[data-open-settings]")) return this.openSettings(true);
+      if (!form || !this.draft) return;
+      if (target.closest("[data-save]")) void this.saveDraft(form);
+      else if (target.closest("[data-cancel]")) {
+        if (form.closest(".settings-dlg")) this.openSettings(false);
+        else this.stopEditing();
+      } else if (target.closest("[data-reload-draft]") && this.state) {
+        this.draft = structuredClone(this.state.settings);
+        this.redrawDraft();
+      } else if (target.closest("[data-forget]")) {
+        delete this.draft.lanLabels[target.closest<HTMLElement>("[data-forget]")!.dataset.forget!];
+        void this.saveDraft(form);
+      } else if (target.closest("[data-delete-host]")) {
+        if (!confirm(t("deleteConfirm"))) return;
+        deleteHost(this.draft, target.closest<HTMLElement>("[data-delete-host]")!.dataset.deleteHost!);
+        if (this.settingsOpen) this.renderSettings();
+        else {
+          void this.saveDraft(form);
+          this.choose(null);
+        }
+      } else if (target.closest("[data-add-host]")) {
+        const input = form.querySelector<HTMLInputElement>("[data-new-host]")!;
+        const id = input.value.trim().toLowerCase();
+        if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id) || this.draft.hosts.some((h) => h.id === id)) {
+          input.setCustomValidity(t("newHostId"));
+          input.reportValidity();
+          return;
+        }
+        this.draft.hosts.push(newHost(id));
+        this.renderSettings();
+        const added = [...document.querySelectorAll<HTMLDetailsElement>(".settings-dlg details.f-host")].at(-1);
+        if (added) added.open = true;
+      } else if (target.closest("[data-add]")) {
+        addRow(this.draft, target.closest<HTMLElement>("[data-add]")!.dataset.add!);
+        this.renderSettings();
+      } else if (target.closest("[data-remove]")) {
+        removeRow(this.draft, target.closest<HTMLElement>("[data-remove]")!.dataset.remove!);
+        this.renderSettings();
+      }
+    });
+  }
+
+  // --- lists -------------------------------------------------------------------
+
+  /** A focusable row that selects `pick`. */
+  private row(pick: string, inner: string, cls = ""): string {
+    return `<li class="row ${cls}" data-pick="${esc(pick)}" tabindex="0" role="button">${inner}</li>`;
+  }
+
+  private rcTag(s: Session): string {
+    return `<span class="rc ${s.rc === true ? "on" : s.rc === false ? "off" : "unk"}" title="${esc(s.rc === true ? t("rc") : s.rc === false ? t("noRc") : t("rcUnknown"))}">RC</span>`;
+  }
+
+  private sessionRow(s: Session): string {
+    return this.row(
+      `s:${s.key}`,
+      `<i class="state ${s.state}"></i>
+      <div class="grow"><strong>${esc(s.name)}</strong>
+        <small>${esc(s.project)} · ${esc(s.host)} · ${esc(tSessionState(s.state))} ${esc(ago(s.stateSince))}</small>
+        ${s.state === "waiting" && s.message ? `<small class="warn">${esc(s.message)}</small>` : ""}</div>
+      ${this.rcTag(s)}`,
+    );
+  }
+
+  private fleetHtml(st: HoloState): string {
+    if (!st.sessions.length) return `<p class="empty">${esc(t("noSessions"))}</p>`;
+    const list = [...st.sessions].sort((a, b) => SESSION_ORDER[a.state] - SESSION_ORDER[b.state] || (b.stateSince ?? 0) - (a.stateSince ?? 0));
+    const rc = st.sessions.filter((s) => s.rc).length;
+    return `<p class="summary">${st.sessions.length} ${esc(t("rebels").toLowerCase())} · <span class="rc on">RC</span> ${rc} · <span class="rc off">RC</span> ${st.sessions.filter((s) => s.rc === false).length}</p>
+      <ul class="list">${list.map((s) => this.sessionRow(s)).join("")}</ul>`;
+  }
+
+  private bars(h: HostState): string {
+    const bar = (label: string, v: number | null) =>
+      v === null ? "" : `<div class="bar"><span>${esc(label)}</span><i style="--v:${Math.min(1, v)}" class="${v > 0.9 ? "crit" : v > 0.75 ? "warn" : ""}"></i><em>${pct(v)}</em></div>`;
+    return bar(t("cpu"), h.cpu) + bar(t("ram"), h.mem) + bar(t("disk"), h.disk) + (h.gpu ? bar(t("gpu"), h.gpu.load) : "");
+  }
+
+  private containerRow(c: Container, sub: string, extra = ""): string {
+    return this.row(`c:${c.host}/${c.name}`, `<i class="fac" style="--c:${factionColor(c.faction)}"></i><div class="grow"><strong>${esc(c.name)}</strong><small>${sub}</small></div>${extra}`);
+  }
+
+  private hostProblems(h: HostState): number {
+    return (isDown(h) ? 100 : 0) + h.containers.filter(isStopped).length * 10 + h.alerts.filter(firingAt("critical")).length * 8 + h.alerts.filter(firingAt("warning")).length * 3 + h.containers.filter(fixableCrit).length;
+  }
+
+  private systemsHtml(st: HoloState, stopped: Container[], updates: Container[]): string {
+    if (!st.settings.hosts.length) return `<p class="empty">${esc(t("noHostsYet"))}</p><p class="f-open"><button class="btn" data-open-settings>⚙ ${esc(t("settingsTitle"))}</button></p>`;
+    const hosts = [...st.hosts].sort((a, b) => this.hostProblems(b) - this.hostProblems(a));
+    const stoppedHtml = stopped.length
+      ? `<h3 class="bad-text">${esc(t("stopped"))} · ${stopped.length}</h3><ul class="list">${stopped
+          .map((c) => this.containerRow(c, `${esc(c.host)} · ${esc(c.image)}:${esc(c.tag)}`, `<span class="pill bad">${esc(t(statusKey(c.status)))}</span>`))
+          .join("")}</ul>`
+      : "";
+    const cards = `<h3>${esc(t("tabSystems"))}</h3><ul class="cards">${hosts
+      .map((h) => {
+        const counts = FACTIONS.map((f) => [f, h.containers.filter((c) => c.faction === f).length] as const).filter(([, n]) => n);
+        const ups = h.containers.filter((c) => c.update).length;
+        const halted = h.containers.filter(isStopped).length;
+        return `<li class="card ${isDown(h) ? "down" : ""}" data-pick="h:${esc(h.id)}" tabindex="0" role="button">
+          <div class="card-head"><strong>${esc(h.id)}</strong><span class="pill ${isDown(h) ? "bad" : h.up ? "ok" : "unk"}">${esc(isDown(h) ? t("down") : h.up ? t("up") : t("unknown"))}</span></div>
+          <small>${esc(tHostRole(h.id))}</small>
+          ${this.bars(h)}
+          ${counts.length ? `<div class="chips">${counts.map(([f, n]) => `<span style="--c:${factionColor(f)}">${esc(tFaction(f))} ${n}</span>`).join("")}</div>` : ""}
+          <small>${[
+            h.uptimeS !== null ? `${esc(t("uptime"))} ${esc(duration(h.uptimeS))}` : "",
+            halted ? `<span class="warn-text">${halted} ${esc(t("stoppedShort"))}</span>` : "",
+            ups ? `<span class="upd">▲ ${ups}</span>` : "",
+            h.alerts.some(firingAt("critical")) ? `<span class="bad-text">⚠ ${h.alerts.filter(firingAt("critical")).length} ${esc(t("levelCritical"))}</span>` : "",
+            h.alerts.some(firingAt("warning")) ? `<span class="warn-text">⚠ ${h.alerts.filter(firingAt("warning")).length} ${esc(t("levelWarning"))}</span>` : "",
+            h.tunnelConnections !== null ? `<span class="${h.tunnelConnections ? "" : "bad-text"}">☍ ${esc(t("tunnel"))} ×${h.tunnelConnections}</span>` : "",
+          ].filter(Boolean).join(" · ")}</small>
+        </li>`;
+      })
+      .join("")}</ul>`;
+    const byHost = new Map<string, Container[]>();
+    for (const c of updates) byHost.set(c.host, [...(byHost.get(c.host) ?? []), c]);
+    const kindRank = (k: string) => (k === "major" ? 0 : k === "minor" ? 1 : k === "patch" ? 2 : 3);
+    const updatesHtml = updates.length
+      ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${[...byHost]
+          .map(([host, list]) => `<h4>${esc(host)}</h4><ul class="list compact">${list
+            .sort((a, b) => kindRank(a.update!.kind) - kindRank(b.update!.kind))
+            .map((c) => this.containerRow(c, `${esc(c.tag)} → ${esc(c.update!.tag)}`, `<span class="kind k-${esc(c.update!.kind)}">${esc(updateKind(c.update!.kind))}</span>`))
+            .join("")}</ul>`)
+          .join("")}`
+      : "";
+    return stoppedHtml + cards + updatesHtml;
+  }
+
+  private alertRow(a: Alert): string {
+    const dot = a.level === "critical" ? "crit" : a.level === "warning" ? "high" : "info";
+    const inner = `<i class="state ${dot}${firing(a) ? "" : " pending"}"></i>
+      <div class="grow"><strong>${esc(a.name)}</strong><small>${esc(a.host ?? "?")}${firing(a) ? "" : ` · ${esc(t("pending"))}`}${a.summary ? ` · ${esc(a.summary)}` : ""}${a.since ? ` · ${esc(ago(Date.parse(a.since)))}` : ""}</small></div>
+      <span class="lvl lvl-${a.level}">${esc(tLevel(a.level))}</span>`;
+    return a.host ? this.row(`a:${a.host}`, inner) : `<li class="row">${inner}</li>`;
+  }
+
+  private vulnRow(c: Container): string {
+    const v = c.vulns!;
+    return this.row(
+      `c:${c.host}/${c.name}`,
+      `<i class="state ${v.fixableCritical ? "crit" : "high"}"></i>
+      <div class="grow"><strong>${esc(c.name)}</strong><small>${esc(c.host)} · ${esc(c.image)}:${esc(c.tag)}</small>
+      <small class="sev-text">${esc(severityText({ ...v, medium: 0, low: 0 }))}</small></div>`,
+    );
+  }
+
+  private threatsHtml(st: HoloState): string {
+    const vuln = st.hosts
+      .flatMap((h) => h.containers)
+      .filter((c) => (c.vulns?.critical ?? 0) > 0)
+      .sort((a, b) => (b.vulns!.fixableCritical - a.vulns!.fixableCritical) || (b.vulns!.critical - a.vulns!.critical) || (b.vulns!.fixableHigh - a.vulns!.fixableHigh));
+    const alerts = [...st.hosts.flatMap((h) => h.alerts), ...st.strayAlerts].sort(byUrgency);
+    if (!vuln.length && !alerts.length) return `<p class="empty">${esc(t("noThreats"))}</p>`;
+    const section = (level: Alert["level"], title: string, cls: string) => {
+      const list = alerts.filter((a) => a.level === level);
+      return list.length ? `<h3 class="${cls}">${esc(title)} · ${list.length}</h3><ul class="list">${list.map((a) => this.alertRow(a)).join("")}</ul>` : "";
+    };
+    return `${section("critical", `${t("sithLord")} · ${t("critAlertsTitle")}`, "bad-text")}
+      ${section("warning", `${t("sithInquisitor")} · ${t("warnAlertsTitle")}`, "warn-text")}
+      ${section("info", t("infoAlertsTitle"), "")}
+      ${vuln.length ? `<h3>${esc(t("sithFighters"))} · ${esc(t("vulns"))}</h3><ul class="list">${vuln.map((c) => this.vulnRow(c)).join("")}</ul>` : ""}`;
+  }
+
+  private routeRow(r: Route): string {
+    const label = r.ok ? t("routeUp") : r.blocked ? t("routeBlocked") : t("routeDown");
+    return this.row(
+      `r:${r.url}`,
+      `<i class="state ${r.ok ? "ok" : r.blocked ? "high" : "crit"}"></i>
+      <div class="grow"><strong>${esc(shortUrl(r.url))}</strong><small>${esc(r.host)} · ${esc(label)} · ${r.status ?? esc(r.error ?? "")}${r.ms !== null ? ` · ${r.ms} ms` : ""}</small></div>`,
+    );
+  }
+
+  private routesHtml(st: HoloState): string {
+    const blocked = st.routes.some((r) => r.blocked);
+    const order = (r: Route) => (r.ok === false ? 0 : r.blocked ? 1 : 2);
+    return `<p class="f-open"><button class="btn" data-open-settings>⚙ ${esc(t("sRoutes"))}</button></p>
+      ${blocked ? `<p class="blockade">⛔ ${esc(t("blockade"))}<small>${esc(t("blockadeHint"))}</small></p>` : ""}
+      <ul class="list">${[...st.routes].sort((a, b) => order(a) - order(b)).map((r) => this.routeRow(r)).join("")}</ul>`;
+  }
+
+  private lanRow(d: LanDevice, fresh: boolean): string {
+    const what = tWhat(d.what, d.brand);
+    const name = lanName(d);
+    const web = lanTitles(d).slice(0, 3).join(" · ");
+    return this.row(
+      `l:${d.mac}`,
+      `<i class="state ${d.online ? "ok" : "off"}"></i>
+      <div class="grow"><strong>${esc(name)}</strong>${fresh ? ` <span class="pill warn">${esc(t("lanNew"))}</span>` : ""}
+        <small>${name === what ? "" : `${esc(what)} · `}${esc(d.ip)}${d.model ? ` · ${esc(d.model)}` : ""}${d.online ? "" : ` · ${esc(ago(d.lastSeen))}`}</small>
+        ${web ? `<small class="dim">${esc(web)}</small>` : ""}</div>`,
+      d.online ? "" : "dim",
+    );
+  }
+
+  private lanHtml(st: HoloState): string {
+    if (!st.lan.length) return `<p class="empty">${esc(t("lanNoDevices"))}</p>`;
+    const fresh = new Set(newLanDevices(st.lan, 7 * 86400_000).map((d) => d.mac));
+    const online = st.lan.filter((d) => d.online);
+    const offline = st.lan.filter((d) => !d.online).sort((a, b) => b.lastSeen - a.lastSeen);
+    const groups = LAN_KIND_ORDER.map((k) => [k, online.filter((d) => d.kind === k)] as const).filter(([, list]) => list.length);
+    return `<p class="summary">${online.length} ${esc(t("lanSummary"))}${st.sources.lan.at ? ` · ${esc(t("lanScanned").toLowerCase())} ${esc(ago(st.sources.lan.at))}` : ""}</p>
+      ${groups.map(([k, list]) => `<h4>${esc(tLanKind(k))} · ${list.length}</h4><ul class="list compact">${list.map((d) => this.lanRow(d, fresh.has(d.mac))).join("")}</ul>`).join("")}
+      ${offline.length ? `<h3>${esc(t("lanOffline"))} · ${offline.length}</h3><ul class="list compact">${offline.map((d) => this.lanRow(d, fresh.has(d.mac))).join("")}</ul>` : ""}`;
+  }
+
+  /** The pick an event is about, if it still exists. */
+  private eventPick(e: HoloEvent, st: HoloState): string | null {
+    if (e.kind.startsWith("session_")) {
+      const s = st.sessions.find((x) => x.name === e.subject && x.host === e.host);
+      return s ? `s:${s.key}` : null;
+    }
+    if (e.kind.startsWith("container_") || e.kind === "update_available" || e.kind.startsWith("vulns_")) {
+      return st.hosts.find((h) => h.id === e.host)?.containers.some((c) => c.name === e.subject) ? `c:${e.host}/${e.subject}` : null;
+    }
+    if (e.kind.startsWith("route_")) {
+      const r = st.routes.find((x) => shortUrl(x.url) === e.subject);
+      return r ? `r:${r.url}` : null;
+    }
+    if (e.kind.startsWith("host_") || e.kind.startsWith("tunnel_")) return `h:${e.subject}`;
+    if (e.kind.startsWith("alert_") && e.host) return `a:${e.host}`;
+    if (e.kind.startsWith("blockade")) return "g";
+    if (e.kind === "lan_new") {
+      const ip = e.detail?.split("|")[2];
+      const d = st.lan.find((x) => x.ip === ip && (x.names[0] ?? x.ip) === e.subject);
+      return d ? `l:${d.mac}` : null;
+    }
+    return null;
+  }
+
+  private logHtml(st: HoloState): string {
+    const group = (e: HoloEvent): LogFilter =>
+      e.kind.startsWith("session_") ? "sessions"
+      : e.kind.startsWith("container_") || e.kind === "update_available" || e.kind.startsWith("vulns_") ? "droids"
+      : "web";
+    const filters: [LogFilter, string][] = [["all", t("logAll")], ["sessions", t("logSessions")], ["droids", t("logDroids")], ["web", t("logWeb")]];
+    const events = st.events.filter((e) => this.logFilter === "all" || group(e) === this.logFilter);
+    // fold a run of the same thing flapping (down/up/down…) into one line
+    const folded: { e: HoloEvent; n: number; from: number }[] = [];
+    const flapKey = (e: HoloEvent) => `${e.kind.replace(/_(down|up|started|ended|firing|resolved|start|end)$/, "")}|${e.host}|${e.subject}`;
+    for (const e of events) {
+      const last = folded[folded.length - 1];
+      if (last && flapKey(last.e) === flapKey(e) && last.from - e.at < 60 * 60_000) {
+        last.n++;
+        last.from = e.at;
+      } else {
+        folded.push({ e, n: 1, from: e.at });
+      }
+    }
+    const fmt = (at: number) => new Date(at).toLocaleString(getLang(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    return `<div class="filters" role="group">${filters
+      .map(([id, label]) => `<button class="chip ${this.logFilter === id ? "on" : ""}" data-filter="${id}" aria-pressed="${this.logFilter === id}">${esc(label)}</button>`)
+      .join("")}</div>
+      <ul class="log">${folded
+        .map(({ e, n, from }) => {
+          const pick = this.eventPick(e, st);
+          const tone = e.kind === "alert_firing" ? (e.level === "critical" ? "bad-text" : e.level === "info" ? "" : "warn-text") : "";
+          const text = `<em>${esc(fmt(e.at))}</em> <span class="${tone}">${esc(tEvent(e.kind, e.subject, e.host, e.detail, e.level))}</span>${n > 1 ? ` <span class="times">×${n} · ${esc(duration((e.at - from) / 1000))}</span>` : ""}`;
+          return pick ? `<li data-pick="${esc(pick)}" tabindex="0" role="button" class="link">${text}</li>` : `<li>${text}</li>`;
+        })
+        .join("")}</ul>`;
+  }
+
+  // --- detail & tooltip --------------------------------------------------------
+
+  private renderDetail(force = false): void {
+    const d = this.els.detail;
+    const st = this.state;
+    if (!this.selected || !st) {
+      d.hidden = true;
+      return;
+    }
+    // a form being filled in is not redrawn under your fingers by a refresh
+    if (!force && d.querySelector(this.editKey ? "[data-form], [data-vexform]" : "[data-vexform]")) return;
+    d.hidden = false;
+    d.innerHTML = `<button class="close" title="${esc(t("close"))}" aria-label="${esc(t("close"))}">✕</button>${this.detailHtml(this.selected, st)}`;
+  }
+
+  private kv(rows: [string, string | null | undefined][]): string {
+    return `<dl>${rows.filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
+  }
+
+  private detailHtml(p: Pick, st: HoloState): string {
+    switch (p.type) {
+      case "session": {
+        const s = p.session;
+        const resume = `claude --resume ${s.id}`;
+        return `<h2>${esc(s.name)}</h2>
+          <p class="tag ${s.state}">${esc(tSessionState(s.state))} · ${esc(ago(s.stateSince))}</p>
+          ${s.state === "waiting" ? `<p class="needs"><b>${esc(t("needsYouNow"))}</b>${s.message ? `: ${esc(s.message)}` : ""}</p>` : ""}
+          <div class="actions">
+            <span class="cmd" title="${esc(t("resume"))}"><code>${s.host !== st.settings.localHost ? `${esc(s.host)}$ ` : ""}${esc(resume)}</code><button class="btn" data-copy="${esc(resume)}">${esc(t("copy"))}</button></span>
+            ${s.rc ? `<a class="btn" href="https://claude.ai/code" target="_blank" rel="noreferrer">${esc(t("openRc"))}</a>` : ""}
+          </div>
+          ${this.kv([
+            [t("project"), esc(s.project)],
+            ["Host", esc(s.host)],
+            ["Remote Control", esc(s.rc === true ? t("rc") : s.rc === false ? t("noRc") : t("rcUnknown"))],
+            [t("mission"), esc(s.mission)],
+            [t("lastOrder"), esc(s.lastPrompt)],
+            ["PR", s.pr ? `<a href="${esc(s.pr.url)}" target="_blank" rel="noreferrer">#${s.pr.number} ${esc(s.pr.repo)}</a>` : null],
+            [t("started"), esc(s.startedAt ? new Date(s.startedAt).toLocaleString(getLang(), { hourCycle: "h23" }) : null)],
+            [t("version"), esc([s.kind, s.entrypoint, s.version].filter(Boolean).join(" · "))],
+          ])}`;
+      }
+      case "container": {
+        const c = p.container;
+        const v = c.vulns;
+        return `<h2>${esc(c.name)}</h2>
+          <p class="tag" style="--c:${factionColor(c.faction)}">${esc(tFaction(c.faction))} · ${esc(tFactionRole(c.faction))}</p>
+          ${c.process ? "" : this.editBlock(p, () => containerForm(this.draft!, c))}
+          ${v?.fixableCritical ? `<p class="needs bad">${esc(severityText({ ...v, high: 0, medium: 0, low: 0 }))}</p>` : ""}
+          ${this.kv([
+            ["Host", esc(c.host)],
+            [t("status"), `<span class="${isStopped(c) ? "warn-text" : ""}">${esc(t(statusKey(c.status)))}</span>`],
+            [t("image"), `${esc(c.image)}:<b>${esc(c.tag)}</b>`],
+            ["Stack", esc(c.stack)],
+            [t("update"), c.update ? `<span class="upd">▲ ${esc(c.update.tag)}</span> (${esc(updateKind(c.update.kind))})` : null],
+            [t("vulns"), v ? esc(severityText(v)) : null],
+          ])}
+          ${this.vulns.html(c, Boolean(st.settings.vulnwatchUrl))}`;
+      }
+      case "host": {
+        const h = st.hosts.find((x) => x.id === p.id);
+        const sessions = st.sessions.filter((s) => s.host === p.id);
+        const routes = st.routes.filter((r) => r.host === p.id);
+        return `<h2>${esc(p.id)}</h2><p class="tag">${esc(tHostRole(p.id))}</p>
+          ${st.settings.hosts.some((x) => x.id === p.id) ? this.editBlock(p, () => hostForm(this.draft!, p.id)) : ""}
+          ${h ? this.bars(h) : ""}
+          ${this.kv([
+            [t("status"), esc(h?.up === false ? t("down") : h?.up ? t("up") : t("unknown"))],
+            [t("uptime"), h?.uptimeS != null ? esc(duration(h.uptimeS)) : null],
+            [t("gpu"), h?.gpu ? `${pct(h.gpu.load)} · ${h.gpu.tempC ?? "?"} °C` : null],
+            [t("tunnel"), h?.tunnelConnections != null ? `×${h.tunnelConnections}` : null],
+            [t("containers"), h?.containers.length ? String(h.containers.length) : null],
+          ])}
+          ${h?.alerts.length ? `<h3>${esc(t("alerts"))}</h3><ul class="list">${[...h.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>` : ""}
+          ${sessions.length ? `<h3>${esc(t("rebels"))}</h3><ul class="list">${sessions.map((s) => this.sessionRow(s)).join("")}</ul>` : ""}
+          ${routes.length ? `<h3>${esc(t("tabRoutes"))}</h3><ul class="list">${routes.map((r) => this.routeRow(r)).join("")}</ul>` : ""}
+          ${h?.containers.length ? `<h3>${esc(t("containers"))}</h3><ul class="list compact">${[...h.containers]
+            .sort((a, b) => Number(isStopped(b)) - Number(isStopped(a)))
+            .map((c) => this.containerRow(c, `${esc(c.image)}:${esc(c.tag)}`, `${c.update ? "<span class=upd>▲</span>" : ""}${c.vulns?.fixableCritical ? `<b class="sev c" title="${esc(severityText(c.vulns))}">!</b>` : ""}${isStopped(c) ? `<span class="pill bad">${esc(t(statusKey(c.status)))}</span>` : ""}`))
+            .join("")}</ul>` : ""}`;
+      }
+      case "route": {
+        const r = p.route;
+        return `<h2>${esc(shortUrl(r.url))}</h2>
+          ${this.kv([
+            ["Host", esc(r.host)],
+            [t("status"), esc(r.ok ? t("routeUp") : r.blocked ? t("routeBlocked") : t("routeDown"))],
+            ["HTTP", r.status !== null ? String(r.status) : esc(r.error)],
+            ["ms", r.ms !== null ? String(r.ms) : null],
+            ["", `<a href="${esc(r.url)}" target="_blank" rel="noreferrer">${esc(r.url)}</a>`],
+          ])}${r.blocked ? `<p class="blockade"><small>${esc(t("blockadeHint"))}</small></p>` : ""}`;
+      }
+      case "sith": {
+        const list = (st.hosts.find((h) => h.id === p.host)?.containers ?? []).filter(fixableCrit);
+        return `<h2>${esc(t("sithFighters"))} · ${esc(p.host)}</h2>
+          <ul class="list">${list.map((c) => this.vulnRow(c)).join("")}</ul>`;
+      }
+      case "alerts":
+        return `<h2>${esc(t("alerts"))} · ${esc(p.host)}</h2>
+          <ul class="list">${[...p.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>`;
+      case "gate":
+        return `<h2>${esc(t("gate"))}</h2>${this.routesHtml(st)}`;
+      case "lan":
+        return lanDetailHtml(p.device, (k) => this.kv(k)) + this.editBlock(p, () => lanForm(this.draft!, p.device));
+    }
+  }
+
+  private tooltipHtml(p: Pick): string {
+    switch (p.type) {
+      case "session": {
+        const s = p.session;
+        return `<strong>${esc(s.name)}</strong><small>${esc(s.project)} · ${esc(tSessionState(s.state))} · ${esc(s.rc === true ? t("rc") : s.rc === false ? t("noRc") : t("rcUnknown"))}</small>${s.state === "waiting" && s.message ? `<small class="warn">${esc(s.message)}</small>` : ""}${s.lastPrompt ? `<small class="dim">› ${esc(s.lastPrompt)}</small>` : ""}`;
+      }
+      case "container": {
+        const c = p.container;
+        return `<strong>${esc(c.name)}</strong><small>${esc(tFaction(c.faction))} · ${esc(t(statusKey(c.status)))}</small><small class="dim">${esc(c.image)}:${esc(c.tag)}${c.update ? ` ▲ ${esc(c.update.tag)}` : ""}</small>${c.vulns && (c.vulns.critical || c.vulns.high) ? `<small class="bad-text">${esc(severityText({ ...c.vulns, medium: 0, low: 0 }))}</small>` : ""}`;
+      }
+      case "host":
+        return `<strong>${esc(p.id)}</strong><small>${esc(tHostRole(p.id))}</small>`;
+      case "route":
+        return `<strong>${esc(shortUrl(p.route.url))}</strong><small>${esc(p.route.ok ? t("routeUp") : p.route.blocked ? t("routeBlocked") : t("routeDown"))}</small>`;
+      case "sith":
+        return `<strong>${esc(t("sithFighters"))}</strong><small>${esc(p.host)}</small>`;
+      case "alerts": {
+        const critical = p.alerts.some((a) => a.level === "critical");
+        return `<strong>${esc(critical ? t("sithLord") : t("sithInquisitor"))} · ${esc(critical ? t("critAlertsTitle") : t("warnAlertsTitle"))}</strong>${p.alerts.map((a) => `<small class="${a.level === "critical" ? "bad-text" : "warn-text"}">${esc(a.name)}</small>`).join("")}`;
+      }
+      case "gate":
+        return `<strong>${esc(t("gate"))}</strong>`;
+      case "lan":
+        return `<strong>${esc(lanName(p.device))}</strong><small>${esc(tWhat(p.device.what, p.device.brand))} · ${esc(p.device.ip)}</small>`;
+    }
+  }
+}
+
+const fmtDate = (ms: number) => new Date(ms).toLocaleString(getLang(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/** The card of a LAN device: what it is, how it was recognised, what it serves. */
+export function lanDetailHtml(d: LanDevice, kv: (rows: [string, string | null | undefined][]) => string): string {
+  const scheme = (port: number, cert: unknown) => (cert || [443, 5001, 8443].includes(port) ? "https" : "http");
+  const ports = d.ports
+    .map((p) => {
+      const web = p.web;
+      const href = web ? `${scheme(p.port, web.cert)}://${d.ip}:${p.port}/` : null;
+      const what = [web?.title, web?.server, web?.cert ? `TLS: ${web.cert}` : null, p.banner].filter(Boolean).map(esc).join(" · ");
+      return `<li><b>${p.port}</b> ${esc(p.service)}${what ? ` <small>${what}</small>` : ""}${href ? ` <a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(t("lanOpen"))} ↗</a>` : ""}</li>`;
+    })
+    .join("");
+  return `<h2>${esc(lanName(d))}</h2>
+    <p class="tag">${esc(tWhat(d.what, d.brand))}${d.online ? "" : ` · ${esc(t("lanOffline").toLowerCase())}`}</p>
+    ${kv([
+      [t("lanHostLink"), d.host ? `<span class="link" data-pick="h:${esc(d.host)}" tabindex="0" role="button">${esc(d.host)}</span> · ${esc(tHostRole(d.host))}` : null],
+      [t("colIp"), esc(d.ip)],
+      ["MAC", `<code>${esc(d.mac)}</code>${d.randomMac ? ` <small>${esc(t("lanRandomMac"))}</small>` : ""}`],
+      [t("lanMaker"), esc(d.maker)],
+      [t("lanModel"), esc(d.model)],
+      [t("lanNames"), d.names.length ? esc(d.names.join(", ")) : null],
+      [t("lanServices"), d.services.length ? esc(d.services.map((x) => x.replace(/\._(tcp|udp)$/, "").replace(/^_/, "")).join(", ")) : null],
+      [t("lanFirstSeen"), esc(fmtDate(d.firstSeen))],
+      [t("lanLastSeen"), d.online ? esc(t("now")) : esc(`${fmtDate(d.lastSeen)} (${ago(d.lastSeen)})`)],
+    ])}
+    ${ports ? `<h3>${esc(t("lanPorts"))}</h3><ul class="ports">${ports}</ul>` : ""}`;
+}
