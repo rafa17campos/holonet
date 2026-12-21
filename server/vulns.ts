@@ -17,6 +17,7 @@ interface ReportFinding {
   installed: string;
   fixed: string;
   severity: string;
+  kev?: unknown;
   statement?: { "@id": string; status: string; justification?: string; impact_statement?: string; timestamp?: string; scope?: string; supplier?: string };
 }
 
@@ -27,7 +28,20 @@ interface ReportDeployment {
   scanned_at: string | null;
   findings?: ReportFinding[] | null;
   assessed?: ReportFinding[] | null;
+  kev?: ReportFinding[] | null;
 }
+
+interface ReportHost {
+  host: string;
+  os: string | null;
+  scanned_at: string | null;
+  findings?: ReportFinding[] | null;
+  assessed?: ReportFinding[] | null;
+  kev?: ReportFinding[] | null;
+}
+
+/** How vulnwatch names a host's own OS packages next to its containers. */
+export const HOST_CONTAINER = "(host)";
 
 const REPORT_TTL_MS = 20_000;
 let report: { at: number; deployments: ReportDeployment[] } | null = null;
@@ -74,8 +88,11 @@ async function deployments(fresh = false): Promise<ReportDeployment[]> {
     try {
       const res = await call("/v1/report");
       if (!res.ok) throw new VulnError(502, `vulnwatch answered ${res.status}`);
-      const body = (await res.json()) as { deployments?: ReportDeployment[] };
-      report = { at: Date.now(), deployments: body.deployments ?? [] };
+      const body = (await res.json()) as { deployments?: ReportDeployment[]; hosts?: ReportHost[] };
+      const hosts = (body.hosts ?? []).map((h): ReportDeployment => ({
+        host: h.host, container: HOST_CONTAINER, tag: h.os, scanned_at: h.scanned_at, findings: h.findings, assessed: h.assessed, kev: h.kev,
+      }));
+      report = { at: Date.now(), deployments: [...(body.deployments ?? []), ...hosts] };
       return report.deployments;
     } finally {
       inflight = null;
@@ -90,7 +107,10 @@ const finding = (f: ReportFinding): VulnFinding => ({
   installed: String(f.installed ?? ""),
   fixed: String(f.fixed ?? ""),
   severity: String(f.severity ?? ""),
+  ...(f.kev ? { kev: true } : {}),
 });
+
+const isMain = (f: ReportFinding) => f.severity === "CRITICAL" || f.severity === "HIGH";
 
 const statement = (s: NonNullable<ReportFinding["statement"]>): VexStatement => ({
   id: String(s["@id"] ?? ""),
@@ -110,9 +130,10 @@ export async function vulnDetails(host: string, container: string, fresh = false
     container,
     tag: d.tag,
     scannedAt: d.scanned_at,
-    findings: (d.findings ?? []).map(finding),
+    // CRITICAL/HIGH, plus exploited-in-the-wild ones of any severity (KEV)
+    findings: [...(d.findings ?? []), ...(d.kev ?? []).filter((f) => !isMain(f)).map((f) => ({ ...f, kev: true }))].map(finding),
     assessed: (d.assessed ?? [])
-      .filter((f) => (f.severity === "CRITICAL" || f.severity === "HIGH") && f.statement)
+      .filter((f) => (isMain(f) || f.kev) && f.statement)
       .map((f) => ({ ...finding(f), statement: statement(f.statement!) })),
     canMark: Boolean(token(CONFIG.vulnwatchVexTokenFile)),
   };

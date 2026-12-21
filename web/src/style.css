@@ -411,6 +411,7 @@ h4 { margin: 8px 0 2px; font-size: 11px; color: var(--holo-dim); font-weight: 60
 .list.vulns b.sev { font-size: 10px; padding: 0 4px; }
 .list.vulns b.sev.c { background: rgba(239, 59, 48, 0.25); color: #ff8a80; }
 .list.vulns b.sev.h { background: rgba(255, 176, 46, 0.2); color: var(--warn); }
+.list.vulns b.kev { font-size: 10px; padding: 0 4px; margin-left: 4px; background: #c62828; color: #fff; border-radius: 3px; }
 .btn.small { padding: 2px 7px; font-size: 11px; white-space: nowrap; flex: none; }
 .vexform { display: grid; gap: 6px; margin: 6px 0 4px; padding: 8px; border: 1px solid var(--line); background: rgba(127, 227, 255, 0.05); }
 .vexform label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }

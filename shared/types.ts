@@ -304,6 +304,8 @@ export interface VulnFinding {
   /** Version that fixes it; "" when there is none yet. */
   fixed: string;
   severity: "CRITICAL" | "HIGH" | string;
+  /** In CISA's Known Exploited Vulnerabilities catalog: exploited in the wild. */
+  kev?: boolean;
 }
 
 /** An OpenVEX statement that marks a finding not applicable. */

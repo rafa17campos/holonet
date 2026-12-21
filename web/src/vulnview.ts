@@ -33,6 +33,9 @@ async function send(method: "POST" | "DELETE", body: unknown): Promise<VulnDetai
   return out;
 }
 
+/** CISA lists the CVE as exploited in the wild. */
+const kevBadge = (f: VulnFinding) => (f.kev ? `<b class="kev" title="${esc(t("vulnKevTitle"))}">KEV</b>` : "");
+
 export class VulnView {
   private cache = new Map<string, Entry>();
   /** The finding whose "not applicable" form is open. */
@@ -81,6 +84,7 @@ export class VulnView {
     if (!d) return `${head}<p class="hint">${esc(entry.error ? `${t("vulnUnavailable")}: ${entry.error}` : t("vulnLoading"))}</p>`;
     const crit = d.findings.filter((f) => f.severity === "CRITICAL");
     const high = d.findings.filter((f) => f.severity === "HIGH");
+    const kevLow = d.findings.filter((f) => f.kev && f.severity !== "CRITICAL" && f.severity !== "HIGH");
     const key = keyOf(c);
     const fixable = d.findings.some((f) => f.fixed);
     const hint = fixable ? (c.update ? t("vulnUpdateHint").replace("{tag}", c.update.tag) : t("vulnNoUpdateHint")) : "";
@@ -89,7 +93,8 @@ export class VulnView {
       <p class="dim small">${esc(t("vulnScanned"))} ${d.scannedAt ? esc(ago(Date.parse(d.scannedAt))) : "?"}${entry.error ? ` · <span class="bad-text">${esc(t("vulnUnavailable"))}</span>` : ""}</p>
       ${hint ? `<p class="hint">${esc(hint)}</p>` : ""}
       ${this.status ? `<p class="f-status ${this.status.bad ? "bad" : ""}">${esc(this.status.text)}</p>` : ""}
-      ${!crit.length && !high.length ? `<p class="hint">${esc(t("vulnNone"))}</p>` : ""}
+      ${!crit.length && !high.length && !kevLow.length ? `<p class="hint">${esc(t("vulnNone"))}</p>` : ""}
+      ${kevLow.length ? `<h4 class="vh c">${esc(t("vulnKevLow"))} · ${kevLow.length}</h4><ul class="list vulns">${rows(kevLow)}</ul>` : ""}
       ${crit.length ? `<h4 class="vh c">${esc(t("vulnCritical"))} · ${crit.length}</h4><ul class="list vulns">${rows(crit)}</ul>` : ""}
       ${high.length ? `<details class="vh-more" data-vex-high="${esc(key)}" ${this.highOpen.has(key) || high.some((f) => this.isOpen(key, f)) ? "open" : ""}><summary><h4 class="vh h">${esc(t("vulnHigh"))} · ${high.length}</h4></summary><ul class="list vulns">${rows(high)}</ul></details>` : ""}
       ${d.assessed.length ? `<h4 class="vh na">${esc(t("vulnAssessed"))} · ${d.assessed.length}</h4><ul class="list vulns">${d.assessed.map((f) => this.assessedRow(f, d.canMark)).join("")}</ul>` : ""}
@@ -104,7 +109,7 @@ export class VulnView {
     const fix = f.fixed ? `${esc(f.installed)} → <b>${esc(f.fixed)}</b>` : `${esc(f.installed)} · <span class="dim">${esc(t("vulnNoFix"))}</span>`;
     const open = this.isOpen(container, f);
     return `<li class="vuln"><div class="vrow"><span><a href="${link(f.id)}" target="_blank" rel="noreferrer">${esc(f.id)}</a>
-        <code>${esc(f.pkg)}</code><small>${fix}</small></span>
+        <code>${esc(f.pkg)}</code>${kevBadge(f)}<small>${fix}</small></span>
         ${canMark && !open ? `<button class="btn small" data-vex-open="${esc(findingKey(f))}">${esc(t("vulnMark"))}</button>` : ""}</div>
       ${open ? this.formHtml() : ""}</li>`;
   }
@@ -127,7 +132,7 @@ export class VulnView {
     const why = s.justification ? tJustification(s.justification) : s.status;
     const scope = s.scope === "package" ? t("vulnScopePackage") : t("vulnScopeImage");
     return `<li class="vuln na"><div class="vrow"><span><a href="${link(f.id)}" target="_blank" rel="noreferrer">${esc(f.id)}</a>
-        <code>${esc(f.pkg)}</code><b class="sev ${f.severity === "CRITICAL" ? "c" : "h"}">${f.severity === "CRITICAL" ? "C" : "H"}</b>
+        <code>${esc(f.pkg)}</code><b class="sev ${f.severity === "CRITICAL" ? "c" : "h"}">${esc((f.severity || "?").charAt(0))}</b>${kevBadge(f)}
         <small>${esc(why)} · ${esc(scope)}${s.author ? ` · ${esc(s.author)}` : ""}${s.timestamp ? ` · ${esc(ago(Date.parse(s.timestamp)))}` : ""}${s.impactStatement ? ` — ${esc(s.impactStatement)}` : ""}</small></span>
         ${canMark ? `<button class="btn small" data-vex-undo="${esc(s.id)}">${esc(t("vulnUndo"))}</button>` : ""}</div></li>`;
   }
