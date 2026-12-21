@@ -10,7 +10,9 @@ import { CONFIG } from "./config.ts";
 import { makePatch, stableKey } from "./patch.ts";
 import { applyHook, loadHookSessions } from "./sessions.ts";
 import { loadSettings, saveSettings, settings } from "./settings.ts";
-import { loadEvents, loadLan, refreshInfra, refreshLan, refreshRoutes, refreshSessions, snapshot } from "./state.ts";
+import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, refreshLan, refreshRoutes, refreshSessions, snapshot } from "./state.ts";
+import { refreshPrs } from "./github.ts";
+import { refreshTrends, trends } from "./trends.ts";
 import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
 import { accountsExist, audit, login, logout, sessionUser } from "./auth.ts";
 
@@ -176,7 +178,7 @@ async function handleSettings(req: IncomingMessage, res: ServerResponse): Promis
   // refresh what depends on what changed, then tell every open page
   const changed = (k: keyof typeof before) => JSON.stringify(before[k]) !== JSON.stringify(result.settings[k]);
   const jobs: Promise<void>[] = [];
-  if (changed("hosts") || changed("prometheusUrl") || changed("grafanaUrl") || changed("extraUnits") || changed("factions")) jobs.push(refreshInfra());
+  if (changed("hosts") || changed("prometheusUrl") || changed("grafanaUrl") || changed("extraUnits") || changed("factions")) jobs.push(refreshInfra(), refreshHealth(), refreshTrends());
   if (changed("routes")) jobs.push(refreshRoutes());
   if (changed("localHost")) refreshSessions();
   if (changed("lanCidr")) jobs.push(refreshLan());
@@ -296,6 +298,12 @@ function route(req: IncomingMessage, res: ServerResponse): void {
   }
   if (req.method === "GET" && url === "/api/state") return json(req, res, 200, snapshot());
   if (req.method === "GET" && url === "/api/stream") return openStream(req, res);
+  if (req.method === "GET" && url === "/api/trends") return json(req, res, 200, trends());
+  if (req.method === "GET" && url.startsWith("/api/digest?")) {
+    const since = Number(new URL(url, "http://x").searchParams.get("since"));
+    if (!Number.isFinite(since) || since <= 0) return json(req, res, 400, { error: "since must be a time in ms" });
+    return json(req, res, 200, digestSince(Math.max(since, Date.now() - 14 * 86400_000)));
+  }
   if (req.method === "GET" && url === "/api/settings") return json(req, res, 200, settings());
   if (req.method === "GET" && url === "/api/me") return json(req, res, 200, { user: sessionUser(req), accounts: accountsExist() });
   if (req.method === "POST" && url === "/api/login") {
@@ -379,6 +387,9 @@ loadHookSessions();
 loop(refreshSessions, 3_000);
 loop(refreshInfra, CONFIG.refreshMs);
 loop(refreshRoutes, CONFIG.routeRefreshMs);
+loop(refreshHealth, CONFIG.healthRefreshMs);
+loop(refreshTrends, CONFIG.trendsRefreshMs, 3_000);
+loop(() => refreshPrs(currentSessions()), CONFIG.prRefreshMs, 5_000);
 loadLan();
 // the scan is gentle but not free: let the rest settle first
 loop(refreshLan, CONFIG.lanRefreshMs, 10_000);

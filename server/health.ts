@@ -1,0 +1,127 @@
+// Things that fail quietly and slowly, read from Prometheus: restic backups,
+// disks (SMART), Tailscale keys and web certificates. Every family is optional:
+// one that is not there (or whose query fails) just has no rows.
+
+import type { HealthItem, HealthKind } from "../shared/types.ts";
+import { type Sample, query } from "./infra.ts";
+import { settings } from "./settings.ts";
+
+const HOUR = 3600_000;
+const DAY = 24 * HOUR;
+
+const QUERIES = {
+  backup: "restic_backup_last_success_timestamp_seconds",
+  checkOk: "restic_check_ok",
+  checkAt: "restic_check_last_success_timestamp_seconds",
+  offsiteOk: "restic_offsite_sync_ok",
+  offsiteAt: "restic_offsite_sync_last_success_timestamp_seconds",
+  smart: "smartmon_device_smart_healthy",
+  smartAvailable: "smartmon_device_smart_available",
+  smartAttrs: 'smartmon_attr_raw_value{name=~"reallocated_sector_ct|current_pending_sector|power_on_hours"}',
+  keys: "tailscale_key_expiry_timestamp_seconds",
+  certs: "probe_ssl_earliest_cert_expiry",
+} as const;
+export type HealthSamples = Partial<Record<keyof typeof QUERIES, Sample[]>>;
+
+/** What each kind needs; when one of them fails the old rows of that kind stay. */
+const NEEDS: Record<HealthKind, (keyof typeof QUERIES)[]> = {
+  backup: ["backup"],
+  backup_check: ["checkOk", "checkAt"],
+  offsite: ["offsiteOk", "offsiteAt"],
+  disk: ["smart", "smartAvailable", "smartAttrs"],
+  key: ["keys"],
+  cert: ["certs"],
+};
+
+const value = (s: Sample) => Number(s.value[1]);
+const RANK = { bad: 0, warn: 1, ok: 2 } as const;
+
+/** Older than `warn` / `bad` ms: how bad it is. */
+const byAge = (at: number, now: number, warn: number, bad: number): HealthItem["level"] => (now - at > bad ? "bad" : now - at > warn ? "warn" : "ok");
+const byExpiry = (at: number, now: number, warn: number, bad: number): HealthItem["level"] => (at - now < bad ? "bad" : at - now < warn ? "warn" : "ok");
+
+export function buildHealth(r: HealthSamples, hostOf: (labels: Record<string, string>) => string | null, now = Date.now()): HealthItem[] {
+  const out: HealthItem[] = [];
+  for (const s of r.backup ?? []) {
+    const at = value(s) * 1000;
+    const subject = s.metric.host ?? s.metric.instance ?? "?";
+    // daily timers: a day and a bit is fine, two missed nights are not
+    out.push({ id: `backup:${subject}`, kind: "backup", host: hostOf(s.metric), subject, level: byAge(at, now, 30 * HOUR, 54 * HOUR), at });
+  }
+  const find = (list: Sample[] | undefined, m: Record<string, string>, keys: string[]) => list?.find((x) => keys.every((k) => x.metric[k] === m[k]));
+  for (const s of r.checkOk ?? []) {
+    const last = find(r.checkAt, s.metric, ["instance", "repo", "location"]);
+    const at = last ? value(last) * 1000 : null;
+    const level = value(s) !== 1 ? "bad" : at !== null ? byAge(at, now, 40 * DAY, 70 * DAY) : "warn";
+    const subject = `${s.metric.repo ?? "?"} · ${s.metric.location ?? "?"}`;
+    out.push({ id: `check:${subject}`, kind: "backup_check", host: hostOf({ host: s.metric.repo ?? "" }), subject, level, at });
+  }
+  for (const s of r.offsiteOk ?? []) {
+    const last = find(r.offsiteAt, s.metric, ["instance", "mode"]);
+    const at = last ? value(last) * 1000 : null;
+    const level = value(s) !== 1 ? "bad" : at !== null ? byAge(at, now, 9 * DAY, 20 * DAY) : "warn";
+    const subject = s.metric.mode ?? "offsite";
+    out.push({ id: `offsite:${s.metric.instance}:${subject}`, kind: "offsite", host: hostOf(s.metric), subject, level, at });
+  }
+  for (const s of r.smart ?? []) {
+    // virtual disks have no SMART and always read as "not healthy"
+    const available = find(r.smartAvailable, s.metric, ["instance", "disk"]);
+    if (available && value(available) !== 1) continue;
+    const attr = (name: string) => {
+      const a = r.smartAttrs?.find((x) => x.metric.instance === s.metric.instance && x.metric.disk === s.metric.disk && x.metric.name === name);
+      return a ? value(a) : null;
+    };
+    const failing = value(s) !== 1;
+    const reallocated = attr("reallocated_sector_ct") ?? 0;
+    const pending = attr("current_pending_sector") ?? 0;
+    const hours = attr("power_on_hours");
+    const disk = s.metric.disk?.replace("/dev/", "") ?? "?";
+    out.push({
+      id: `disk:${s.metric.instance}:${disk}`,
+      kind: "disk",
+      host: hostOf(s.metric),
+      subject: [disk, s.metric.model ?? s.metric.product].filter(Boolean).join(" · "),
+      level: failing ? "bad" : reallocated || pending ? "warn" : "ok",
+      at: null,
+      disk: { failing, reallocated, pending, years: hours === null ? null : Math.round((hours / 8766) * 10) / 10 },
+    });
+  }
+  for (const s of r.keys ?? []) {
+    const at = value(s) * 1000;
+    if (at <= 0) continue; // expiry disabled
+    const subject = s.metric.device ?? "?";
+    out.push({ id: `key:${subject}`, kind: "key", host: hostOf({ host: subject.toLowerCase() }), subject, level: byExpiry(at, now, 14 * DAY, 3 * DAY), at });
+  }
+  for (const s of r.certs ?? []) {
+    const at = value(s) * 1000;
+    let subject = s.metric.instance ?? "?";
+    try {
+      subject = new URL(subject).host;
+    } catch {
+      // a bare host:port target
+    }
+    // renewed around 30 days before: two weeks left means the renewal is failing
+    out.push({ id: `cert:${s.metric.instance}`, kind: "cert", host: null, subject, level: byExpiry(at, now, 14 * DAY, 5 * DAY), at });
+  }
+  return out.sort((a, b) => RANK[a.level] - RANK[b.level] || a.id.localeCompare(b.id));
+}
+
+export async function collectHealth(prev: HealthItem[]): Promise<HealthItem[]> {
+  if (!settings().prometheusUrl) return [];
+  const names = Object.keys(QUERIES) as (keyof typeof QUERIES)[];
+  const settled = await Promise.allSettled(names.map((n) => query(QUERIES[n])));
+  const samples: HealthSamples = {};
+  const failed = new Set<string>();
+  settled.forEach((res, i) => {
+    if (res.status === "fulfilled") samples[names[i]] = res.value;
+    else failed.add(names[i]);
+  });
+  const hosts = settings().hosts;
+  const hostOf = (m: Record<string, string>) => {
+    const name = (m.host ?? m.instance ?? "").split(":")[0].toLowerCase();
+    return hosts.find((h) => h.id === name || (m.job !== undefined && (h.nodeJob === m.job || h.winJob === m.job)))?.id ?? null;
+  };
+  const lost = (k: HealthKind) => NEEDS[k].some((n) => failed.has(n));
+  const fresh = buildHealth(samples, hostOf).filter((i) => !lost(i.kind));
+  return [...fresh, ...prev.filter((i) => lost(i.kind))].sort((a, b) => RANK[a.level] - RANK[b.level] || a.id.localeCompare(b.id));
+}

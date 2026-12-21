@@ -118,6 +118,7 @@ const state = (over: Partial<HoloState> = {}): HoloState => ({
   strayAlerts: [],
   lan: [],
   settings: emptySettings(),
+  health: [],
   sources: {
     prometheus: { ok: true, error: null, at: 1 },
     grafana: { ok: true, error: null, at: 1 },
@@ -262,7 +263,7 @@ test("mergeLan keeps firstSeen, marks missing devices offline and forgets old on
 });
 
 const hostSettings = (id: string, over: Record<string, unknown> = {}) => ({
-  id, role: { es: "", en: "" }, place: null, lanIp: null, nodeJob: null, winJob: null, ohmJob: null, wudWatcher: null, diskMount: null, ...over,
+  id, role: { es: "", en: "" }, place: null, lanIp: null, nodeJob: null, winJob: null, ohmJob: null, wudWatcher: null, diskMount: null, memNormal: null, ...over,
 });
 
 test("validateSettings accepts a full document and rejects the dangerous bits", () => {
@@ -316,4 +317,91 @@ test("applyLanSettings: your label wins, machines are matched by LAN address or 
   assert.deepEqual([beta.host, beta.kind], ["beta", "server"]);
   const labelled = applyLanSettings(dev(), { ...s, lanLabels: { "00:1a:2b:3c:4d:5e": { name: "Fridge", what: "camera", host: null, note: "kitchen" } } });
   assert.deepEqual([labelled.names[0], labelled.what, labelled.kind, labelled.note, labelled.labelled], ["Fridge", "camera", "camera", "kitchen", true]);
+});
+
+test("trimEvents caps CVE count changes too", () => {
+  const ev = (kind: HoloEvent["kind"], i: number): HoloEvent => ({ at: i, kind, host: "h", subject: String(i) });
+  const out = trimEvents([...Array.from({ length: 140 }, (_, i) => ev("vulns_down", 1000 - i)), ev("host_down", 1)]);
+  assert.equal(out.filter((e) => e.kind === "vulns_down").length, 30);
+  assert.equal(out.at(-1)?.kind, "host_down");
+});
+
+test("digest pairs outages, folds repeats and keeps what is still down first", async () => {
+  const { digest, digestWorthy } = await import("../shared/digest.ts");
+  const ev = (at: number, kind: HoloEvent["kind"], subject: string, detail?: string): HoloEvent => ({ at, kind, host: "h", subject, detail });
+  const d = digest([
+    ev(10, "container_down", "db"), ev(20, "container_up", "db"),
+    ev(30, "route_down", "web"),
+    ev(11, "session_done", "job", "p"), ev(40, "session_done", "job", "p"),
+    ev(5, "update_available", "app", "2.0"), ev(12, "container_gone", "app"), ev(13, "container_new", "app", "app:2.0"),
+    ev(14, "vulns_up", "x"), ev(15, "vulns_down", "x"),
+    ev(16, "alert_firing", "Disk"), ev(17, "alert_resolved", "Disk"),
+    ev(18, "host_up", "h"),
+  ], 1);
+  assert.deepEqual(d.outages.map((o) => [o.kind, o.from, o.to]), [["route", 30, null], ["container", 10, 20], ["host", null, 18]]);
+  assert.deepEqual(d.done.map((x) => [x.subject, x.times, x.at]), [["job", 2, 40]]);
+  assert.equal(d.updates.length, 0); // it was installed meanwhile
+  assert.equal(d.gone.length, 0);
+  assert.equal(d.deployed.length, 1);
+  assert.deepEqual([d.vulns.better, d.vulns.worse.length], [1, 0]);
+  assert.equal(d.alerts[0].resolved, true);
+  assert.equal(digestWorthy(d), true);
+  assert.equal(digestWorthy(digest([ev(1, "vulns_down", "x")], 0)), false);
+});
+
+test("buildHealth: levels by age and expiry, virtual disks left out", async () => {
+  const { buildHealth } = await import("../server/health.ts");
+  const now = 1_000 * 86400_000;
+  const s = (metric: Record<string, string>, v: number) => ({ metric, value: [0, String(v)] as [number, string] });
+  const sec = (daysFromNow: number) => now / 1000 + daysFromNow * 86400;
+  const items = buildHealth({
+    backup: [s({ host: "a" }, sec(-0.5)), s({ host: "b" }, sec(-3))],
+    checkOk: [s({ repo: "a", location: "cloud", instance: "n" }, 0)],
+    smart: [s({ instance: "vm", disk: "/dev/sda" }, 0), s({ instance: "nas", disk: "/dev/sda", model: "WD" }, 1)],
+    smartAvailable: [s({ instance: "vm", disk: "/dev/sda" }, 0)],
+    smartAttrs: [s({ instance: "nas", disk: "/dev/sda", name: "current_pending_sector" }, 2)],
+    keys: [s({ device: "Laptop" }, sec(10)), s({ device: "Phone" }, sec(-1))],
+    certs: [s({ instance: "https://x.example/" }, sec(60))],
+  }, (m) => m.host ?? null, now);
+  const level = (id: string) => items.find((i) => i.id === id)?.level;
+  assert.equal(level("backup:a"), "ok");
+  assert.equal(level("backup:b"), "bad");
+  assert.equal(level("check:a · cloud"), "bad");
+  assert.equal(level("disk:vm:sda"), undefined);
+  assert.equal(level("disk:nas:sda"), "warn");
+  assert.equal(level("key:Laptop"), "warn");
+  assert.equal(level("key:Phone"), "bad");
+  assert.equal(level("cert:https://x.example/"), "ok");
+  assert.equal(items[0].level, "bad");
+});
+
+test("trends: series on a grid, the disk that fills up first", async () => {
+  const { soonestFull, toGrid } = await import("../server/trends.ts");
+  assert.deepEqual(toGrid([[100, "0.5"], [120, "NaN"], [130, "0.777"]], 100, 10, 4), [0.5, null, null, 0.78]);
+  const day = 86400;
+  const f = soonestFull([
+    { mount: "/", free: 100 * 1024 ** 3, slope: -(2 * 1024 ** 3) / day },
+    { mount: "/data", free: 10 * 1024 ** 3, slope: -(1024 ** 3) / day },
+    { mount: "/ok", free: 1, slope: 5 },
+    { mount: "/none", free: 1, slope: NaN },
+  ]);
+  assert.deepEqual(f, { mount: "/data", days: 10, gibPerDay: 1 });
+  assert.equal(soonestFull([{ mount: "/", free: 1e15, slope: -1 }]), null);
+});
+
+test("GitHub: only well-formed repositories are asked about; states are read", async () => {
+  const { prQuery, readPr } = await import("../server/github.ts");
+  const pr = (repo: string) => ({ number: 7, url: "u", repo });
+  const { query, list } = prQuery([pr("me/app"), pr('x") { evil }/y'), pr("nope")]);
+  assert.equal(list.length, 1);
+  assert.match(query, /p0: repository\(owner: "me", name: "app"\)/);
+  assert.deepEqual(readPr({ state: "OPEN", isDraft: false, commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } }), { state: "open", checks: "fail" });
+  assert.deepEqual(readPr({ state: "MERGED", commits: { nodes: [{ commit: { statusCheckRollup: null } }] } }), { state: "merged", checks: null });
+});
+
+test("rcUrl links only real Remote Control ids", async () => {
+  const { rcUrl } = await import("../server/sessions.ts");
+  assert.equal(rcUrl("session_01AbCdEfGh"), "https://claude.ai/code/session_01AbCdEfGh");
+  assert.equal(rcUrl("session_x/../../evil"), null);
+  assert.equal(rcUrl(undefined), null);
 });

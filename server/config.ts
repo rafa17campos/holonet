@@ -16,6 +16,8 @@ export const CONFIG = {
   /** vulnwatch API tokens: the read one (CVE details) and the VEX one ("not applicable" statements). */
   vulnwatchTokenFile: env.HOLONET_VULNWATCH_TOKEN_FILE ?? "",
   vulnwatchVexTokenFile: env.HOLONET_VULNWATCH_VEX_TOKEN_FILE ?? "",
+  /** Optional GitHub token (read-only: pull requests, checks) for the state of the sessions' PRs. */
+  githubTokenFile: env.HOLONET_GITHUB_TOKEN_FILE ?? "",
   /** Bearer token the hooks on other machines send. */
   hookToken: env.HOLONET_HOOK_TOKEN ?? "",
   /** Claude Code config dirs whose sessions/ registry is read. */
@@ -27,6 +29,9 @@ export const CONFIG = {
   refreshMs: 20_000,
   routeRefreshMs: 120_000,
   lanRefreshMs: 15 * 60_000,
+  healthRefreshMs: 5 * 60_000,
+  trendsRefreshMs: 10 * 60_000,
+  prRefreshMs: 60_000,
   /** Hook sessions with no event for this long are shown as offline... */
   hookOfflineMs: 6 * 3600_000,
   /** ...and dropped after this long. */

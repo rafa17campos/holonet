@@ -6,18 +6,30 @@ import type { Alert, AlertLevel, Container, HostState, Vulns } from "../shared/t
 import { CONFIG } from "./config.ts";
 import { factionOf, hostFromInstance, settings } from "./settings.ts";
 
-interface Sample {
+export interface Sample {
   metric: Record<string, string>;
   value: [number, string];
 }
 
-async function query(expr: string): Promise<Sample[]> {
+export async function query(expr: string): Promise<Sample[]> {
   const base = settings().prometheusUrl;
   if (!base) throw new Error("no Prometheus URL in the settings");
   const url = `${base}/api/v1/query?query=${encodeURIComponent(expr)}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`prometheus ${res.status}`);
   const body = (await res.json()) as { status: string; data: { result: Sample[] } };
+  if (body.status !== "success") throw new Error("prometheus query failed");
+  return body.data.result;
+}
+
+/** One series per result, as [epoch seconds, value]. */
+export async function queryRange(expr: string, start: number, end: number, stepS: number): Promise<{ metric: Record<string, string>; values: [number, string][] }[]> {
+  const base = settings().prometheusUrl;
+  if (!base) throw new Error("no Prometheus URL in the settings");
+  const params = new URLSearchParams({ query: expr, start: String(start), end: String(end), step: String(stepS) });
+  const res = await fetch(`${base}/api/v1/query_range?${params}`, { signal: AbortSignal.timeout(20_000) });
+  if (!res.ok) throw new Error(`prometheus ${res.status}`);
+  const body = (await res.json()) as { status: string; data: { result: { metric: Record<string, string>; values: [number, string][] }[] } };
   if (body.status !== "success") throw new Error("prometheus query failed");
   return body.data.result;
 }
@@ -36,9 +48,12 @@ function byLabel(samples: Sample[], label: string): Map<string, number> {
   return out;
 }
 
-const FS = 'fstype=~"ext4|xfs|btrfs|zfs"';
+export const FS = 'fstype=~"ext4|xfs|btrfs|zfs"';
 
-const QUERIES = {
+/** Drive letters only: recovery and boot partitions are always nearly full. */
+export const WIN_FS = 'volume=~"[A-Z]:"';
+
+export const QUERIES = {
   up: "up",
   cpu: '1 - avg by (job) (rate(node_cpu_seconds_total{mode="idle"}[2m]))',
   mem: "1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes",
@@ -48,6 +63,7 @@ const QUERIES = {
   winCpu: '1 - avg by (job) (rate(windows_cpu_time_total{mode="idle"}[2m]))',
   winMemFree: "windows_memory_physical_free_bytes",
   winMemTotal: "windows_cs_physical_memory_bytes or windows_memory_physical_total_bytes",
+  winDisk: `max by (job) (1 - windows_logical_disk_free_bytes{${WIN_FS}} / windows_logical_disk_size_bytes{${WIN_FS}})`,
   winBoot: "windows_system_boot_time_timestamp_seconds",
   gpuLoad: 'ohm_gpunvidia_load_percent{sensor="GPU Core"}',
   gpuTemp: 'ohm_gpunvidia_celsius{sensor="GPU Core"}',
@@ -78,7 +94,7 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
   });
   if (failed.includes("up")) throw (settled[names.indexOf("up")] as PromiseRejectedResult).reason;
   const lost = (...q: QueryName[]) => q.some((n) => failed.includes(n));
-  const { up, cpu, mem, disk, diskByMount, uptime, winCpu, winMemFree, winMemTotal, winBoot, gpuLoad, gpuTemp, tunnels, wud, vulns, fixable } = r;
+  const { up, cpu, mem, disk, diskByMount, uptime, winCpu, winMemFree, winMemTotal, winDisk, winBoot, gpuLoad, gpuTemp, tunnels, wud, vulns, fixable } = r;
 
   const upByJob = byLabel(up, "job");
   const cpuByJob = byLabel(cpu, "job");
@@ -88,6 +104,7 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
   const winCpuByJob = byLabel(winCpu, "job");
   const winFree = byLabel(winMemFree, "job");
   const winTotal = byLabel(winMemTotal, "job");
+  const winDiskByJob = byLabel(winDisk, "job");
   const winBootByJob = byLabel(winBoot, "job");
   const gpuLoadByJob = byLabel(gpuLoad, "job");
   const gpuTempByJob = byLabel(gpuTemp, "job");
@@ -180,6 +197,7 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
       const free = winFree.get(h.winJob);
       const total = winTotal.get(h.winJob);
       memV = free !== undefined && total ? 1 - free / total : null;
+      diskV = winDiskByJob.get(h.winJob) ?? null;
       const boot = winBootByJob.get(h.winJob);
       uptimeV = boot ? now - boot : null;
     }
@@ -198,11 +216,13 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
       }
       if (h.nodeJob ? lost("cpu") : lost("winCpu")) cpuV = old.cpu;
       if (h.nodeJob ? lost("mem") : lost("winMemFree", "winMemTotal")) memV = old.mem;
-      if (lost("disk", "diskByMount")) diskV = old.disk;
+      if (h.nodeJob ? lost("disk", "diskByMount") : lost("winDisk")) diskV = old.disk;
       if (h.nodeJob ? lost("uptime") : lost("winBoot")) uptimeV = old.uptimeS;
       if (lost("gpuLoad", "gpuTemp")) gpu = old.gpu;
     }
     if (h.wudWatcher && isUp === null) isUp = upByJob.get(`wud_${h.wudWatcher}`) === 1;
+    // a laptop that is off is not an outage
+    if (h.place === "pod" && isUp === false) isUp = null;
     // 1 % and 1 minute are all the map shows; finer values only make every refresh look like a change
     const pctOf = (v: number | null) => (v === null ? null : Math.round(v * 100) / 100);
     return {

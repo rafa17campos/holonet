@@ -3,12 +3,16 @@
 
 import { Journal, takeLegacy } from "./journal.ts";
 import { join } from "node:path";
-import type { HoloEvent, HoloState, HostState, LanDevice, Route, Session, SourceStatus } from "../shared/types.ts";
+import type { Digest } from "../shared/digest.ts";
+import type { HealthItem, HoloEvent, HoloState, HostState, LanDevice, Route, Session, SourceStatus } from "../shared/types.ts";
 import { trimEvents } from "../shared/events.ts";
 import { CONFIG } from "./config.ts";
 import { collectAlerts, collectInfra } from "./infra.ts";
 import { LAN_FORGET_MS, LAN_RESAVE_MS, applyLanSettings, lanKey, mergeLan, scanLan, sortLan } from "./lan.ts";
 import { settings } from "./settings.ts";
+import { collectHealth } from "./health.ts";
+import { withPrStates } from "./github.ts";
+import { digest } from "../shared/digest.ts";
 import { collectRoutes } from "./routes.ts";
 import { collectHookSessions, collectRegistrySessions } from "./sessions.ts";
 
@@ -30,6 +34,7 @@ let routes: Route[] = [];
 let sessions: Session[] = [];
 let events: HoloEvent[] = [];
 let lan: LanDevice[] = [];
+let health: HealthItem[] = [];
 const sources: HoloState["sources"] = {
   prometheus: { ok: false, error: "not yet", at: null },
   grafana: { ok: false, error: "not yet", at: null },
@@ -55,6 +60,12 @@ export function loadEvents(): void {
     if (legacy?.length) j.compact([...legacy].reverse());
   }
   events = trimEvents(j.read().reverse());
+}
+
+/** What happened since `from`, summed up; read from the whole log on disk, not just what is on screen. */
+export function digestSince(from: number): Digest {
+  const list = eventJournal().read().filter((e) => e.at > from);
+  return digest(list, from);
 }
 
 function emit(list: HoloEvent[]): void {
@@ -187,6 +198,12 @@ export async function refreshInfra(): Promise<void> {
   }
 }
 
+export async function refreshHealth(): Promise<void> {
+  health = await collectHealth(health);
+}
+
+export const currentSessions = () => sessions;
+
 export function refreshSessions(): void {
   try {
     const local = collectRegistrySessions();
@@ -274,12 +291,13 @@ export function snapshot(): HoloState {
   return {
     generatedAt: Date.now(),
     hosts: hosts.map((h) => ({ ...h, alerts: alerts.filter((a) => a.host === h.id) })),
-    sessions,
+    sessions: withPrStates(sessions),
     routes,
     events,
     strayAlerts: alerts.filter((a) => a.host === null),
     lan: lan.map((d) => applyLanSettings(d, settings())),
     settings: settings(),
+    health,
     sources,
   };
 }

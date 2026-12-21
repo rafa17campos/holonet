@@ -1,12 +1,18 @@
 // HTML overlay: header, priority strip, side panel (bottom sheet on phones)
 // with tabs and detail cards, tooltip, ticker, map controls and the legend.
 
-import type { Alert, Container, Faction, HoloEvent, HoloState, HostState, LanDevice, Route, Session, Settings } from "../../shared/types.ts";
+import type { Alert, Container, Faction, HealthItem, HoloEvent, HoloState, HostState, LanDevice, Route, Session, Settings } from "../../shared/types.ts";
 import { addRow, containerForm, deleteHost, hostForm, lanForm, newHost, putSettings, removeRow, setPath, settingsHtml, settlePlaces } from "./editor.ts";
 import { ago, duration, getLang, setLang, severityText, t, tEvent, tFaction, tFactionRole, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
 import { LAN_KIND_ORDER, lanName, lanTitles, newLanDevices } from "./landevices.ts";
 import { legendHtml } from "./legend.ts";
 import { factionColor, pickKey, statusKey, type Pick } from "./scene.ts";
+import { DigestView } from "./digestview.ts";
+import { fillingUp, healthKind, healthText } from "./health.ts";
+import { gaugeLevel, memNormal } from "./levels.ts";
+import { Search } from "./search.ts";
+import { sparkline, trendOf } from "./trends.ts";
+import { alertTask, containerTask, updatesTask } from "./tasks.ts";
 import { VulnView } from "./vulnview.ts";
 import { askLogin, currentUser, logout, onUserChange, refreshUser } from "./auth.ts";
 
@@ -92,6 +98,8 @@ export class Panel {
 
   private cb: PanelCallbacks;
   private lastFocus: HTMLElement | null = null;
+  private digest: DigestView;
+  private search: Search;
 
   constructor(root: HTMLElement, cb: PanelCallbacks) {
     this.cb = cb;
@@ -101,7 +109,7 @@ export class Panel {
         <header class="hud-header">
           <div class="brand"><span class="logo" aria-hidden="true">◎</span><div><h1></h1><p></p></div></div>
           <div class="hud-meta"><span class="clock"></span><span class="sources"></span>
-            <button class="btn view" aria-pressed="false"></button><button class="btn gear" aria-haspopup="dialog">⚙</button><button class="btn help" aria-haspopup="dialog">?</button><button class="btn lang"></button><button class="btn toggle" aria-controls="panel">☰</button></div>
+            <button class="btn find">⌕</button><button class="btn view" aria-pressed="false"></button><button class="btn gear" aria-haspopup="dialog">⚙</button><button class="btn help" aria-haspopup="dialog">?</button><button class="btn lang"></button><button class="btn toggle" aria-controls="panel">☰</button></div>
         </header>
         <nav class="strip" aria-live="polite"></nav>
         <div class="signal" role="status" hidden></div>
@@ -153,6 +161,8 @@ export class Panel {
       setLang(getLang() === "es" ? "en" : "es");
       cb.onLangChange();
       if (!this.els.legend.hidden) this.els.legend.innerHTML = legendHtml();
+      if (this.settingsOpen) this.renderSettings();
+      this.digest.render();
       this.renderStatic();
       this.render();
     });
@@ -171,12 +181,20 @@ export class Panel {
       if (e.target === this.els.legend || (e.target as HTMLElement).closest(".legend-card .close")) this.showLegend(false);
     });
     this.els.legend.addEventListener("keydown", (e) => this.trapFocus(e));
+    this.digest = new DigestView(root, () => this.render());
+    this.search = new Search(root, () => this.state, (key) => this.jump(key));
+    q(".find").addEventListener("click", () => this.search.open(this.state));
     q(".gear").addEventListener("click", () => this.openSettings(true));
     const dlg = q(".settings-dlg");
     dlg.addEventListener("click", (e) => {
       const target = e.target as HTMLElement;
       if (target.closest("[data-logout]")) return void logout();
       if (target.closest("[data-login]")) return void askLogin();
+      if (target.closest("[data-lang]")) return q<HTMLButtonElement>(".lang").click();
+      if (target.closest("[data-legend]")) {
+        this.openSettings(false);
+        return this.showLegend(true);
+      }
       if (e.target === dlg || target.closest(".settings-dlg > .legend-card > .close")) this.openSettings(false);
     });
     onUserChange(() => {
@@ -192,6 +210,7 @@ export class Panel {
       if (!this.els.legend.hidden) this.showLegend(false);
       else if (this.settingsOpen) this.openSettings(false);
       else if (this.editKey) this.stopEditing();
+      else if (this.digest.open) this.digest.show(false);
       else if (this.selected) this.choose(null);
     });
     if (!localStorage.getItem("holonet.legendSeen")) this.showLegend(true);
@@ -209,6 +228,7 @@ export class Panel {
       this.els.tabs.querySelector<HTMLButtonElement>(`[data-tab="${next}"]`)?.focus();
     });
     this.els.strip.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest("[data-digest]")) return this.digest.show(true);
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-go]");
       if (!b) return;
       const [tab, pick] = b.dataset.go!.split("|");
@@ -236,6 +256,10 @@ export class Panel {
         this.tickerGo();
       }
     });
+    root.addEventListener("toggle", (e) => {
+      const d = e.target as HTMLElement;
+      if (d.matches?.("details.h-ok")) this.healthOpen = (d as HTMLDetailsElement).open;
+    }, true);
     // rows in lists carry data-pick; resolve them against the current state
     root.addEventListener("click", (e) => {
       const target = e.target as HTMLElement;
@@ -243,7 +267,7 @@ export class Panel {
       if (copy) {
         void navigator.clipboard?.writeText(copy.dataset.copy!).then(() => {
           copy.textContent = t("copied");
-          setTimeout(() => (copy.textContent = t("copy")), 1500);
+          setTimeout(() => (copy.textContent = copy.dataset.label ?? t("copy")), 1500);
         });
         return;
       }
@@ -258,13 +282,17 @@ export class Panel {
         return;
       }
       const el = target.closest<HTMLElement>("[data-pick]");
-      if (el && !target.closest("a")) this.choose(this.resolve(el.dataset.pick!));
+      if (el && !target.closest("a")) {
+        if (el.closest(".digest")) this.jump(el.dataset.pick!);
+        else this.choose(this.resolve(el.dataset.pick!));
+      }
     });
     root.addEventListener("keydown", (e) => {
       const el = (e.target as HTMLElement).closest<HTMLElement>("[data-pick]");
       if (el && (e.key === "Enter" || e.key === " ")) {
         e.preventDefault();
-        this.choose(this.resolve(el.dataset.pick!));
+        if (el.closest(".digest")) this.jump(el.dataset.pick!);
+        else this.choose(this.resolve(el.dataset.pick!));
       }
     });
     this.bindSheet();
@@ -323,6 +351,19 @@ export class Panel {
     tip.style.top = `${Math.min(window.innerHeight - h - 8, y + 14)}px`;
   }
 
+  /** From the search or the summary: show it wherever we are. */
+  private jump(key: string): void {
+    const pick = this.resolve(key);
+    if (!pick) return;
+    if (this.textMode) document.querySelector<HTMLButtonElement>(".hud-top .view")?.click();
+    const tab = this.tabFor(pick);
+    if (tab) this.setTab(tab, false);
+    document.body.classList.remove("panel-hidden");
+    this.choose(pick);
+    this.sheetChanged();
+    this.scrollToSelected();
+  }
+
   /** A row was chosen in the panel. */
   private choose(pick: Pick | null): void {
     if (!pick || !this.selected || pickKey(pick) !== pickKey(this.selected)) this.vulns.reset();
@@ -351,7 +392,7 @@ export class Panel {
       case "host": return "systems";
       case "container": return fixableCrit(p.container) ? "threats" : "systems";
       case "route": case "gate": return "routes";
-      case "sith": case "alerts": return "threats";
+      case "alerts": return "threats";
       case "lan": return "lan";
     }
   }
@@ -454,8 +495,6 @@ export class Panel {
         const r = st.routes.find((x) => x.url === rest);
         return r ? { type: "route", route: r } : null;
       }
-      case "x":
-        return { type: "sith", host: rest };
       case "a":
         return { type: "alerts", host: rest, alerts: st.hosts.find((h) => h.id === rest)?.alerts ?? [] };
       case "g":
@@ -480,6 +519,7 @@ export class Panel {
     };
     label(h.querySelector(".help"), t("legend"));
     label(h.querySelector(".gear"), t("settingsTitle"));
+    label(h.querySelector(".find"), `${t("search")} (/)`);
     const view = h.querySelector<HTMLElement>(".view")!;
     view.textContent = this.textMode ? t("viewMap") : t("viewText");
     view.setAttribute("aria-pressed", String(this.textMode));
@@ -525,6 +565,8 @@ export class Panel {
     const routesBlocked = st.routes.filter((r) => r.blocked);
     const updates = containers.filter((c) => c.update);
     const lanNew = newLanDevices(st.lan);
+    const ailing = st.health.filter((i) => i.level !== "ok");
+    const filling = fillingUp(st);
 
     // tab title: what needs you, at a glance from another tab
     document.title = waiting.length ? `(${waiting.length}) ${t("title")}` : `${t("title")} · ${t("subtitle")}`;
@@ -532,7 +574,7 @@ export class Panel {
     // each tab: its badges, [count, tone]
     const tabs: [Tab, string, [number, string][]][] = [
       ["fleet", t("tabFleet"), [[waiting.length, "gold"]]],
-      ["systems", t("tabSystems"), [[down.length + stopped.length, "bad"]]],
+      ["systems", t("tabSystems"), [[down.length + stopped.length, "bad"], [ailing.length + filling.length, "warn"]]],
       ["threats", t("tabThreats"), [[fixable.length + critAlerts.length, "bad"], [warnAlerts.length, "warn"]]],
       ["routes", t("tabRoutes"), [[routesDown.length || routesBlocked.length, routesDown.length ? "bad" : "warn"]]],
       ["lan", t("tabLan"), [[lanNew.length, "warn"]]],
@@ -564,10 +606,12 @@ export class Panel {
     if (warnAlerts.length) chips.push(chip("warn", `<b>${warnAlerts.length}</b> ${esc(t(warnAlerts.length === 1 ? "warnAlert" : "warnAlerts"))}`, warnAlerts[0].host ? `threats|a:${warnAlerts[0].host}` : "threats|"));
     if (stopped.length) chips.push(chip("warn", `<b>${stopped.length}</b> ${esc(t("stoppedShort"))}`, "systems|"));
     if (fixable.length) chips.push(chip("bad", `<b>${fixable.length}</b> ${esc(t("fixableCves"))}`, "threats|"));
+    if (ailing.length) chips.push(chip(ailing[0].level === "bad" ? "bad" : "warn", `<b>${ailing.length}</b> ${esc(t("hChip"))}`, "systems|"));
+    for (const f of filling) chips.push(chip("warn", `<b>${esc(f.host)}</b>: ${esc(t("diskSoon").replace("{d}", String(f.days)))}`, `systems|h:${f.host}`));
     if (routesBlocked.length) chips.push(chip("warn", `⛔ ${esc(t("sitesBlocked"))}`, "routes|"));
     if (updates.length) chips.push(chip("upd", `<b>${updates.length}</b> ${esc(t("updatesShort"))}`, "systems|"));
     if (lanNew.length) chips.push(chip("warn", `<b>${lanNew.length}</b> ${esc(t(lanNew.length === 1 ? "lanNewChip" : "lanNewChipN"))}`, `lan|l:${lanNew[0].mac}`));
-    this.els.strip.innerHTML = chips.length ? chips.join("") : `<span class="chip ok">✓ ${esc(t("allClear"))}</span>`;
+    this.els.strip.innerHTML = (chips.length ? chips.join("") : `<span class="chip ok">✓ ${esc(t("allClear"))}</span>`) + this.digest.chip();
 
     const notice = this.sourceNotice(st);
     this.els.body.innerHTML =
@@ -690,7 +734,7 @@ export class Panel {
     const top = card.scrollTop;
     // keep the machines that were open, open
     const openHosts = new Set([...body.querySelectorAll<HTMLDetailsElement>("details.f-host[open] summary b")].map((b) => b.textContent ?? ""));
-    body.innerHTML = `${this.sessionLine()}${settingsHtml(this.draft)}`;
+    body.innerHTML = `<p class="phone-only"><button class="btn" data-lang>${esc(t("lang"))}</button> <button class="btn" data-legend>? ${esc(t("legend"))}</button></p>${this.sessionLine()}${settingsHtml(this.draft)}`;
     for (const d of body.querySelectorAll<HTMLDetailsElement>("details.f-host")) if (openHosts.has(d.querySelector("summary b")?.textContent ?? "")) d.open = true;
     card.scrollTop = top;
   }
@@ -808,7 +852,7 @@ export class Panel {
       `<i class="state ${s.state}"></i>
       <div class="grow"><strong>${esc(s.name)}</strong>
         <small>${esc(s.project)} · ${esc(s.host)} · ${esc(tSessionState(s.state))} ${esc(ago(s.stateSince))}</small>
-        ${s.state === "waiting" && s.message ? `<small class="warn">${esc(s.message)}</small>` : ""}</div>
+        ${s.state === "waiting" && s.message ? `<small class="warn">${esc(s.message)}</small>` : ""}${s.pr ? `<small>PR ${this.prHtml(s)}</small>` : ""}</div>
       ${this.rcTag(s)}`,
     );
   }
@@ -822,9 +866,52 @@ export class Panel {
   }
 
   private bars(h: HostState): string {
-    const bar = (label: string, v: number | null) =>
-      v === null ? "" : `<div class="bar"><span>${esc(label)}</span><i style="--v:${Math.min(1, v)}" class="${v > 0.9 ? "crit" : v > 0.75 ? "warn" : ""}"></i><em>${pct(v)}</em></div>`;
-    return bar(t("cpu"), h.cpu) + bar(t("ram"), h.mem) + bar(t("disk"), h.disk) + (h.gpu ? bar(t("gpu"), h.gpu.load) : "");
+    const bar = (label: string, v: number | null, normal: number | null = null) =>
+      v === null ? "" : `<div class="bar"><span>${esc(label)}</span><i style="--v:${Math.min(1, v)}" class="${gaugeLevel(v, normal)}"></i><em>${pct(v)}</em></div>`;
+    return bar(t("cpu"), h.cpu) + bar(t("ram"), h.mem, memNormal(this.state, h.id)) + bar(t("disk"), h.disk) + (h.gpu ? bar(t("gpu"), h.gpu.load) : "");
+  }
+
+  /** "full in ~49 days · 0.35 GiB a day", when the disk is filling up. */
+  private forecast(id: string): string {
+    const f = trendOf(id)?.forecast;
+    return f ? `<small class="${f.days < 30 ? "warn-text" : ""}">◔ ${esc(t("diskSoon").replace("{d}", String(f.days)))} · ${esc(f.mount)} · ${esc(t("diskPace").replace("{g}", String(f.gibPerDay)))}</small>` : "";
+  }
+
+  private charts(id: string): string {
+    const tr = trendOf(id);
+    if (!tr) return "";
+    const html = sparkline(tr.cpu, t("cpu")) + sparkline(tr.mem, t("ram"), "var(--ok)") + sparkline(tr.disk, t("disk"), "var(--gold)");
+    return html ? `<h3>${esc(t("last24"))}</h3>${html}${this.forecast(id)}` : "";
+  }
+
+  private healthRow(i: HealthItem): string {
+    const inner = `<i class="state ${i.level === "ok" ? "ok" : i.level === "bad" ? "crit" : "high"}"></i><div class="grow"><strong>${esc(i.subject)}</strong><small>${esc(healthKind(i))} · ${esc(healthText(i))}</small></div>`;
+    return i.host ? this.row(`h:${i.host}`, inner) : `<li class="row plain">${inner}</li>`;
+  }
+
+  /** What is wrong in sight, the rest folded. */
+  private healthHtml(items: HealthItem[]): string {
+    if (!items.length) return "";
+    const bad = items.filter((i) => i.level !== "ok");
+    const ok = items.filter((i) => i.level === "ok");
+    return `<h3 class="${bad.length ? "warn-text" : ""}">${esc(t("hTitle"))}${bad.length ? ` · ${bad.length}` : ""}</h3>
+      ${bad.length ? `<ul class="list compact">${bad.map((i) => this.healthRow(i)).join("")}</ul>` : ""}
+      ${ok.length ? `<details class="h-ok" ${this.healthOpen ? "open" : ""}><summary>✓ ${ok.length} ${esc(t("hAllOk"))}</summary><ul class="list compact">${ok.map((i) => this.healthRow(i)).join("")}</ul></details>` : ""}`;
+  }
+  private healthOpen = false;
+
+  /** "#12 owner/repo · merged · checks green". */
+  private prHtml(s: Session): string | null {
+    const p = s.pr;
+    if (!p) return null;
+    const state = p.state ? t(({ open: "prOpen", draft: "prDraft", merged: "prMerged", closed: "prClosed" } as const)[p.state]) : "";
+    const checks = p.checks && p.state !== "merged" ? t(({ ok: "checksOk", fail: "checksFail", pending: "checksPending" } as const)[p.checks]) : "";
+    return `<a href="${esc(p.url)}" target="_blank" rel="noreferrer">#${p.number} ${esc(p.repo)}</a>${state ? ` · <span class="pr-${p.state}">${esc(state)}</span>` : ""}${checks ? ` · <span class="${p.checks === "fail" ? "bad-text" : p.checks === "ok" ? "pr-ok" : ""}">${esc(checks)}</span>` : ""}`;
+  }
+
+  private taskButton(text: string): string {
+    const label = t("copyTask");
+    return `<div class="f-open"><button class="btn" data-copy="${esc(text)}" data-label="${esc(label)}" title="${esc(t("copyTaskHint"))}">${esc(label)}</button></div>`;
   }
 
   private containerRow(c: Container, sub: string, extra = ""): string {
@@ -851,7 +938,7 @@ export class Panel {
         return `<li class="card ${isDown(h) ? "down" : ""}" data-pick="h:${esc(h.id)}" tabindex="0" role="button">
           <div class="card-head"><strong>${esc(h.id)}</strong><span class="pill ${isDown(h) ? "bad" : h.up ? "ok" : "unk"}">${esc(isDown(h) ? t("down") : h.up ? t("up") : t("unknown"))}</span></div>
           <small>${esc(tHostRole(h.id))}</small>
-          ${this.bars(h)}
+          ${this.bars(h)}${this.forecast(h.id)}
           ${counts.length ? `<div class="chips">${counts.map(([f, n]) => `<span style="--c:${factionColor(f)}">${esc(tFaction(f))} ${n}</span>`).join("")}</div>` : ""}
           <small>${[
             h.uptimeS !== null ? `${esc(t("uptime"))} ${esc(duration(h.uptimeS))}` : "",
@@ -868,14 +955,14 @@ export class Panel {
     for (const c of updates) byHost.set(c.host, [...(byHost.get(c.host) ?? []), c]);
     const kindRank = (k: string) => (k === "major" ? 0 : k === "minor" ? 1 : k === "patch" ? 2 : 3);
     const updatesHtml = updates.length
-      ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${[...byHost]
+      ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${this.taskButton(updatesTask(updates))}${[...byHost]
           .map(([host, list]) => `<h4>${esc(host)}</h4><ul class="list compact">${list
             .sort((a, b) => kindRank(a.update!.kind) - kindRank(b.update!.kind))
             .map((c) => this.containerRow(c, `${esc(c.tag)} → ${esc(c.update!.tag)}`, `<span class="kind k-${esc(c.update!.kind)}">${esc(updateKind(c.update!.kind))}</span>`))
             .join("")}</ul>`)
           .join("")}`
       : "";
-    return stoppedHtml + cards + updatesHtml;
+    return stoppedHtml + this.healthHtml(st.health) + cards + updatesHtml;
   }
 
   private alertRow(a: Alert): string {
@@ -987,15 +1074,21 @@ export class Panel {
     const filters: [LogFilter, string][] = [["all", t("logAll")], ["sessions", t("logSessions")], ["droids", t("logDroids")], ["web", t("logWeb")]];
     const events = st.events.filter((e) => this.logFilter === "all" || group(e) === this.logFilter);
     // fold a run of the same thing flapping (down/up/down…) into one line
-    const folded: { e: HoloEvent; n: number; from: number }[] = [];
+    const folded: { e: HoloEvent; n: number; from: number; also: string[] }[] = [];
+    // CVE counts move for many images at once when the database is updated: one line for all
+    const vulnRun = (a: HoloEvent, b: HoloEvent) => a.kind === b.kind && a.kind.startsWith("vulns_");
     const flapKey = (e: HoloEvent) => `${e.kind.replace(/_(down|up|started|ended|firing|resolved|start|end)$/, "")}|${e.host}|${e.subject}`;
     for (const e of events) {
       const last = folded[folded.length - 1];
-      if (last && flapKey(last.e) === flapKey(e) && last.from - e.at < 60 * 60_000) {
+      if (last && vulnRun(last.e, e) && last.from - e.at < 60 * 60_000) {
+        last.n++;
+        last.from = e.at;
+        last.also.push(e.subject);
+      } else if (last && flapKey(last.e) === flapKey(e) && last.from - e.at < 60 * 60_000) {
         last.n++;
         last.from = e.at;
       } else {
-        folded.push({ e, n: 1, from: e.at });
+        folded.push({ e, n: 1, from: e.at, also: [] });
       }
     }
     const fmt = (at: number) => new Date(at).toLocaleString(getLang(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -1003,10 +1096,10 @@ export class Panel {
       .map(([id, label]) => `<button class="chip ${this.logFilter === id ? "on" : ""}" data-filter="${id}" aria-pressed="${this.logFilter === id}">${esc(label)}</button>`)
       .join("")}</div>
       <ul class="log">${folded
-        .map(({ e, n, from }) => {
+        .map(({ e, n, from, also }) => {
           const pick = this.eventPick(e, st);
           const tone = e.kind === "alert_firing" ? (e.level === "critical" ? "bad-text" : e.level === "info" ? "" : "warn-text") : "";
-          const text = `<em>${esc(fmt(e.at))}</em> <span class="${tone}">${esc(tEvent(e.kind, e.subject, e.host, e.detail, e.level))}</span>${n > 1 ? ` <span class="times">×${n} · ${esc(duration((e.at - from) / 1000))}</span>` : ""}`;
+          const text = `<em>${esc(fmt(e.at))}</em> <span class="${tone}">${esc(tEvent(e.kind, e.subject, e.host, e.detail, e.level))}</span>${also.length ? ` <span class="times" title="${esc([...new Set(also)].join(", "))}">+${also.length}</span>` : n > 1 ? ` <span class="times">×${n} · ${esc(duration((e.at - from) / 1000))}</span>` : ""}`;
           return pick ? `<li data-pick="${esc(pick)}" tabindex="0" role="button" class="link">${text}</li>` : `<li>${text}</li>`;
         })
         .join("")}</ul>`;
@@ -1041,7 +1134,7 @@ export class Panel {
           ${s.state === "waiting" ? `<p class="needs"><b>${esc(t("needsYouNow"))}</b>${s.message ? `: ${esc(s.message)}` : ""}</p>` : ""}
           <div class="actions">
             <span class="cmd" title="${esc(t("resume"))}"><code>${s.host !== st.settings.localHost ? `${esc(s.host)}$ ` : ""}${esc(resume)}</code><button class="btn" data-copy="${esc(resume)}">${esc(t("copy"))}</button></span>
-            ${s.rc ? `<a class="btn" href="https://claude.ai/code" target="_blank" rel="noreferrer">${esc(t("openRc"))}</a>` : ""}
+            ${s.rc ? `<a class="btn" href="${esc(s.rcUrl ?? "https://claude.ai/code")}" target="_blank" rel="noreferrer">${esc(t("openRc"))}</a>` : ""}
           </div>
           ${this.kv([
             [t("project"), esc(s.project)],
@@ -1049,7 +1142,7 @@ export class Panel {
             ["Remote Control", esc(s.rc === true ? t("rc") : s.rc === false ? t("noRc") : t("rcUnknown"))],
             [t("mission"), esc(s.mission)],
             [t("lastOrder"), esc(s.lastPrompt)],
-            ["PR", s.pr ? `<a href="${esc(s.pr.url)}" target="_blank" rel="noreferrer">#${s.pr.number} ${esc(s.pr.repo)}</a>` : null],
+            ["PR", this.prHtml(s)],
             [t("started"), esc(s.startedAt ? new Date(s.startedAt).toLocaleString(getLang(), { hourCycle: "h23" }) : null)],
             [t("version"), esc([s.kind, s.entrypoint, s.version].filter(Boolean).join(" · "))],
           ])}`;
@@ -1069,6 +1162,7 @@ export class Panel {
             [t("update"), c.update ? `<span class="upd">▲ ${esc(c.update.tag)}</span> (${esc(updateKind(c.update.kind))})` : null],
             [t("vulns"), v ? esc(severityText(v)) : null],
           ])}
+          ${isStopped(c) || c.update || v?.fixableCritical ? this.taskButton(containerTask(c)) : ""}
           ${this.vulns.html(c, Boolean(st.settings.vulnwatchUrl))}`;
       }
       case "host": {
@@ -1079,12 +1173,14 @@ export class Panel {
           ${st.settings.hosts.some((x) => x.id === p.id) ? this.editBlock(p, () => hostForm(this.draft!, p.id)) : ""}
           ${h ? this.bars(h) : ""}
           ${this.kv([
-            [t("status"), esc(h?.up === false ? t("down") : h?.up ? t("up") : t("unknown"))],
+            [t("status"), esc(h?.up === false ? t("down") : h?.up ? t("up") : st.lan.some((d) => d.online && d.host === p.id) ? t("onLan") : t("unknown"))],
             [t("uptime"), h?.uptimeS != null ? esc(duration(h.uptimeS)) : null],
             [t("gpu"), h?.gpu ? `${pct(h.gpu.load)} · ${h.gpu.tempC ?? "?"} °C` : null],
             [t("tunnel"), h?.tunnelConnections != null ? `×${h.tunnelConnections}` : null],
             [t("containers"), h?.containers.length ? String(h.containers.length) : null],
           ])}
+          ${this.charts(p.id)}
+          ${this.healthHtml(st.health.filter((i) => i.host === p.id))}
           ${h?.alerts.length ? `<h3>${esc(t("alerts"))}</h3><ul class="list">${[...h.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>` : ""}
           ${sessions.length ? `<h3>${esc(t("rebels"))}</h3><ul class="list">${sessions.map((s) => this.sessionRow(s)).join("")}</ul>` : ""}
           ${routes.length ? `<h3>${esc(t("tabRoutes"))}</h3><ul class="list">${routes.map((r) => this.routeRow(r)).join("")}</ul>` : ""}
@@ -1104,14 +1200,9 @@ export class Panel {
             ["", `<a href="${esc(r.url)}" target="_blank" rel="noreferrer">${esc(r.url)}</a>`],
           ])}${r.blocked ? `<p class="blockade"><small>${esc(t("blockadeHint"))}</small></p>` : ""}`;
       }
-      case "sith": {
-        const list = (st.hosts.find((h) => h.id === p.host)?.containers ?? []).filter(fixableCrit);
-        return `<h2>${esc(t("sithFighters"))} · ${esc(p.host)}</h2>
-          <ul class="list">${list.map((c) => this.vulnRow(c)).join("")}</ul>`;
-      }
       case "alerts":
         return `<h2>${esc(t("alerts"))} · ${esc(p.host)}</h2>
-          <ul class="list">${[...p.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>`;
+          <ul class="list">${[...p.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>${p.alerts.some(firing) ? this.taskButton(alertTask(p.host, p.alerts.filter(firing))) : ""}`;
       case "gate":
         return `<h2>${esc(t("gate"))}</h2>${this.routesHtml(st)}`;
       case "lan":
@@ -1133,8 +1224,6 @@ export class Panel {
         return `<strong>${esc(p.id)}</strong><small>${esc(tHostRole(p.id))}</small>`;
       case "route":
         return `<strong>${esc(shortUrl(p.route.url))}</strong><small>${esc(p.route.ok ? t("routeUp") : p.route.blocked ? t("routeBlocked") : t("routeDown"))}</small>`;
-      case "sith":
-        return `<strong>${esc(t("sithFighters"))}</strong><small>${esc(p.host)}</small>`;
       case "alerts": {
         const critical = p.alerts.some((a) => a.level === "critical");
         return `<strong>${esc(critical ? t("sithLord") : t("sithInquisitor"))} · ${esc(critical ? t("critAlertsTitle") : t("warnAlertsTitle"))}</strong>${p.alerts.map((a) => `<small class="${a.level === "critical" ? "bad-text" : "warn-text"}">${esc(a.name)}</small>`).join("")}`;

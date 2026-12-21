@@ -19,6 +19,7 @@ services:
       HOLONET_GRAFANA_TOKEN_FILE: /run/secrets/grafana.token
       HOLONET_VULNWATCH_TOKEN_FILE: /run/secrets/vulnwatch.token
       HOLONET_VULNWATCH_VEX_TOKEN_FILE: /run/secrets/vulnwatch-vex.token
+      HOLONET_GITHUB_TOKEN_FILE: /run/secrets/github.token
     volumes:
       - ${HOME}/docker/holonet/data:/data
       # session registries and transcripts only, never the credentials
@@ -36,5 +37,7 @@ services:
       # applicable" marks); left unset, the CVE list is off or read-only
       - ${HOLONET_VULNWATCH_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/vulnwatch.token:ro
       - ${HOLONET_VULNWATCH_VEX_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/vulnwatch-vex.token:ro
+      # optional read-only GitHub token: the state of the sessions' pull requests
+      - ${HOLONET_GITHUB_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/github.token:ro
     cpus: 0.5
     mem_limit: 256m

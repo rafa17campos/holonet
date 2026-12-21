@@ -2,17 +2,19 @@
 // planets, hyperspace lanes, the Outer Rim gate and every unit on them.
 
 import type { Alert, Container, Faction, HoloState, HostState, LanDevice, Place, Route, Session } from "../../shared/types.ts";
+import { gaugeLevel, memNormal } from "./levels.ts";
+import { NEBULA, nebulaArt, roomArt, windowArt, type RoomTheme } from "./rooms.ts";
+import { trendOf } from "./trends.ts";
 import { CELL, FALCON, LAN_ICON, TABLE, eyeArt, falconArt, gateArt, lampArt, lanIconArt, podArt, podGlowArt, tableArt } from "./art.ts";
-import { ago, t, tFactionShort, tSessionState, tWhatShort } from "./i18n.ts";
+import { ago, count, t, tFactionShort, tSessionState, tWhatShort } from "./i18n.ts";
 import { lanRealName, newLanDevices, sortForMap } from "./landevices.ts";
-import { drawPixels, drawSprite, planet, type SpriteName, type Variant } from "./sprites.ts";
+import { drawPixels, drawSprite, planet, spriteSize, type SpriteName, type Variant } from "./sprites.ts";
 
 export type Pick =
   | { type: "container"; container: Container }
   | { type: "session"; session: Session }
   | { type: "host"; id: string }
   | { type: "route"; route: Route }
-  | { type: "sith"; host: string }
   | { type: "alerts"; host: string; alerts: Alert[] }
   | { type: "gate" }
   | { type: "lan"; device: LanDevice };
@@ -55,42 +57,47 @@ const SESSION_ORDER = { waiting: 0, busy: 1, idle: 2, offline: 3, ended: 4 } as 
 const BENCH_AFTER_MS = 2 * 3600_000;
 /** World pixels per second. */
 const WALK_SPEED = 45;
-/** Pixel size of the pilots away from their consoles. */
-const PILOT_PX = 2.6;
+/** A machine this busy (CPU) smokes. */
+const SMOKE_AT = 0.9;
+/** Seconds a supply ship takes from the gate to where something was deployed. */
+const FLIGHT_S = 7;
 const FONT = 'ui-monospace, "JetBrains Mono", Menlo, monospace';
 
 // Layouts, in world units: a wide one, and a tall one for phones where the
 // areas are stacked so names stay readable while scrolling.
 const LANDSCAPE = {
-  world: { w: 1600, h: 1335 },
-  home: { x: 20, y: 92, w: 1000, h: 1040 },
-  base: { x: 40, y: 120, w: 645, h: 990 },
-  bridge: { x: 60, y: 232, w: 605, h: 858 },
-  pilots: { x: 75, y: 258, w: 350, h: 370 },
-  bridgeRoster: { x: 75, y: 648, w: 580, h: 432 },
-  holotable: { x: 570, y: 365 },
-  solo: { x: 480, y: 425 },
-  skywalker: { x: 112, y: 214 },
-  computer: { x: 705, y: 120, w: 300, h: 580 },
-  computerRoster: { x: 715, y: 292, w: 282, h: 400 },
+  world: { w: 1600, h: 1228 },
+  home: { x: 20, y: 92, w: 1000, h: 930 },
+  base: { x: 40, y: 120, w: 645, h: 880 },
+  window: { x: 300, y: 152, w: 360, h: 68 },
+  bridge: { x: 60, y: 232, w: 605, h: 748 },
+  pilots: { x: 75, y: 264, w: 350, h: 376 },
+  bridgeRoster: { x: 75, y: 652, w: 580, h: 320 },
+  holotable: { x: 570, y: 372 },
+  solo: { x: 480, y: 430 },
+  screen: { x: 440, y: 512, w: 212, h: 112 },
+  skywalker: { x: 112, y: 227 },
+  computer: { x: 705, y: 120, w: 300, h: 530 },
+  computerRoster: { x: 715, y: 284, w: 282, h: 360 },
   terminal: { x: 742, y: 150 },
-  hangar: { x: 705, y: 720, w: 300, h: 390 },
-  falcon: { x: 872, y: 862 },
-  chewie: { x: 740, y: 944 },
-  grogu: { x: 95, y: 1238 },
-  groguPilots: { x: 160, y: 1162, w: 600, h: 112 },
-  falconRoster: { x: 715, y: 952, w: 282, h: 56 },
-  hangarPilots: { x: 715, y: 1012, w: 282, h: 92 },
+  racks: { x: 902, y: 172 },
+  hangar: { x: 705, y: 668, w: 300, h: 332 },
+  falcon: { x: 872, y: 800 },
+  chewie: { x: 740, y: 884 },
+  grogu: { x: 95, y: 1130 },
+  groguPilots: { x: 160, y: 1062, w: 600, h: 112 },
+  falconRoster: { x: 715, y: 892, w: 282, h: 48 },
+  hangarPilots: { x: 715, y: 944, w: 282, h: 50 },
   naboo: { x: 1330, y: 195, r: 80 },
-  nabooRoster: { x: 1150, y: 300, w: 440, h: 310 },
+  nabooRoster: { x: 1150, y: 300, w: 440, h: 270 },
   nabooPilots: { x: 1430, y: 105, w: 165, h: 180 },
-  tatooine: { x: 1330, y: 730, r: 80 },
-  tatooineRoster: { x: 1150, y: 835, w: 440, h: 280 },
-  tatooinePilots: { x: 1430, y: 640, w: 165, h: 180 },
-  gate: { x: 1078, y: 650, r: 24 },
-  lan: { x: 785, y: 1142, w: 805, h: 180 },
-  lanRadar: { x: 842, y: 1236, r: 46 },
-  lanRoster: { x: 902, y: 1166, w: 680, h: 150 },
+  tatooine: { x: 1330, y: 690, r: 80 },
+  tatooineRoster: { x: 1150, y: 795, w: 440, h: 220 },
+  tatooinePilots: { x: 1430, y: 625, w: 165, h: 160 },
+  gate: { x: 1084, y: 612, r: 24 },
+  lan: { x: 785, y: 1036, w: 805, h: 180 },
+  lanRadar: { x: 842, y: 1133, r: 46 },
+  lanRoster: { x: 902, y: 1064, w: 680, h: 146 },
 };
 
 type Layout = typeof LANDSCAPE;
@@ -100,14 +107,17 @@ const PORTRAIT: Layout = {
   home: { x: 8, y: 20, w: 624, h: 2360 },
   base: { x: 18, y: 40, w: 604, h: 1170 },
   bridge: { x: 32, y: 150, w: 576, h: 1045 },
-  pilots: { x: 44, y: 176, w: 360, h: 470 },
+  pilots: { x: 44, y: 184, w: 360, h: 466 },
   bridgeRoster: { x: 44, y: 660, w: 556, h: 520 },
-  holotable: { x: 510, y: 290 },
-  solo: { x: 432, y: 372 },
+  window: { x: 330, y: 66, w: 276, h: 74 },
+  holotable: { x: 510, y: 296 },
+  solo: { x: 446, y: 372 },
+  screen: { x: 420, y: 490, w: 176, h: 130 },
   skywalker: { x: 70, y: 128 },
   computer: { x: 18, y: 1230, w: 604, h: 620 },
   computerRoster: { x: 30, y: 1390, w: 582, h: 450 },
   terminal: { x: 52, y: 1260 },
+  racks: { x: 380, y: 1290 },
   hangar: { x: 18, y: 1870, w: 604, h: 500 },
   falcon: { x: 400, y: 2020 },
   chewie: { x: 90, y: 2128 },
@@ -129,22 +139,21 @@ const PORTRAIT: Layout = {
 
 let L: Layout = LANDSCAPE;
 
-type Anchor = { cx: number; cy: number; rx: number; ry: number; lord: { x: number; y: number } };
-
-/** Where Sith fighters orbit and Sith lords stand, per place. */
-function threatAnchors(): Partial<Record<Place, Anchor>> {
-  const around = (b: { x: number; y: number; w: number; h: number }, pad: number, lord: { x: number; y: number }): Anchor =>
-    ({ cx: b.x + b.w / 2, cy: b.y + b.h / 2, rx: b.w / 2 + pad, ry: b.h / 2 + pad, lord });
-  const planetAt = (p: { x: number; y: number; r: number }): Anchor => ({ cx: p.x, cy: p.y, rx: p.r + 45, ry: 52, lord: { x: p.x - 68, y: p.y + 97 } });
+/** Where Sith lords and inquisitors stand, per place. */
+function lordSpots(): Partial<Record<Place, { x: number; y: number }>> {
   return {
-    bridge: around(L.bridge, 18, { x: L.bridge.x + L.bridge.w - 25, y: L.bridge.y + 68 }),
-    computer: around(L.computer, 15, { x: L.computer.x + L.computer.w - 30, y: L.computer.y + 120 }),
-    planet1: planetAt(L.naboo),
-    planet2: planetAt(L.tatooine),
-    base: around(L.base, 16, { x: L.skywalker.x + 63, y: L.skywalker.y }),
-    hangar: around(L.hangar, 15, { x: L.hangar.x + L.hangar.w - 30, y: L.hangar.y + 70 }),
+    bridge: { x: L.bridge.x + L.bridge.w - 25, y: L.solo.y + 60 },
+    computer: { x: L.computer.x + L.computer.w - 20, y: L.computer.y + 120 },
+    planet1: { x: L.naboo.x - 68, y: L.naboo.y + 97 },
+    planet2: { x: L.tatooine.x - 68, y: L.tatooine.y + 97 },
+    base: { x: L.window.x - 26, y: L.skywalker.y },
+    hangar: { x: L.hangar.x + L.hangar.w - 30, y: L.hangar.y + 74 },
   };
 }
+
+/** What makes a container worth more than its name: stopped, a fixable critical CVE, an update. */
+const needsLook = (c: Container) => c.status !== "running" || (c.vulns?.fixableCritical ?? 0) > 0 || c.update !== null;
+const lookRank = (c: Container) => (c.status !== "running" ? 0 : (c.vulns?.fixableCritical ?? 0) > 0 ? 1 : 2);
 
 /** Where the lanes from the gate end, per place. */
 function placeAnchor(): Partial<Record<Place | "edge", { x: number; y: number }>> {
@@ -196,8 +205,11 @@ export class Scene {
   /** When each host that is down went down (from the event log). */
   private downSince = new Map<string, number>();
   private fitCache = new Map<string, string>();
-  private gradients = new Map<string, CanvasGradient>();
-  private anchors: { threats: Partial<Record<Place, Anchor>>; places: Partial<Record<Place | "edge", { x: number; y: number }>> } = { threats: {}, places: {} };
+  private widthCache = new Map<string, number>();
+  private anchors: { lords: Partial<Record<Place, { x: number; y: number }>>; places: Partial<Record<Place | "edge", { x: number; y: number }>> } = { lords: {}, places: {} };
+  /** Supply ships on their way: something was just deployed or came back. */
+  private flights: { place: Place; start: number }[] = [];
+  private lastEventAt = 0;
 
   private canvas: HTMLCanvasElement;
   private cb: SceneCallbacks;
@@ -224,7 +236,22 @@ export class Scene {
       const e = state.events.find((ev) => ev.kind === "host_down" && ev.subject === h.id);
       if (e) this.downSince.set(h.id, e.at);
     }
+    this.launch(state);
     this.poke();
+  }
+
+  /** A ship for every machine where containers just appeared or came back. */
+  private launch(state: HoloState): void {
+    const newest = state.events[0]?.at ?? 0;
+    if (this.lastEventAt && !this.reduced && !this.paused) {
+      const hosts = new Set(state.events.filter((e) => e.at > this.lastEventAt && (e.kind === "container_new" || e.kind === "container_up" || e.kind === "host_up")).map((e) => e.host));
+      let wait = 0;
+      for (const id of hosts) {
+        const place = id ? this.placeOf(id) : null;
+        if (place && this.anchors.places[place]) this.flights.push({ place, start: performance.now() + 1000 * wait++ });
+      }
+    }
+    this.lastEventAt = Math.max(1, newest, this.lastEventAt);
   }
 
   /** The machine you put in a place (settings), if any. */
@@ -354,8 +381,9 @@ export class Scene {
       this.pan = { x: 0, y: 0 };
     }
     L = portrait ? PORTRAIT : LANDSCAPE;
-    this.anchors = { threats: threatAnchors(), places: placeAnchor() };
+    this.anchors = { lords: lordSpots(), places: placeAnchor() };
     this.fitCache.clear();
+    this.widthCache.clear();
     if (portrait) {
       this.ts = 1.45;
       // Full width, below the header; the areas scroll vertically.
@@ -510,7 +538,7 @@ export class Scene {
     requestAnimationFrame((n) => this.loop(n));
     if (this.paused) return;
     // 30 fps while someone is looking around, 12 when the map is just sitting there.
-    const idle = ts - this.lastInput > 8000 && !this.anim && !this.walking;
+    const idle = ts - this.lastInput > 8000 && !this.anim && !this.walking && !this.flights.length;
     const fps = this.reduced && idle ? 4 : idle ? 12 : 30;
     if (ts - this.lastFrame < 1000 / fps - 2) return;
     this.lastFrame = ts;
@@ -548,7 +576,6 @@ export class Scene {
 
     this.drawNebulae();
     const st = this.state;
-    const host = (id: string) => st?.hosts.find((h) => h.id === id);
 
     this.drawLanes(time, this.hostAt("planet1"), this.hostAt("planet2"));
     this.drawGate(time);
@@ -564,7 +591,9 @@ export class Scene {
       this.drawRoster(this.hostAt("hangar"), L.falconRoster, time);
       this.drawLanRoster(st.lan, time);
       this.drawAllPilots(st.sessions, time);
-      this.drawThreats(st.hosts, time);
+      this.drawThreats(st.hosts);
+      this.drawSmokes(st.hosts, time);
+      this.drawFlights();
     } else {
       this.label("…", L.holotable.x, L.holotable.y - 60, HOLO, 18, "center");
     }
@@ -610,44 +639,51 @@ export class Scene {
     this.ctx.restore();
   }
 
-  private gradient(key: string, make: () => CanvasGradient): CanvasGradient {
-    let g = this.gradients.get(key);
-    if (!g) {
-      g = make();
-      this.gradients.set(key, g);
-    }
-    return g;
+  /** A backdrop of CELL-sized (or `cell`-sized) pixels, stretched over a world rectangle. */
+  private backdrop(img: HTMLCanvasElement, box: Box): void {
+    this.ctx.imageSmoothingEnabled = false;
+    this.ctx.drawImage(img, box.x, box.y, box.w, box.h);
   }
 
   private drawNebulae(): void {
-    const { ctx } = this;
-    const blobs: [number, number, number, string][] = [
-      [1350, 380, 420, "rgba(90,40,160,0.16)"],
-      [1150, 860, 300, "rgba(30,90,160,0.14)"],
-      [500, 500, 600, "rgba(20,60,120,0.10)"],
-    ];
     if (L === PORTRAIT) return; // the stacked layout is busy enough
-    for (const [x, y, r, c] of blobs) {
-      ctx.fillStyle = this.gradient(`neb:${x}`, () => {
-        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-        g.addColorStop(0, c);
-        g.addColorStop(1, "rgba(0,0,0,0)");
-        return g;
-      });
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
-    }
+    this.backdrop(nebulaArt(), NEBULA);
   }
 
-  private room(box: Box, title: string, h: HostState | undefined, floor: string, wall: string, lights?: boolean | null): void {
+  /**
+   * The largest cell that keeps a sprite within `maxH` world units, as world
+   * units per cell: whole device pixels, unless that would leave it tiny (draw
+   * it with fit = 0 then, so the size is kept).
+   */
+  private cellFor(name: SpriteName, maxH: number): number {
+    const s = this.scale * this.dpr;
+    const exact = (maxH * s) / spriteSize(name).h;
+    return (exact < 2 ? Math.max(1, Math.floor(exact * 4) / 4) : Math.floor(exact)) / s;
+  }
+
+  private textWidth(text: string, size: number, weight: 600 | 800): number {
+    const key = `${weight}|${size}|${text}`;
+    let w = this.widthCache.get(key);
+    if (w === undefined) {
+      this.ctx.font = `${weight} ${size * this.ts}px ${FONT}`;
+      w = this.ctx.measureText(text).width;
+      if (this.widthCache.size > 3000) this.widthCache.clear();
+      this.widthCache.set(key, w);
+    }
+    return w;
+  }
+
+  private room(box: Box, title: string, h: HostState | undefined, theme: RoomTheme, wall: string, lights?: boolean | null): void {
     const { ctx } = this;
     const up = lights !== undefined ? lights : (h?.up ?? null);
-    ctx.fillStyle = floor;
-    this.snapRect(box.x, box.y, box.w, box.h);
-    // floor tiles: a dot every 20 units, crisp at any scale
-    ctx.fillStyle = "rgba(127,227,255,0.07)";
-    for (let x = box.x + 20; x < box.x + box.w; x += 20) {
-      for (let y = box.y + 20; y < box.y + box.h; y += 20) this.snapRect(x, y, 1.5, 1.5);
-    }
+    const at = (p: { x: number; y: number }, r: number, color: [number, number, number]) => ({ x: p.x - box.x, y: p.y - box.y, r, color });
+    const pools =
+      theme === "bridge" ? [at(L.holotable, 230, [14, 52, 66])]
+      : theme === "computer" ? [at({ x: L.terminal.x + 26, y: L.terminal.y + 60 }, 170, [64, 14, 12])]
+      : theme === "hangar" ? [at({ x: L.falcon.x - 60, y: L.falcon.y }, 150, [10, 30, 34])]
+      : theme === "lan" ? [at(L.lanRadar, 130, [8, 50, 34])]
+      : [at({ x: L.window.x + L.window.w / 2, y: L.window.y + 60 }, 260, [26, 22, 48])];
+    this.backdrop(roomArt(theme, box.w, box.h, pools, theme === "hangar" ? { x: L.falcon.x - box.x, y: L.falcon.y - box.y, r: 92 } : undefined), box);
     ctx.fillStyle = up === false ? "#ef3b30" : wall;
     const t = 4;
     this.snapRect(box.x - t / 2, box.y - t / 2, box.w + t, t);
@@ -657,7 +693,7 @@ export class Scene {
     // wall lights
     ctx.fillStyle = up === false ? "#ef3b30" : up === null ? "#6b7482" : "#5cff8a";
     for (let x = box.x + 14; x < box.x + box.w - 10; x += 60) this.snapRect(x, box.y - 1, 6, 2);
-    this.label(title, box.x + 10, box.y + 16, up === false ? "#ff8a80" : HOLO, 11, "left", 800);
+    this.label(title, box.x + 10, box.y + 15, up === false ? "#ff8a80" : HOLO, 11, "left", 800);
     if (up === false && h) this.downLabel(h.id, box.x + box.w - 10, box.y + 16, "right");
   }
 
@@ -670,7 +706,6 @@ export class Scene {
   private drawHome(time: number): void {
     const { ctx } = this;
     const st = this.state;
-    const host = (id: string) => st?.hosts.find((h) => h.id === id);
 
     // The whole home complex: a dashed outline made of short snapped dashes.
     ctx.fillStyle = "rgba(127,227,255,0.25)";
@@ -693,7 +728,8 @@ export class Scene {
     };
     const baseId = this.idAt("base");
     const sky = this.hostAt("base");
-    this.room(L.base, this.placeTitle(t("baseSkywalker"), "base"), sky, "#0b1020", "#4a5468", baseId ? undefined : null);
+    this.room(L.base, this.placeTitle(t("baseSkywalker"), "base"), sky, "base", "#4a5468", baseId ? undefined : null);
+    this.backdrop(windowArt(L.window.w, L.window.h), L.window);
     hitIf({ x: L.base.x, y: L.base.y, w: L.base.w, h: 24 }, baseId);
     const skyBob = !this.reduced && Math.floor(time * 1.2) % 2 ? -1 : 0;
     const skyBox = drawSprite(ctx, "skywalker", L.skywalker.x, L.skywalker.y + skyBob * 3.5, 3.5, !baseId ? "ghost" : sky?.up === false ? "grey" : "normal");
@@ -706,7 +742,7 @@ export class Scene {
     // Command bridge: a machine standing at the holotable.
     const bridgeId = this.idAt("bridge");
     const solo = this.hostAt("bridge");
-    this.room(L.bridge, this.placeTitle(t("bridge"), "bridge"), solo, "#0d1428", "#5d7aa8", bridgeId ? undefined : null);
+    this.room(L.bridge, this.placeTitle(t("bridge"), "bridge"), solo, "bridge", "#5d7aa8", bridgeId ? undefined : null);
     hitIf({ x: L.bridge.x, y: L.bridge.y, w: L.bridge.w, h: 24 }, bridgeId);
     this.drawHolotable(time);
     const soloBox = drawSprite(ctx, "solo", L.solo.x, L.solo.y, 4, !bridgeId ? "ghost" : solo?.up === false ? "grey" : "normal");
@@ -714,12 +750,14 @@ export class Scene {
     if (bridgeId) {
       this.label(bridgeId, L.solo.x, L.solo.y + 16, "#e6e8ec", 13, "center", 800);
       this.badge(solo, L.solo.x - 32, L.solo.y + 24);
+      this.drawScreen(bridgeId);
     }
 
     // Computer room: a machine of its own (not inside the base).
     const compId = this.idAt("computer");
     const sn = this.hostAt("computer");
-    this.room(L.computer, this.placeTitle(t("computerRoom"), "computer"), sn, "#120d18", "#7a4a6a", compId ? undefined : null);
+    this.room(L.computer, this.placeTitle(t("computerRoom"), "computer"), sn, "computer", "#7a4a6a", compId ? undefined : null);
+    this.drawRacks(time, sn);
     hitIf({ x: L.computer.x, y: L.computer.y, w: L.computer.w, h: 24 }, compId);
     const term = this.drawTerminal(time, Boolean(compId) && sn?.up !== false);
     hitIf(term, compId);
@@ -731,13 +769,13 @@ export class Scene {
     // Hangar: the ship, with its copilot aboard.
     const hangarId = this.idAt("hangar");
     const fa = this.hostAt("hangar");
-    this.room(L.hangar, this.placeTitle(t("hangar"), "hangar"), fa, "#0d1210", "#56705a", hangarId ? undefined : null);
+    this.room(L.hangar, this.placeTitle(t("hangar"), "hangar"), fa, "hangar", "#56705a", hangarId ? undefined : null);
     hitIf({ x: L.hangar.x, y: L.hangar.y, w: L.hangar.w, h: 24 }, hangarId);
     const ship = this.drawFalcon(time, fa, hangarId);
     hitIf(ship, hangarId);
-    if (hangarId) this.badge(fa, L.hangar.x + 12, L.hangar.y + 40, true);
+    if (hangarId) this.badge(fa, L.hangar.x + 12, L.hangar.y + 32, true);
     const podId = this.idAt("pod");
-    this.drawGrogu(time, podId, (st?.sessions ?? []).some((s) => this.pilotBox(s.host) === L.groguPilots && s.state !== "ended" && s.state !== "offline"));
+    this.drawGrogu(time, podId, Boolean(this.hostAt("pod")?.up) || (st?.lan ?? []).some((d) => d.online && podId !== null && d.host === podId) || (st?.sessions ?? []).some((s) => this.pilotBox(s.host) === L.groguPilots && s.state !== "ended" && s.state !== "offline"));
   }
 
   /** Grogu is the laptop: it comes and goes, so it floats in its own pod, outside every room. */
@@ -753,32 +791,133 @@ export class Scene {
     drawPixels(ctx, podArt(active), x, py + 8 * k, CELL * k);
     ctx.globalAlpha = 1;
     if (id) this.hit({ x: x - 26 * k, y: sprite.y, w: 52 * k, h: py + 8 * k - sprite.y }, { type: "host", id });
+    const pod = this.hostAt("pod");
+    if (id && pod?.cpu !== null && pod?.up) this.badge(pod, x - 38 * k, py + 30 * k);
     this.label(id ?? t("placeFree"), x, py + 22 * k, active ? "#e6e8ec" : "rgba(230,232,236,0.5)", 11, "center", 800);
   }
 
-  /** Small gauges: CPU, RAM, disk (or GPU for falcon), and the tunnel if there is one. */
+  /** The bridge's wall screen: 24 h of CPU and RAM, and when the disk fills up. */
+  private drawScreen(id: string): void {
+    const { ctx } = this;
+    const { x, y, w, h } = L.screen;
+    const k = this.ts;
+    const trend = trendOf(id);
+    if (!trend) return;
+    ctx.fillStyle = "#22283a";
+    this.snapRect(x - 4, y - 4, w + 8, h + 8);
+    ctx.fillStyle = "#07131f";
+    this.snapRect(x, y, w, h);
+    const note = trend.forecast ? t("diskFull").replace("{d}", String(trend.forecast.days)) : t("diskSteady");
+    const footer = 14 * k;
+    const lane = (h - footer) / 2;
+    const chart = (values: (number | null)[], name: string, top: number, color: string) => {
+      const colW = (w - 8) / values.length;
+      const maxH = lane - 13 * k;
+      ctx.fillStyle = color;
+      values.forEach((v, i) => {
+        if (v === null) return;
+        const bh = Math.max(1, Math.min(1, v) * maxH);
+        this.snapRect(x + 4 + i * colW, top + lane - bh, colW, bh);
+      });
+      this.label(`${name} · 24 h`, x + 5, top + 10 * k, "rgba(230,232,236,0.75)", 8.5);
+    };
+    chart(trend.cpu, t("cpu"), y, "rgba(127,227,255,0.7)");
+    chart(trend.mem, t("ram"), y + lane, "rgba(92,255,138,0.45)");
+    this.fitText(note, x + 5, y + h - 4 * k, w - 8, trend.forecast && trend.forecast.days < 30 ? "#ffb02e" : "rgba(169,178,191,0.9)", 8.5);
+    this.hit({ x, y, w, h }, { type: "host", id });
+  }
+
+  /** Two racks by the computer: one light per container, green while it runs. */
+  private drawRacks(time: number, h: HostState | undefined): void {
+    const { ctx } = this;
+    const units = h?.containers ?? [];
+    const { x, y } = L.racks;
+    for (let r = 0; r < 2; r++) {
+      const rx = x + r * 30;
+      ctx.fillStyle = "#14141c";
+      this.snapRect(rx - 2, y - 2, 28, 96);
+      ctx.fillStyle = "#2f2836";
+      this.snapRect(rx, y, 24, 92);
+      for (let i = 0; i < 12; i++) {
+        ctx.fillStyle = "#1a1520";
+        this.snapRect(rx + 3, y + 5 + i * 7, 18, 4);
+        const c = units[r * 12 + i];
+        if (!c) continue;
+        const on = h?.up !== false && c.status === "running";
+        ctx.fillStyle = !on ? "#ef3b30" : this.reduced || Math.floor(time * 2.5 + i * 1.9 + r) % 4 ? "#5cff8a" : "#2b7a45";
+        this.snapRect(rx + 5, y + 6 + i * 7, 3, 2);
+      }
+    }
+  }
+
+  /** Puffs over a machine whose CPU is flat out. */
+  private drawSmokes(hosts: HostState[], time: number): void {
+    const spots: Partial<Record<Place, { x: number; y: number }>> = {
+      base: { x: L.skywalker.x, y: L.skywalker.y - 62 },
+      bridge: { x: L.solo.x, y: L.solo.y - 80 },
+      computer: { x: L.terminal.x + 26, y: L.terminal.y },
+      hangar: { x: L.falcon.x - 40, y: L.falcon.y - 50 },
+      planet1: { x: L.naboo.x + 30, y: L.naboo.y - 66 },
+      planet2: { x: L.tatooine.x + 30, y: L.tatooine.y - 66 },
+    };
+    for (const h of hosts) {
+      const place = this.placeOf(h.id);
+      const spot = place ? spots[place] : undefined;
+      if (!spot || h.up === false || (h.cpu ?? 0) <= SMOKE_AT) continue;
+      for (let i = 0; i < 5; i++) {
+        const f = this.reduced ? i / 5 : (time * 0.35 + i / 5) % 1;
+        const size = 4 + Math.floor(f * 4) * 2;
+        this.ctx.fillStyle = `rgba(170,176,190,${(0.5 * (1 - f)).toFixed(2)})`;
+        this.snapRect(spot.x + Math.round(Math.sin(f * 5 + i) * 5) - size / 2, spot.y - f * 34 - size / 2, size, size);
+      }
+    }
+  }
+
+  private drawFlights(): void {
+    const now = performance.now();
+    this.flights = this.flights.filter((f) => now - f.start < FLIGHT_S * 1000);
+    for (const f of this.flights) {
+      const to = this.anchors.places[f.place];
+      const k = (now - f.start) / (FLIGHT_S * 1000);
+      if (!to || k < 0) continue;
+      const e = 1 - (1 - k) ** 2;
+      const x = L.gate.x + (to.x - L.gate.x) * e;
+      const y = L.gate.y + (to.y - L.gate.y) * e - Math.sin(e * Math.PI) * 40;
+      this.ctx.globalAlpha = Math.min(1, k * 8, (1 - k) * 6);
+      const left = to.x < L.gate.x;
+      for (let i = 1; i <= 4; i++) {
+        this.ctx.fillStyle = `rgba(127,227,255,${(0.5 - i * 0.1).toFixed(2)})`;
+        this.snapRect(x + (left ? 1 : -1) * (18 + i * 8), y - 12, 5, 3);
+      }
+      drawSprite(this.ctx, "shuttle", x, y, 3, "normal", left);
+      this.ctx.globalAlpha = 1;
+    }
+  }
+
+  /** Small gauges: CPU, RAM, disk (GPU too for the ship), and the tunnel if there is one. */
   private badge(h: HostState | undefined, x: number, y: number, gpu = false): void {
     const { ctx } = this;
-    const rows: [string, number | null][] = [
-      [t("cpu"), h?.cpu ?? null],
-      [t("ram"), h?.mem ?? null],
-      gpu ? [t("gpu"), h?.gpu?.load ?? null] : [t("disk"), h?.disk ?? null],
+    const rows: [string, number | null, number | null][] = [
+      [t("cpu"), h?.cpu ?? null, null],
+      [t("ram"), h?.mem ?? null, h ? memNormal(this.state, h.id) : null],
+      [t("disk"), h?.disk ?? null, null],
     ];
+    if (gpu) rows.push([t("gpu"), h?.gpu?.load ?? null, null]);
     const k = this.ts;
     const dim = h?.up === false;
-    rows.forEach(([name, v], i) => {
+    rows.forEach(([name, v, normal], i) => {
       const yy = y + i * 10 * k;
       this.label(name.slice(0, 3).toUpperCase(), x, yy + 7 * k, "rgba(230,232,236,0.7)", 9, "left", 600);
       ctx.fillStyle = "rgba(255,255,255,0.08)";
       this.snapRect(x + 26 * k, yy + 1 * k, 50 * k, 6 * k);
       if (v !== null) {
-        ctx.fillStyle = dim ? "#6b7482" : v > 0.9 ? "#ef3b30" : v > 0.75 ? "#ffb02e" : "#5cff8a";
+        ctx.fillStyle = dim ? "#6b7482" : { crit: "#ef3b30", warn: "#ffb02e", "": "#5cff8a" }[gaugeLevel(v, normal)];
         this.snapRect(x + 26 * k, yy + 1 * k, Math.max(1, 50 * k * Math.min(1, v)), 6 * k);
       }
     });
     if (h?.tunnelConnections !== null && h?.tunnelConnections !== undefined) {
       const n = h.tunnelConnections;
-      this.label(`☍ ${t("tunnel")} ×${n}`, x, y + 38 * k, n ? "rgba(127,227,255,0.75)" : "#ff5a4f", 9, "left", n ? 600 : 800);
+      this.label(`☍ ${t("tunnel")} ×${n}`, x, y + (rows.length * 10 + 8) * k, n ? "rgba(127,227,255,0.75)" : "#ff5a4f", 9, "left", n ? 600 : 800);
     }
   }
 
@@ -902,12 +1041,34 @@ export class Scene {
         this.label(t("placeFree"), p.x - p.r - 14, p.y - p.r + 6, "rgba(230,232,236,0.45)", 13, "right", 600);
         continue;
       }
+      if (h?.containers.length) this.holoFrame(place === "planet1" ? L.nabooRoster : L.tatooineRoster);
       this.hit({ x: p.x - p.r, y: p.y - p.r, w: p.r * 2, h: p.r * 2 }, { type: "host", id });
       this.label(id, p.x - p.r - 14, p.y - p.r + 6, down ? "#ff8a80" : "#e6e8ec", 15, "right", 800);
       this.badge(h, p.x - p.r - 96 * this.ts + 10, p.y - p.r + 16);
       if (down) this.downLabel(id, p.x, p.y + p.r + 22, "center");
     }
     void time;
+  }
+
+  /** A faint projected panel with bright corners, so names read against the stars. */
+  private holoFrame(box: Box): void {
+    const { ctx } = this;
+    const x = box.x - 6;
+    const y = box.y - 6;
+    const w = box.w + 6;
+    const h = box.h + 10;
+    ctx.fillStyle = "rgba(8,18,38,0.72)";
+    this.snapRect(x, y, w, h);
+    ctx.fillStyle = "rgba(127,227,255,0.16)";
+    this.snapRect(x, y, w, 1);
+    this.snapRect(x, y + h, w, 1);
+    ctx.fillStyle = "rgba(127,227,255,0.65)";
+    for (const [cx, sx] of [[x, 0], [x + w, -1]] as const) {
+      for (const [cy, sy] of [[y, 0], [y + h, -1]] as const) {
+        this.snapRect(cx + sx * 12, cy + sy * 2, 12, 2);
+        this.snapRect(cx + sx * 2, cy + sy * 12, 2, 12);
+      }
+    }
   }
 
   /** A filled circle made of whole 2-unit cells. */
@@ -974,12 +1135,14 @@ export class Scene {
       ctx.globalAlpha = 1;
       this.hit({ x: bx - 8, y: by - 8, w: 16, h: 16 }, { type: "route", route: rt });
     });
-    this.label(t("gate"), x, y + r + 46, "rgba(200,170,255,0.85)", 10, "center", 800);
+    const words = t("gate").split(" ");
+    const half = Math.ceil(words.length / 2);
+    [words.slice(0, half), words.slice(half)].forEach((w, i) => this.label(w.join(" "), x, y + r + 44 + i * 12 * this.ts, "rgba(200,170,255,0.85)", 9.5, "center", 800));
     if (blocked) {
       const on = this.blink(time, 2);
       ctx.fillStyle = on ? "rgba(239,59,48,0.9)" : "rgba(239,59,48,0.45)";
       for (let i = -2; i <= 2; i++) this.snapRect(x + i * 10 - 1.5, y - r - 10, 3, r * 2 + 20);
-      this.label(`${t("blockade")} · ${blocked}`, x, y + r + 62, on ? "#ff8a80" : "rgba(255,138,128,0.6)", 11, "center", 800);
+      this.label(`${t("blockade")} · ${blocked}`, x, y + r + 74, on ? "#ff8a80" : "rgba(255,138,128,0.6)", 11, "center", 800);
     }
   }
 
@@ -1008,136 +1171,141 @@ export class Scene {
     this.label(out, x, y, color, size, "left", weight);
   }
 
-  /** Units listed with their names, grouped by faction, in as few columns as fit. */
+  /**
+   * What runs on a machine. Whatever needs a look gets a card of its own with
+   * the reason; the healthy rest stand in formation by faction, small but
+   * always with their names.
+   */
   private drawRoster(h: HostState | undefined, box: Box, time: number): void {
     const units = h?.containers ?? [];
-    const groups = FACTION_ORDER.map((f) => ({ f, list: units.filter((c) => c.faction === f) })).filter((g) => g.list.length);
-    if (!groups.length) return;
+    if (!h || !units.length) return;
     const { ctx } = this;
     const k = this.ts;
-    const HEADER = 18 * k;
-    const configs = [
-      { rowH: 34 * k, sub: !this.tooSmall(9), px: 2.2 * k },
-      { rowH: 26 * k, sub: false, px: 1.9 * k },
-      { rowH: 21 * k, sub: false, px: 1.5 * k },
-    ];
-    const maxCols = Math.max(1, Math.floor(box.w / (120 * k)));
-    let chosen = { cols: maxCols, ...configs[configs.length - 1] };
-    search: for (let cols = 1; cols <= maxCols; cols++) {
-      for (const c of configs) {
-        if (rosterColumns(groups.map((g) => g.list.length), c.rowH, HEADER, box.h) <= cols) {
-          chosen = { cols, ...c };
-          break search;
+    const look = units.filter(needsLook).sort((a, b) => lookRank(a) - lookRank(b));
+    const calm = units.filter((c) => !needsLook(c));
+    const groups = FACTION_ORDER.map((f) => ({ f, list: calm.filter((c) => c.faction === f) })).filter((g) => g.list.length);
+    const inline = box.w >= 360 * k; // faction names beside their units, or above them
+    const labelW = inline ? 98 * k : 0;
+    const cols = Math.max(1, Math.floor(box.w / (205 * k)));
+    const colW = box.w / cols;
+
+    type Spot = { c: Container; x: number; y: number; w: number };
+    type Plan = { cardH: number; rowH: number; font: number; spots: Spot[]; heads: { f: Faction; n: number; x: number; y: number }[]; bottom: number };
+    const plan = (cardH: number, rowH: number, font: number): Plan => {
+      const spots: Spot[] = [];
+      const heads: Plan["heads"] = [];
+      let y = box.y + Math.ceil(look.length / cols) * (cardH + 4 * k) + (look.length ? 4 * k : 0);
+      for (const g of groups) {
+        heads.push({ f: g.f, n: g.list.length, x: box.x, y: inline ? y + rowH / 2 + 4 * k : y + 11 * k });
+        if (!inline) y += 14 * k;
+        let x = box.x + labelW;
+        for (const c of g.list) {
+          const full = 25 * k + this.textWidth(c.busy ? `${c.name} ⚙` : c.name, font, 600) + 9 * k;
+          const w = Math.min(full, box.w - labelW);
+          if (x + w > box.x + box.w + 9 * k && x > box.x + labelW) {
+            x = box.x + labelW;
+            y += rowH;
+          }
+          spots.push({ c, x, y, w });
+          x += w;
         }
+        y += rowH + (inline ? 2 : 3) * k;
       }
-    }
-    const colW = box.w / chosen.cols;
-    let col = 0;
-    let y = box.y;
-    let full = false;
-    /** Where the next row goes, or null when the box is full. */
-    const place = (rowH: number) => {
-      if (y + rowH > box.y + box.h + 0.5 && y > box.y) {
-        if (col >= chosen.cols - 1) return null;
-        col++;
-        y = box.y;
-      }
-      const at = { x: box.x + col * colW, y };
-      y += rowH;
-      return at;
+      return { cardH, rowH, font, spots, heads, bottom: y };
     };
-    const down = h?.up === false;
-    if (down) ctx.globalAlpha = 0.45;
-    let n = 0;
-    let shown = 0;
-    outer: for (const g of groups) {
-      if (y + HEADER + chosen.rowH > box.y + box.h && y > box.y && col < chosen.cols - 1) {
-        col++;
-        y = box.y;
-      }
-      const hp = place(HEADER);
-      if (!hp) {
-        full = true;
-        break;
-      }
-      const color = factionColor(g.f);
-      this.label(`${tFactionShort(g.f)} · ${g.list.length}`, hp.x + 2, hp.y + 12 * k, color, 10, "left", 800);
-      ctx.fillStyle = color;
-      ctx.globalAlpha = (down ? 0.45 : 1) * 0.35;
-      this.snapRect(hp.x + 2, hp.y + 15 * k, colW - 14, 1);
-      ctx.globalAlpha = down ? 0.45 : 1;
-      for (const c of g.list) {
-        // keep the last row for "+N more" if it is needed
-        const remaining = units.length - shown;
-        const lastSlot = col === chosen.cols - 1 && y + chosen.rowH * 2 > box.y + box.h + 0.5;
-        if (lastSlot && remaining > 1) {
-          full = true;
-          break outer;
-        }
-        const p = place(chosen.rowH);
-        if (!p) {
-          full = true;
-          break outer;
-        }
-        this.drawRosterUnit(c, p.x, p.y, colW - 10, chosen, time, n++);
-        shown++;
-      }
+    let p: Plan | null = null;
+    for (const [cardH, rowH, font] of [[34, 27, 11.5], [32, 24, 11], [28, 21, 10.5], [24, 18, 9.5], [21, 16, 9]]) {
+      p = plan(cardH * k, rowH * k, font);
+      if (p.bottom <= box.y + box.h + 2) break;
     }
-    if (full && shown < units.length) {
-      const p = { x: box.x + col * colW, y };
-      this.label(`+${units.length - shown} ${t("more")}`, p.x + 6, p.y + 14 * k, HOLO, 11, "left", 800);
-      this.hit({ x: p.x, y: p.y, w: colW - 10, h: 20 * k }, { type: "host", id: h!.id });
+    const { cardH, rowH, font, spots, heads } = p!;
+    const limit = box.y + box.h + 6;
+
+    const down = h.up === false;
+    if (down) ctx.globalAlpha = 0.45;
+    look.forEach((c, i) => {
+      const y = box.y + Math.floor(i / cols) * (cardH + 4 * k);
+      if (y + cardH <= limit) this.drawLookCard(c, { x: box.x + (i % cols) * colW, y, w: colW - 6 * k, h: cardH }, time, i, down);
+    });
+    let hidden = 0;
+    for (const g of heads) if (g.y <= limit) this.label(inline ? `${tFactionShort(g.f)} ${g.n}` : `${tFactionShort(g.f)} · ${g.n}`, g.x, g.y, factionColor(g.f), 9, "left", 800);
+    spots.forEach((s, i) => {
+      if (s.y + rowH > limit) hidden++;
+      else this.drawCalmUnit(s.c, s.x, s.y, s.w, rowH, font, time, i);
+    });
+    if (hidden) {
+      this.label(`+${hidden} ${t("more")}`, box.x + box.w - 8, box.y + box.h, HOLO, 11, "right", 800);
+      this.hit({ x: box.x + box.w - 80 * k, y: box.y + box.h - 14 * k, w: 80 * k, h: 18 * k }, { type: "host", id: h.id });
     }
     ctx.globalAlpha = 1;
   }
 
-  private drawRosterUnit(c: Container, x: number, y: number, w: number, cfg: { rowH: number; sub: boolean; px: number }, time: number, i: number): void {
-    const { ctx } = this;
-    const running = c.status === "running";
-    const k = this.ts;
-    const sx = x + 12 * k;
-    const bottom = y + cfg.rowH - 3 * k;
-    // Stepped animation: idle frames now and then, a hop while busy, probes and BB-8 hover.
-    const step = this.reduced ? 0 : Math.floor(time * 2 + i * 1.37);
+  /** The sprite of a container now: idle frames now and then, a hop while busy, probes and BB-8 hover. */
+  private unitFrame(c: Container, time: number, i: number, px: number): { name: SpriteName; lift: number } {
     let name = FACTION_SPRITE[c.faction];
-    let lift = 0;
-    if (running) {
-      const alt = IDLE_FRAME[c.faction];
-      if (alt && (c.faction === "probe" ? step % 2 === 1 : step % 5 === 0)) name = alt;
-      if (c.busy && Math.floor(time * 4 + i) % 2 && !this.reduced) lift = cfg.px;
-      else if ((c.faction === "probe" || c.faction === "bb8") && !this.reduced && Math.floor(time * 1.5 + i) % 2) lift = cfg.px;
+    if (this.reduced || c.status !== "running") return { name, lift: 0 };
+    const step = Math.floor(time * 2 + i * 1.37);
+    const alt = IDLE_FRAME[c.faction];
+    if (alt && (c.faction === "probe" ? step % 2 === 1 : step % 5 === 0)) name = alt;
+    const hop = c.busy ? Math.floor(time * 4 + i) % 2 : (c.faction === "probe" || c.faction === "bb8") && Math.floor(time * 1.5 + i) % 2;
+    return { name, lift: hop ? px : 0 };
+  }
+
+  private drawCalmUnit(c: Container, x: number, y: number, w: number, rowH: number, font: number, time: number, i: number): void {
+    const k = this.ts;
+    const px = this.cellFor(FACTION_SPRITE[c.faction], rowH - 2 * k);
+    const { name, lift } = this.unitFrame(c, time, i, px);
+    drawSprite(this.ctx, name, x + 11 * k, y + rowH - 1 * k - lift, px, "normal", false, 0);
+    const unfixable = (c.vulns?.critical ?? 0) > 0; // critical, but there is nothing to install yet
+    this.fitText(c.busy ? `${c.name} ⚙` : c.name, x + 23 * k, y + rowH / 2 + 4 * k, w - 25 * k, c.busy ? HOLO : "#cfd8e6", font);
+    if (unfixable) {
+      this.ctx.fillStyle = "#ff8a80";
+      this.snapRect(x + 17 * k, y + 2 * k, 4 * k, 4 * k);
     }
-    // Fixable criticals are actionable: a blinking red outline. Criticals with no fix yet: a red mark only.
-    const crit = (c.vulns?.fixableCritical ?? 0) > 0;
-    const unfixable = !crit && (c.vulns?.critical ?? 0) > 0;
-    const variant: Variant = running ? "normal" : "grey";
-    if (crit && this.blink(time, 1.5, i * 0.5)) drawSprite(ctx, name, sx, bottom - lift, cfg.px, "crit");
-    drawSprite(ctx, name, sx, bottom - lift, cfg.px, variant);
-    let right = x + w;
-    if (c.update) {
-      ctx.fillStyle = HOLO;
-      const tx = right - 5 * k;
-      const ty = y + cfg.rowH / 2;
-      // a stepped triangle, three rows of cells
-      for (let row = 0; row < 3; row++) this.snapRect(tx - (row + 1) * 1.6 * k, ty - 5 * k + row * 2.6 * k, (row + 1) * 3.2 * k, 2.6 * k);
-      right -= 14 * k;
+    this.hit({ x, y, w: w - 4 * k, h: rowH }, { type: "container", container: c });
+  }
+
+  /** A container with something to do: what it is and why, with a Sith fighter on it for fixable criticals. */
+  private drawLookCard(c: Container, b: Box, time: number, i: number, down: boolean): void {
+    const { ctx } = this;
+    const k = this.ts;
+    const running = c.status === "running";
+    const crit = c.vulns?.fixableCritical ?? 0;
+    const tone = !running ? "255,176,46" : crit ? "239,59,48" : "127,227,255";
+    ctx.fillStyle = `rgba(${tone},0.1)`;
+    this.snapRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = `rgba(${tone},0.85)`;
+    this.snapRect(b.x, b.y, 2.5 * k, b.h);
+    const px = this.cellFor(FACTION_SPRITE[c.faction], b.h - 6 * k);
+    const { name, lift } = this.unitFrame(c, time, i, 0);
+    const sx = b.x + 17 * k;
+    const sy = b.y + b.h - 3 * k - lift;
+    if (crit && running && this.blink(time, 1.5, i * 0.5)) drawSprite(ctx, name, sx, sy, px, "crit", false, 0);
+    drawSprite(ctx, name, sx, sy, px, running ? "normal" : "grey", false, 0);
+    let right = b.x + b.w - 6 * k;
+    if (crit) {
+      const fx = this.cellFor("sithFighter", Math.min(17 * k, b.h - 8 * k));
+      const bob = this.reduced ? 0 : Math.round(Math.sin(time * 2 + i * 1.7) * 2);
+      const f = drawSprite(ctx, "sithFighter", right - 5.5 * fx, b.y + b.h / 2 + 3.5 * fx + bob, fx, "normal", true);
+      if (down) ctx.globalAlpha = 0.45;
+      right = f.x - 4 * k;
     }
-    if (crit || unfixable) {
-      ctx.fillStyle = crit ? "#ef3b30" : "#ff8a80";
-      this.snapRect(right - 8 * k, y + cfg.rowH / 2 - 4 * k, 7 * k, 7 * k);
-      right -= 12 * k;
-    }
-    const tx = x + 27 * k;
-    const status = !running ? ` · ${t(statusKey(c.status))}` : c.busy ? " · ⚙" : "";
-    const color = !running ? "#8a97ad" : c.busy ? HOLO : "#e6e8ec";
-    if (cfg.sub) {
-      this.fitText(c.name, tx, y + 14 * k, right - tx - 2, color, 12, 800);
-      const detail = `${c.image}${c.tag ? `:${c.tag}` : ""}${status}`;
-      this.fitText(detail, tx, y + 27 * k, right - tx - 2, "rgba(169,178,191,0.8)", 9, 600);
+    const why = [
+      !running ? t(statusKey(c.status)) : "",
+      crit ? count(crit, "critFix", "critFixN") : "",
+      c.update ? `▲ ${c.update.tag === "digest" ? t("digest") : c.update.tag}` : "",
+    ].filter(Boolean).join(" · ");
+    const color = !running ? "#ffb02e" : crit ? "#ff8a80" : HOLO;
+    const tx = b.x + 32 * k;
+    if (b.h >= 27 * k) {
+      this.fitText(c.name, tx, b.y + b.h / 2 - 2 * k, right - tx, "#ffffff", 12, 800);
+      this.fitText(why, tx, b.y + b.h / 2 + 11 * k, right - tx, color, 9.5);
     } else {
-      this.fitText(`${c.name}${status}`, tx, y + cfg.rowH / 2 + 4 * k, right - tx - 2, color, cfg.rowH > 22 * k ? 11.5 : 10.5, 600);
+      const w = Math.min(this.textWidth(c.name, 10.5, 800), (right - tx) * 0.62);
+      this.fitText(c.name, tx, b.y + b.h / 2 + 4 * k, w + 1, "#ffffff", 10.5, 800);
+      this.fitText(why, tx + w + 7 * k, b.y + b.h / 2 + 4 * k, right - tx - w - 7 * k, color, 9);
     }
-    this.hit({ x, y, w, h: cfg.rowH }, { type: "container", container: c });
+    this.hit(b, { type: "container", container: c });
   }
 
   /** Where a machine's pilots sit: its place, or next to the pod (laptops, machines with no place). */
@@ -1182,74 +1350,77 @@ export class Scene {
 
   /**
    * A small office per room. Pilots that work (or wait for you) sit at a
-   * console with their title; idle ones queue at the mission board asking for
-   * work; after a while idle they sit on the bench; ended ones wait by the door.
+   * console; free ones stand below, each with its title; after a while free
+   * they sit down and doze. They walk when their state gives them a new spot.
    */
   private drawOffice(sessions: Session[], box: Box, time: number, dt: number, first: number, seen: Set<string>): void {
-    const k = this.ts;
+    const now = Date.now();
+    const seated = (s: Session) => s.state === "offline" || (s.state === "idle" && now - (s.stateSince ?? now) > BENCH_AFTER_MS);
     const workers = sessions.filter((s) => s.state === "busy" || s.state === "waiting");
     const rest = sessions.filter((s) => s.state !== "busy" && s.state !== "waiting");
-    const nowMs = Date.now();
-    const benched = (s: Session) => s.state === "offline" || (s.state === "idle" && nowMs - (s.stateSince ?? nowMs) > BENCH_AFTER_MS);
-    const queue = rest.filter((s) => s.state === "idle" && !benched(s)).sort((a, b) => (a.stateSince ?? 0) - (b.stateSince ?? 0));
-    const bench = rest.filter(benched).sort((a, b) => (a.stateSince ?? 0) - (b.stateSince ?? 0));
-    const gone = rest.filter((s) => s.state === "ended");
+    // most recently used first: that is the one you are likely to go back to
+    const free = [...rest.filter((s) => s.state === "idle" && !seated(s)), ...rest.filter(seated), ...rest.filter((s) => s.state === "ended")];
+    const all = [...workers, ...free];
+    const maxCols = Math.max(1, Math.floor(box.w / (170 * this.ts)));
+    const head = workers.length && free.length ? 15 : 0;
 
-    // the floor strip at the bottom: board, queue, bench, door
-    const stripH = 52 * k;
-    const floor = box.y + box.h - 4 * k;
-    const deskArea: Box = { x: box.x, y: box.y, w: box.w, h: Math.max(0, box.h - stripH) };
-    const targets = new Map<string, { x: number; y: number; pose: "desk" | "stand" | "sit" | "door" }>();
+    /** Rows of each column at scale z, or null when they do not fit. */
+    const place = (z: number, cols: number): { x: number; y: number; h: number }[] | null => {
+      const colW = box.w / cols;
+      const out: { x: number; y: number; h: number }[] = [];
+      let col = 0;
+      let y = 0;
+      for (let i = 0; i < all.length; i++) {
+        const h = (i < workers.length ? 42 : 31) * z;
+        if (i === workers.length) y += head * z;
+        if (y + h > box.h + 0.5) {
+          if (++col >= cols) return null;
+          y = 0;
+        }
+        out.push({ x: box.x + col * colW, y: box.y + y, h });
+        y += h;
+      }
+      return out;
+    };
+    let z = this.ts;
+    let cols = 1;
+    let spots: ReturnType<typeof place> = null;
+    search: for (cols = 1; cols <= maxCols; cols++) {
+      for (const f of [1, 0.9, 0.8, 0.7]) {
+        z = this.ts * f;
+        spots = place(z, cols);
+        if (spots) break search;
+      }
+    }
+    let shown = all.length;
+    if (!spots) {
+      // too many: as many as fit, the rest are counted
+      cols = maxCols;
+      const rows = Math.max(1, Math.floor(box.h / (31 * z)));
+      shown = Math.min(all.length, Math.max(1, rows * cols - 1));
+      spots = all.map((_, i) => ({ x: box.x + Math.floor(i / rows) * (box.w / cols), y: box.y + (i % rows) * 31 * z, h: 31 * z }));
+    }
+    const colW = Math.min(box.w / cols, 430 * this.ts);
 
-    // consoles
-    const ROW = 42 * k;
-    const desks = workers.length || (deskArea.h >= ROW ? 1 : 0);
-    const maxCols = Math.max(1, Math.floor(deskArea.w / (160 * k)));
-    const cols = Math.min(maxCols, Math.max(1, Math.ceil((desks * ROW) / Math.max(1, deskArea.h))));
-    const perCol = Math.max(1, Math.ceil(desks / cols));
-    const rowH = Math.min(ROW, Math.max(24 * k, deskArea.h / perCol));
-    const colW = Math.min(deskArea.w / cols, 430 * k);
-    const deskAt = (i: number) => ({ x: deskArea.x + Math.floor(i / perCol) * colW, y: deskArea.y + (i % perCol) * rowH });
-    workers.forEach((s, i) => {
-      const d = deskAt(i);
-      targets.set(s.id, { x: d.x + 13.5 * k, y: d.y + rowH - 5 * k, pose: "desk" });
-    });
-
-    // mission board on the left of the strip
-    const boardX = box.x + 2 * k;
-    const boardW = 22 * k;
-    this.drawMissionBoard(boardX, floor - 34 * k, boardW, 26 * k, time, queue.length > 0);
-    // bench on the right, the door at the far right
-    const seat = 24 * k;
-    const benchW = Math.max(2, bench.length) * seat + 6 * k;
-    const doorX = box.x + box.w - 8 * k;
-    const benchX = doorX - 14 * k - benchW;
-    const queueX0 = boardX + boardW + 12 * k;
-    const queueRoom = Math.max(0, benchX - 8 * k - queueX0);
-    const gap = queue.length > 1 ? Math.min(26 * k, queueRoom / (queue.length - 1 || 1)) : 0;
-    queue.forEach((s, i) => targets.set(s.id, { x: queueX0 + i * gap, y: floor, pose: "stand" }));
-    this.drawBench(benchX, floor, benchW);
-    bench.forEach((s, i) => targets.set(s.id, { x: benchX + 3 * k + seat / 2 + i * seat, y: floor - 4 * k, pose: "sit" }));
-    gone.forEach((s, i) => targets.set(s.id, { x: doorX - i * 5 * k, y: floor, pose: "door" }));
-    if (gone.length) this.drawDoor(doorX, floor);
-
-    // consoles first (furniture and titles), then the people on top
-    workers.forEach((s, i) => {
-      const d = deskAt(i);
-      const p = this.walk(s.id, box, targets.get(s.id)!, dt);
-      seen.add(s.id);
-      this.drawPilot(s, d.x, d.y, colW - 8, rowH, time, first + i, p.arrived);
-      if (!p.arrived) this.drawWalker(s, p.x, p.y, time, first + i, p.flip);
-    });
-    if (!workers.length && desks) this.drawPilot(null, deskAt(0).x, deskAt(0).y, colW - 8, rowH, time, first, false);
-    [...queue, ...bench, ...gone].forEach((s, j) => {
-      const target = targets.get(s.id)!;
+    if (!workers.length && !free.length) return;
+    if (head && shown === all.length) {
+      const s = spots[workers.length];
+      this.label(`${t("freePilots")} · ${free.length}`, s.x + 2, s.y - 4 * z, "rgba(151,162,182,0.9)", 9, "left", 800);
+    }
+    all.slice(0, shown).forEach((s, i) => {
+      const at = spots![i];
+      const desk = i < workers.length;
+      const target = { x: at.x + 13.5 * z, y: at.y + at.h - (desk ? 5 : 2) * z };
       const p = this.walk(s.id, box, target, dt);
       seen.add(s.id);
-      const i = first + workers.length + j;
-      if (!p.arrived) this.drawWalker(s, p.x, p.y, time, i, p.flip);
-      else this.drawResting(s, p.x, p.y, target.pose, time, i, s === queue[0]);
+      if (desk) this.drawPilot(s, at.x, at.y, colW - 8, at.h, time, first + i, p.arrived);
+      else this.drawFree(s, at.x, at.y, colW - 8, at.h, time, first + i, p.arrived, seated(s));
+      if (!p.arrived) this.drawWalker(s, p.x, p.y, time, first + i, p.flip);
     });
+    if (shown < all.length) {
+      const at = spots[shown];
+      this.label(`+${all.length - shown} ${t("more")}`, at.x + 6, at.y + at.h / 2 + 4, HOLO, 11, "left", 800);
+    }
   }
 
   /** Moves a pilot towards its spot; reduced motion jumps there. */
@@ -1277,66 +1448,77 @@ export class Scene {
   private drawWalker(s: Session, x: number, y: number, time: number, i: number, flip: boolean): void {
     const ghost = s.state === "offline" || s.state === "ended";
     const stride = Math.floor(time * 6 + i) % 2 === 0;
-    const box = drawSprite(this.ctx, stride ? "pilotWalk" : "pilotStand", x, y, PILOT_PX * this.ts, ghost ? "ghost" : "normal", flip);
+    const box = drawSprite(this.ctx, stride ? "pilotWalk" : "pilotStand", x, y, this.cellFor("pilotStand", 30 * this.ts), ghost ? "ghost" : "normal", flip);
     this.hit(box, { type: "session", session: s });
   }
 
-  /** In the queue, on the bench or by the door. */
-  private drawResting(s: Session, x: number, y: number, pose: string, time: number, i: number, front: boolean): void {
-    const k = this.ts;
+  /** A free pilot: standing, or dozing on a stool after a while, with its title beside it. */
+  private drawFree(s: Session, x: number, y: number, w: number, h: number, time: number, i: number, arrived: boolean, seated: boolean): void {
+    const { ctx } = this;
     const ghost = s.state === "offline" || s.state === "ended";
-    const variant: Variant = ghost ? "ghost" : "normal";
-    const name: SpriteName = pose === "sit" ? "pilotSit" : "pilotStand";
-    const box = drawSprite(this.ctx, name, x, y, PILOT_PX * k, variant);
-    // the one at the front of the queue asks for work now and then
-    if (front && !this.reduced && Math.floor(time / 2 + i) % 3 === 0) {
-      this.ctx.fillStyle = "rgba(230,232,236,0.92)";
-      this.snapRect(box.x - 9 * k, box.y - 10 * k, 11 * k, 9 * k);
-      this.label("?", box.x - 3.5 * k, box.y - 3 * k, "#14141c", 9, "center", 800);
+    const z = h / 31;
+    const floor = y + h - 2 * z;
+    if (arrived) {
+      // small rows show the pilot from the waist up, twice the size
+      const whole = this.cellFor("pilotStand", h - 3 * z) * this.scale * this.dpr >= 2;
+      const name: SpriteName = !whole ? "rebelA" : seated ? "pilotSit" : "pilotStand";
+      if (seated && whole) {
+        ctx.fillStyle = "#3a3c4a";
+        this.snapRect(x + 4 * z, floor - 3 * z, 19 * z, 3 * z);
+      }
+      const px = this.cellFor(whole ? "pilotStand" : "rebelA", h - (whole ? 3 : 9) * z);
+      const b = drawSprite(ctx, name, x + 13.5 * z, floor - (seated && whole ? 3 * z : 0), px, ghost ? "ghost" : "normal");
+      if (seated && !ghost) this.label("z", b.x + b.w - 1, b.y + 3 * z - (this.reduced ? 0 : Math.floor(time * 2 + i) % 4) * z, "rgba(169,178,191,0.8)", 8);
     }
-    if (pose === "sit" && s.state === "idle") this.label("z", box.x + box.w + 1 * k, box.y + 4 * k - ((time * 3 + i) % 5) * k, "rgba(169,178,191,0.75)", 8);
-    this.hit({ x: box.x - 2, y: box.y - 2, w: box.w + 4, h: box.h + 4 }, { type: "session", session: s });
+    const tagX = this.drawRcTag(s, x + w, y + 5 * z);
+    const tx = x + 32 * z;
+    const maxW = tagX - tx - 6;
+    const dim = seated || ghost;
+    const two = h >= 26 * this.ts && !this.tooSmall(9);
+    this.fitText(s.name, tx, y + (two ? 13 * z : h / 2 + 4 * z), maxW, ghost ? "rgba(127,227,255,0.6)" : dim ? "#97a2b6" : "#dbe3ef", 11);
+    if (two) this.fitText(this.pilotNote(s), tx, y + 25 * z, maxW, "rgba(169,178,191,0.75)", 9);
+    this.hit({ x, y, w, h }, { type: "session", session: s });
   }
 
-  private drawMissionBoard(x: number, y: number, w: number, h: number, time: number, busy: boolean): void {
+  /** "campos-hub · free 16 min": where, what state, how long. */
+  private pilotNote(s: Session): string {
+    // in a place of its own the machine is obvious; next to the pod or in the hangar it is not
+    const own = ["bridge", "planet1", "planet2"].includes(this.placeOf(s.host) ?? "");
+    return `${own ? s.project : `${s.host} · ${s.project}`} · ${tSessionState(s.state)}${s.stateSince ? ` ${ago(s.stateSince)}` : ""}`;
+  }
+
+  /** The Remote Control tag, right-aligned at `right`; returns its left edge. */
+  private drawRcTag(s: Session, right: number, y: number): number {
     const { ctx } = this;
     const k = this.ts;
-    ctx.fillStyle = "#22283a";
-    this.snapRect(x, y, w, h);
-    ctx.fillStyle = "rgba(127,227,255,0.16)";
-    this.snapRect(x + 2 * k, y + 2 * k, w - 4 * k, h - 4 * k);
-    // job slips: one lit at a time while pilots are waiting for work
-    const lit = busy && !this.reduced ? Math.floor(time * 1.5) % 4 : -1;
-    for (let r = 0; r < 4; r++) {
-      ctx.fillStyle = r === lit ? "#bff3ff" : "rgba(127,227,255,0.45)";
-      this.snapRect(x + 4 * k, y + (4 + r * 5) * k, w - (r % 2 ? 10 : 8) * k, 2 * k);
+    const w = 22 * k;
+    const x = right - w;
+    const color = s.rc === true ? HOLO : s.rc === false ? "#ef3b30" : "#6b7482";
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    if (s.rc === null) ctx.setLineDash([2, 2]);
+    ctx.strokeRect(x, y, w, 13 * k);
+    ctx.setLineDash([]);
+    if (s.rc === true) {
+      ctx.fillStyle = "rgba(127,227,255,0.18)";
+      ctx.fillRect(x, y, w, 13 * k);
     }
-    ctx.fillStyle = "#22283a";
-    this.snapRect(x + w / 2 - 1 * k, y + h, 2 * k, 8 * k);
+    this.label("RC", x + w / 2, y + 10 * k, color, 9, "center", 800);
+    if (s.rc === false) {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x + 2, y + 11 * k);
+      ctx.lineTo(x + w - 2, y + 2 * k);
+      ctx.stroke();
+    }
+    return x;
   }
 
-  private drawBench(x: number, floor: number, w: number): void {
-    const k = this.ts;
-    this.ctx.fillStyle = "#3a3c4a";
-    this.snapRect(x, floor - 7 * k, w, 3 * k);
-    this.ctx.fillStyle = "#22283a";
-    this.snapRect(x + 2 * k, floor - 4 * k, 2 * k, 4 * k);
-    this.snapRect(x + w - 4 * k, floor - 4 * k, 2 * k, 4 * k);
-  }
-
-  private drawDoor(x: number, floor: number): void {
-    const k = this.ts;
-    this.ctx.fillStyle = "#22283a";
-    this.snapRect(x - 6 * k, floor - 34 * k, 14 * k, 34 * k);
-    this.ctx.fillStyle = "rgba(127,227,255,0.25)";
-    this.snapRect(x - 4 * k, floor - 32 * k, 10 * k, 32 * k);
-  }
-
-  private drawPilot(s: Session | null, x: number, y: number, w: number, h: number, time: number, i: number, seated: boolean): void {
+  private drawPilot(s: Session, x: number, y: number, w: number, h: number, time: number, i: number, seated: boolean): void {
     const { ctx } = this;
-    const busy = s?.state === "busy";
-    const waiting = s?.state === "waiting";
-    const ghost = s?.state === "offline" || s?.state === "ended";
+    const busy = s.state === "busy";
+    const waiting = s.state === "waiting";
+    const ghost = s.state === "offline" || s.state === "ended";
     const typing = busy && !this.reduced && Math.floor(time * 4 + i) % 2 === 1;
     const k = this.ts;
     const px = (h >= 38 * k ? 2.6 : 2) * k;
@@ -1346,7 +1528,6 @@ export class Scene {
     this.snapRect(x, desk - 1 * k, 27 * k, 6 * k);
     ctx.fillStyle = busy ? (typing ? "#bff3ff" : HOLO) : waiting ? "#ffe27a" : "rgba(127,227,255,0.22)";
     this.snapRect(x + 3 * k, desk + 1.5 * k, 21 * k, 2 * k);
-    if (!s) return;
     const sprite = seated ? drawSprite(ctx, typing ? "rebelB" : "rebelA", x + 13.5 * k, desk + 1 * k, px, ghost ? "ghost" : "normal") : { x: x + 2 * k, y: desk - 24 * k, w: 23 * k, h: 24 * k };
     if (waiting && seated) {
       const by = sprite.y - 3 * k - (this.blink(time, 2) ? 0 : 2);
@@ -1354,28 +1535,7 @@ export class Scene {
       this.snapRect(x + 20 * k, by - 9 * k, 11 * k, 11 * k);
       this.label("!", x + 25.5 * k, by, "#14141c", 10, "center", 800);
     }
-    // Remote Control tag on the right
-    const tagW = 22 * k;
-    const tagX = x + w - tagW;
-    const tagY = y + 6 * k;
-    const rcColor = s.rc === true ? HOLO : s.rc === false ? "#ef3b30" : "#6b7482";
-    ctx.strokeStyle = rcColor;
-    ctx.lineWidth = 1;
-    if (s.rc === null) ctx.setLineDash([2, 2]);
-    ctx.strokeRect(tagX, tagY, tagW, 13 * k);
-    ctx.setLineDash([]);
-    if (s.rc === true) {
-      ctx.fillStyle = "rgba(127,227,255,0.18)";
-      ctx.fillRect(tagX, tagY, tagW, 13 * k);
-    }
-    this.label("RC", tagX + tagW / 2, tagY + 10 * k, rcColor, 9, "center", 800);
-    if (s.rc === false) {
-      ctx.strokeStyle = rcColor;
-      ctx.beginPath();
-      ctx.moveTo(tagX + 2, tagY + 11 * k);
-      ctx.lineTo(tagX + tagW - 2, tagY + 2 * k);
-      ctx.stroke();
-    }
+    const tagX = this.drawRcTag(s, x + w, y + 6 * k);
     // state chip before the name: cyan = working, gold = needs you, grey = idle
     const tx = x + 34 * k;
     const chip = waiting ? "#ffe27a" : busy ? HOLO : ghost ? "rgba(127,227,255,0.35)" : "#59627a";
@@ -1388,40 +1548,26 @@ export class Scene {
     const nameColor = waiting ? "#ffe27a" : ghost ? "rgba(127,227,255,0.6)" : busy ? "#ffffff" : "#97a2b6";
     this.fitText(s.name, nx, nameY, maxW, nameColor, 11.5, busy || waiting ? 800 : 600);
     if (twoLines) {
-      // in a place of its own the machine is obvious; next to the pod or in the hangar it is not
-      const own = ["bridge", "planet1", "planet2"].includes(this.placeOf(s.host) ?? "");
-      const where = own ? s.project : `${s.host} · ${s.project}`;
-      const sub = `${where} · ${tSessionState(s.state)}${s.stateSince ? ` ${ago(s.stateSince)}` : ""}`;
+      const sub = this.pilotNote(s);
       this.fitText(sub, nx, y + 29 * k, maxW, waiting ? "rgba(255,226,122,0.85)" : "rgba(169,178,191,0.8)", 9, 600);
     }
     this.hit({ x, y, w, h }, { type: "session", session: s });
   }
 
-  private drawThreats(hosts: HostState[], time: number): void {
+  private drawThreats(hosts: HostState[]): void {
     const { ctx } = this;
+    const time = this.reduced ? 0 : performance.now() / 1000;
     for (const h of hosts) {
       const place = this.placeOf(h.id);
-      const anchor = place ? this.anchors.threats[place] : undefined;
-      if (!anchor) continue;
-      const threatened = h.containers.filter((c) => (c.vulns?.fixableCritical ?? 0) > 0);
-      const count = Math.min(6, threatened.length);
-      for (let i = 0; i < count; i++) {
-        const speed = 0.18 + (i % 3) * 0.05;
-        const a = time * speed + (i / count) * Math.PI * 2;
-        const x = anchor.cx + Math.cos(a) * anchor.rx;
-        const y = anchor.cy + Math.sin(a) * anchor.ry;
-        // side view, flipped when flying left; never rotated (rotation smears pixels)
-        const dx = -Math.sin(a) * anchor.rx;
-        const box = drawSprite(ctx, "sithFighter", x, y + 7, 3, "normal", dx < 0);
-        this.hit({ x: box.x - 4, y: box.y - 4, w: box.w + 8, h: box.h + 8 }, { type: "sith", host: h.id });
-      }
+      const lord = place ? this.anchors.lords[place] : undefined;
+      if (!lord) continue;
       // Critical alerts: the Sith lord (red blade, red halo). Warnings: an
       // inquisitor (orange blade, no halo), beside the lord when both fire.
       // Info alerts only show in the panel.
       const firing = h.alerts.filter((a) => a.state === "Alerting");
       const critical = firing.filter((a) => a.level === "critical");
       const warning = firing.filter((a) => a.level === "warning");
-      const { x, y } = anchor.lord;
+      const { x, y } = lord;
       if (critical.length) {
         ctx.fillStyle = this.blink(time, 1.5) ? "rgba(239,59,48,0.22)" : "rgba(239,59,48,0.12)";
         this.disc(x, y - 18, 30);
@@ -1446,7 +1592,7 @@ export class Scene {
     const src = st?.sources.lan;
     const box = L.lan;
     // the walls stay neutral: a failed scan is not the network being down
-    this.room(box, t("lanRoom"), undefined, "#081316", "#3f7f86", src?.ok ? true : null);
+    this.room(box, t("lanRoom"), undefined, "lan", "#3f7f86", src?.ok ? true : null);
     const online = lan.filter((d) => d.online).length;
     if (lan.length) {
       // on phones the radar sits in the top-right corner: the count goes under the title instead
@@ -1620,7 +1766,6 @@ export function pickKey(p: Pick): string {
     case "session": return `s:${p.session.key}`;
     case "host": return `h:${p.id}`;
     case "route": return `r:${p.route.url}`;
-    case "sith": return `x:${p.host}`;
     case "alerts": return `a:${p.host}`;
     case "gate": return "g";
     case "lan": return `l:${p.device.mac}`;
@@ -1637,26 +1782,4 @@ export function factionColor(f: Faction): string {
     hunter: "#8fb07f",
     jawa: "#b7895a",
   }[f];
-}
-
-/** How many columns a roster needs at this row height (same placement as drawRoster). */
-function rosterColumns(groupSizes: number[], rowH: number, header: number, height: number): number {
-  let cols = 1;
-  let y = 0;
-  const place = (h: number) => {
-    if (y + h > height + 0.5 && y > 0) {
-      cols++;
-      y = 0;
-    }
-    y += h;
-  };
-  for (const n of groupSizes) {
-    if (y + header + rowH > height && y > 0) {
-      cols++;
-      y = 0;
-    }
-    place(header);
-    for (let i = 0; i < n; i++) place(rowH);
-  }
-  return cols;
 }

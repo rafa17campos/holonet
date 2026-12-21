@@ -67,6 +67,15 @@ export interface HostState {
 
 export type SessionState = "busy" | "idle" | "waiting" | "offline" | "ended";
 
+export interface PullRequest {
+  number: number;
+  url: string;
+  repo: string;
+  /** From GitHub; absent while unknown (no token, not asked yet). */
+  state?: "open" | "draft" | "merged" | "closed";
+  checks?: "ok" | "fail" | "pending" | null;
+}
+
 export interface Session {
   key: string;
   host: HostId;
@@ -84,7 +93,9 @@ export interface Session {
   mission: string | null; // first prompt
   lastPrompt: string | null;
   message: string | null; // last notification (what it waits for)
-  pr: { number: number; url: string; repo: string } | null;
+  pr: PullRequest | null;
+  /** This very session on claude.ai, when Remote Control is on. */
+  rcUrl?: string | null;
   version: string | null;
 }
 
@@ -132,6 +143,37 @@ export interface HoloEvent {
   detail?: string;
   /** For alert events: how bad it is. */
   level?: AlertLevel;
+}
+
+/** Slow-moving things that fail quietly: backups, disks, expiring keys and certificates. */
+export type HealthKind = "backup" | "backup_check" | "offsite" | "disk" | "key" | "cert";
+
+export interface HealthItem {
+  id: string;
+  kind: HealthKind;
+  /** The machine it is about, if it is one of yours. */
+  host: HostId | null;
+  subject: string;
+  level: "ok" | "warn" | "bad";
+  /** Last success (backups) or expiry (keys, certificates), epoch ms. */
+  at: number | null;
+  /** What a disk reports, as counts of bad sectors. */
+  disk?: { failing: boolean; reallocated: number; pending: number; years: number | null };
+}
+
+/** 24 h of a machine, one value every STEP seconds, null where there is no data. */
+export interface HostTrend {
+  cpu: (number | null)[];
+  mem: (number | null)[];
+  disk: (number | null)[];
+  /** The filesystem that fills up first at the pace of the last two weeks. */
+  forecast: { mount: string; days: number; gibPerDay: number } | null;
+}
+
+export interface Trends {
+  at: number;
+  stepS: number;
+  hosts: Record<HostId, HostTrend>;
 }
 
 /** What a device on the home LAN looks like it is. */
@@ -235,6 +277,8 @@ export interface HostSettings {
   wudWatcher: string | null;
   /** Mountpoint for the disk gauge; null = the fullest real filesystem. */
   diskMount: string | null;
+  /** RAM use (%) that is normal here (a VM host is always nearly full); null = the usual thresholds. */
+  memNormal: number | null;
 }
 
 export interface RouteSettings {
@@ -349,6 +393,8 @@ export interface HoloState {
   /** Devices seen on the home LAN (the last 30 days), online first. */
   lan: LanDevice[];
   settings: Settings;
+  /** Backups, disks, keys and certificates, worst first. */
+  health: HealthItem[];
   sources: Record<"prometheus" | "grafana" | "sessions" | "routes" | "lan", SourceStatus>;
 }
 
@@ -369,6 +415,7 @@ export interface HoloPatch {
   strayAlerts?: Alert[];
   lan?: LanDevice[];
   settings?: Settings;
+  health?: HealthItem[];
   newEvents?: HoloEvent[];
   /** Sent instead of newEvents when the log cannot be patched (e.g. after a restart). */
   events?: HoloEvent[];

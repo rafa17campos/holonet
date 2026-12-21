@@ -73,6 +73,7 @@ function text() {
       } as Record<Faction, string>,
       marks: "Marcas en los droides",
       markRows: [
+        [swatch("background:rgba(127,227,255,.15);border-left:3px solid #7fe3ff"), "<b>Ficha</b>: tiene algo pendiente y dice qué. Los que están bien van en formación, por tipo."],
         [critImg("protocol"), "Contorno rojo parpadeante: <b>CVE crítico con arreglo</b>. Es algo que puedes hacer."],
         [swatch("background:#ff8a80;width:10px;height:10px"), "Cuadrado rosa: CVE crítico <b>sin arreglo</b> todavía. Toca esperar."],
         [`<span class="tri"></span>`, "Hay una actualización de la imagen (WUD)."],
@@ -82,18 +83,18 @@ function text() {
       pilots: "Pilotos = sesiones de Claude Code",
       pilotRows: [
         [img("rebelA"), "Trabajando o esperándote: sentada en su consola, con título, proyecto, estado y hace cuánto. Primero las que te necesitan."],
-        [img("pilotStand", "normal", 2), "En espera: se levanta y hace cola en el tablón de misiones pidiendo trabajo. Cuando cambia de estado, camina a su nuevo sitio."],
-        [img("pilotSit", "normal", 2), "Más de 2 h en espera (o sin señal): al banco, con su «z»."],
+        [img("pilotStand", "normal", 2), "Libre: ha terminado y puedes darle otra cosa. Las usadas hace menos, primero. Cuando cambia de estado, camina a su nuevo sitio."],
+        [img("pilotSit", "normal", 2), "Más de 2 h libre: se sienta y echa una cabezada, con su «z»."],
         [`${chip("#ffe27a")} <b class="bang">!</b>`, "<b>Te necesita</b> (un permiso o una respuesta). Sale también arriba, en la franja, y en el título de la pestaña."],
         [`${chip("#7fe3ff")} ${img("rebelB", "normal", 2)}`, "Cuadrado cian que parpadea y nombre en blanco: trabajando."],
-        [img("pilotStand", "ghost", 2), "Fantasma: sin señal (más de 6 h sin noticias) o terminada; las terminadas esperan junto a la puerta."],
+        [img("pilotStand", "ghost", 2), "Fantasma: sin señal (más de 6 h sin noticias) o terminada."],
         [rc("on"), "Con Remote Control: la puedes abrir desde claude.ai o el móvil."],
         [rc("off"), "Sin Remote Control: solo desde la terminal donde se abrió."],
         [rc("unk"), "No se sabe (llegó por un hook sin registro)."],
       ] as Row[],
       threats: "Amenazas",
       threatRows: [
-        [img("sithFighter", "normal", 3), "<b>Caza Sith</b>: orbita el host por cada contenedor con un CVE crítico con arreglo."],
+        [img("sithFighter", "normal", 3), "<b>Caza Sith</b>: ataca al contenedor que tiene un CVE crítico con arreglo."],
         [img("sithLord"), "<b>Lord Sith</b>: alertas <b>críticas</b> de Grafana disparadas en ese host (×N si son varias). En rojo en el panel."],
         [img("sithInquisitor"), "<b>Inquisidor</b>: <b>avisos</b> (warning) disparados en ese host. En naranja en el panel. Las alertas info solo salen en la lista."],
         [swatch("background:repeating-linear-gradient(90deg,#ef3b30 0 3px,transparent 3px 8px);height:18px"), "<b>Bloqueo imperial</b>: las webs fallan por TLS desde casa. Es el bloqueo de LaLiga, no una caída."],
@@ -102,12 +103,14 @@ function text() {
       gaugeRows: [
         [`${bar(0.4, "")}`, "CPU, RAM y disco (GPU en la nave). Verde normal…"],
         [`${bar(0.8, "warn")}`, "…naranja por encima del 75 %…"],
-        [`${bar(0.95, "crit")}`, "…rojo por encima del 90 %."],
+        [`${bar(0.95, "crit")}`, "…rojo por encima del 90 %. En Ajustes puedes decir qué RAM es normal en cada máquina."],
+        [swatch("background:radial-gradient(#aab0be,transparent 70%)"), "Humo: la CPU está por encima del 90 %."],
+        [img("shuttle", "normal", 2), "Una lanzadera sale de la puerta: se acaba de desplegar o recuperar algo en esa máquina."],
       ] as Row[],
       controls: "Controles",
       controlText: touch()
         ? "Arrastrar: mover el mapa · Pellizcar: zoom · Tocar: detalle abajo · Asa de la hoja: más alta o más baja · ☰: ocultar la hoja · Franja de arriba: ir a lo que te necesita"
-        : "Rueda: zoom · Arrastrar: mover · Doble clic o ◎: centrar · + −: zoom · Clic: detalle en el panel · Esc: cerrar · ☰: plegar el panel",
+        : "Rueda: zoom · Arrastrar: mover · Doble clic o ◎: centrar · + −: zoom · Clic: detalle en el panel · / : buscar · Esc: cerrar · ☰: plegar el panel",
     },
     en: {
       title: "Legend",
@@ -137,6 +140,7 @@ function text() {
       } as Record<Faction, string>,
       marks: "Marks on droids",
       markRows: [
+        [swatch("background:rgba(127,227,255,.15);border-left:3px solid #7fe3ff"), "<b>Card</b>: something is pending, and it says what. The healthy ones stand in formation, by type."],
         [critImg("protocol"), "Blinking red outline: <b>fixable critical</b> CVE. Something you can act on."],
         [swatch("background:#ff8a80;width:10px;height:10px"), "Pink square: critical CVE with <b>no fix</b> yet. Wait."],
         [`<span class="tri"></span>`, "An image update is available (WUD)."],
@@ -146,18 +150,18 @@ function text() {
       pilots: "Pilots = Claude Code sessions",
       pilotRows: [
         [img("rebelA"), "Working or waiting for you: seated at its console, with title, project, state and how long. The ones that need you first."],
-        [img("pilotStand", "normal", 2), "Standing by: it gets up and queues at the mission board asking for work. When its state changes it walks to its new spot."],
-        [img("pilotSit", "normal", 2), "Standing by for over 2 h (or no signal): to the bench, with its “z”."],
+        [img("pilotStand", "normal", 2), "Free: it finished and you can give it something else. The most recently used first. When its state changes it walks to its new spot."],
+        [img("pilotSit", "normal", 2), "Free for over 2 h: it sits down and dozes, with its “z”."],
         [`${chip("#ffe27a")} <b class="bang">!</b>`, "<b>Needs you</b> (a permission or an answer). Also shown in the strip at the top and in the tab title."],
         [`${chip("#7fe3ff")} ${img("rebelB", "normal", 2)}`, "Blinking cyan square and a white name: working."],
-        [img("pilotStand", "ghost", 2), "Ghost: no signal (6 h without news) or ended; ended ones wait by the door."],
+        [img("pilotStand", "ghost", 2), "Ghost: no signal (6 h without news) or ended."],
         [rc("on"), "Remote Control on: you can open it from claude.ai or your phone."],
         [rc("off"), "No Remote Control: only from the terminal it was opened in."],
         [rc("unk"), "Unknown (reported by a hook with no registry entry)."],
       ] as Row[],
       threats: "Threats",
       threatRows: [
-        [img("sithFighter", "normal", 3), "<b>Sith fighter</b>: orbits the host, one per container with a fixable critical CVE."],
+        [img("sithFighter", "normal", 3), "<b>Sith fighter</b>: attacks the container that has a fixable critical CVE."],
         [img("sithLord"), "<b>Sith lord</b>: <b>critical</b> Grafana alerts firing on that host (×N when several). Red in the panel."],
         [img("sithInquisitor"), "<b>Inquisitor</b>: <b>warnings</b> firing on that host. Orange in the panel. Info alerts only show in the list."],
         [swatch("background:repeating-linear-gradient(90deg,#ef3b30 0 3px,transparent 3px 8px);height:18px"), "<b>Imperial blockade</b>: sites fail TLS from home. That is the LaLiga blocking, not an outage."],
@@ -166,12 +170,14 @@ function text() {
       gaugeRows: [
         [`${bar(0.4, "")}`, "CPU, RAM and disk (GPU on the ship). Green is normal…"],
         [`${bar(0.8, "warn")}`, "…orange above 75 %…"],
-        [`${bar(0.95, "crit")}`, "…red above 90 %."],
+        [`${bar(0.95, "crit")}`, "…red above 90 %. The settings can say what RAM use is normal on each machine."],
+        [swatch("background:radial-gradient(#aab0be,transparent 70%)"), "Smoke: the CPU is above 90 %."],
+        [img("shuttle", "normal", 2), "A shuttle leaves the gate: something was just deployed or came back on that machine."],
       ] as Row[],
       controls: "Controls",
       controlText: touch()
         ? "Drag: move the map · Pinch: zoom · Tap: details below · Sheet handle: taller or shorter · ☰: hide the sheet · Top strip: jump to what needs you"
-        : "Wheel: zoom · Drag: pan · Double click or ◎: recenter · + −: zoom · Click: details in the panel · Esc: close · ☰: fold the panel",
+        : "Wheel: zoom · Drag: pan · Double click or ◎: recenter · + −: zoom · Click: details in the panel · / : search · Esc: close · ☰: fold the panel",
     },
   };
 }

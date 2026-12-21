@@ -244,6 +244,15 @@ const GRIDS = {
     ".MmM.......",
     "MMm........",
   ],
+  shuttle: [
+    "....ll.......",
+    "...llll......",
+    "eKllllllll...",
+    "eKlLLlllleel.",
+    "eKllllllllll.",
+    "...LLLLLL....",
+    "....KK.KK....",
+  ],
   sithLord: [
     "...KKK....r",
     "..KkkkR...r",
@@ -505,8 +514,9 @@ export function drawSprite(
   px: number,
   variant: Variant = "normal",
   flip = false,
+  fit?: number,
 ): WorldBox {
-  return drawPixels(ctx, sprite(name, variant), x, y, px, { flip, pad: variant === "crit" ? 1 : 0 });
+  return drawPixels(ctx, sprite(name, variant), x, y, px, { flip, fit, pad: variant === "crit" ? 1 : 0 });
 }
 
 /** A canvas painted cell by cell: `paint` returns a colour, or null for transparent. */
@@ -617,3 +627,5 @@ export function planet(style: PlanetStyle, r: number): HTMLCanvasElement {
   planetCache.set(key, canvas);
   return canvas;
 }
+
+export { fbm, hash as cellHash };

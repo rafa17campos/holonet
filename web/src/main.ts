@@ -3,6 +3,7 @@ import type { HoloPatch, HoloState, HoloTick } from "../../shared/types.ts";
 import { getLang, setHostRoles, setLang } from "./i18n.ts";
 import { Panel } from "./panel.ts";
 import { Scene } from "./scene.ts";
+import { startTrends, onTrends } from "./trends.ts";
 import { TextView } from "./textview.ts";
 import "./style.css";
 
@@ -91,6 +92,7 @@ function patch(p: HoloPatch): void {
   if (p.strayAlerts) next.strayAlerts = p.strayAlerts;
   if (p.lan) next.lan = p.lan;
   if (p.settings) next.settings = p.settings;
+  if (p.health) next.health = p.health;
   if (p.events) next.events = p.events;
   else if (p.newEvents) next.events = trimEvents([...p.newEvents, ...state.events]);
   apply(next);
@@ -153,6 +155,11 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && Date.now() - lastMessageAt > STALE_MS) connect();
 });
 
+onTrends(() => {
+  panel.render();
+  text.render();
+});
+startTrends();
 connect();
 fitPanel();
 setTextMode(panel.textMode);

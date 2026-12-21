@@ -113,6 +113,13 @@ function str(v: unknown, where: string, max: number, re?: RegExp): string {
 }
 /** Text or null; empty text counts as null. */
 const opt = (v: unknown, where: string, max: number, re?: RegExp): string | null => (v === null || v === undefined || v === "" ? null : str(v, where, max, re) || null);
+/** A whole percentage (50-99) or null. */
+function percent(v: unknown, where: string): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 50 || n > 99) fail(`${where}: expected a whole number from 50 to 99`);
+  return n;
+}
 function url(v: unknown, where: string, allowEmpty: boolean): string {
   const s = str(v ?? "", where, 300);
   if (!s && allowEmpty) return "";
@@ -156,6 +163,7 @@ export function validateSettings(raw: unknown): Settings | string {
         ohmJob: opt(x.ohmJob, `${id}.ohmJob`, 64, JOB_RE),
         wudWatcher: opt(x.wudWatcher, `${id}.wudWatcher`, 64, JOB_RE),
         diskMount: opt(x.diskMount, `${id}.diskMount`, 128, /^\/[^\s"'`\\{}]*$/),
+        memNormal: percent(x.memNormal, `${id}.memNormal`),
       };
     });
     const ids = new Set<string>();

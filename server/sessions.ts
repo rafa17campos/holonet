@@ -28,6 +28,9 @@ interface RegistryEntry {
   statusUpdatedAt?: number;
 }
 
+/** The session's own page on claude.ai, from its Remote Control id. */
+export const rcUrl = (bridgeId: string | null | undefined) => (bridgeId && /^session_[A-Za-z0-9]{8,64}$/.test(bridgeId) ? `https://claude.ai/code/${bridgeId}` : null);
+
 const clip = (s: string | null | undefined, n: number) => {
   if (!s) return null;
   const flat = s.replace(/\s+/g, " ").trim();
@@ -208,6 +211,7 @@ export function collectRegistrySessions(): Session[] {
         kind: entry.kind ?? "interactive",
         entrypoint: entry.entrypoint ?? null,
         rc: Boolean(entry.bridgeSessionId),
+        rcUrl: rcUrl(entry.bridgeSessionId),
         state: mapStatus(entry.status),
         stateSince: entry.statusUpdatedAt ?? null,
         startedAt: entry.startedAt ?? null,
@@ -378,6 +382,7 @@ export function applyHook(raw: unknown, now = Date.now()): string | null {
   if (ev.cwd) s.project = projectOf(ev.cwd);
   if (reg) {
     s.rc = Boolean(reg.bridgeSessionId);
+    s.rcUrl = rcUrl(reg.bridgeSessionId);
     s.kind = reg.kind ?? s.kind;
     s.entrypoint = reg.entrypoint ?? s.entrypoint;
     s.version = reg.version ?? s.version;

@@ -15,10 +15,10 @@ and in text mode, and its pilots stand next to the pod.
 |---|---|
 | **Home** (dashed outline) | the machines at home |
 | Jedi base (walls) | a host whose VM is the bridge (a Hyper-V or Proxmox box) |
-| Command bridge, at the holotable | the machine holonet runs on: everything running on it lives in this room |
+| Command bridge, at the holotable | the machine holonet runs on: everything running on it lives in this room; the wall screen shows its last 24 h of CPU and RAM and when its disk fills up |
 | Computer room, red-eyed terminal | a box of its own, such as the NAS |
 | Hangar: the freighter, and its copilot standing by it | a desktop and a VM of it; engine glow = CPU/GPU load |
-| Pod, floating outside home | a laptop that comes and goes; lights up when it has sessions |
+| Pod, floating outside home | a laptop that comes and goes; lights up when it is on or has sessions |
 | Planets 1 and 2 | remote servers, with their units on the surface |
 | Outer Rim gate | the internet: one beacon per watched site |
 | Hyperspace lanes | links from home to the planets |
@@ -34,10 +34,18 @@ and in text mode, and its pilots stand next to the pod.
 | Bounty hunter | scrapers and downloaders |
 | BB-8 | Hermes |
 | Jawa | anything no rule matches (see `FACTION_RULES` in `server/settings.ts`; pick a type for a container from its card) |
-| Sith fighter | a container with a **fixable** critical CVE (orbits its host) |
+| Sith fighter | a container with a **fixable** critical CVE (parked on its card) |
 | Sith lord | firing Grafana alerts on that host |
 | Yellow ▲ | an image update is available (WUD) |
 | Imperial blockade | routes failing TLS from home: the LaLiga blocking of Cloudflare IPs, not an outage |
+
+Containers with something to look at (stopped, unhealthy, a fixable critical
+CVE, an update) get a card that says what it is; the healthy ones stand
+below in formation, one row per kind, always with their names.
+
+What moves means something: a shuttle flies from the gate to a machine when a
+container is deployed or comes back, smoke rises from a machine above 90 %
+CPU, and nothing moves with reduced motion.
 
 ### The pilots' office
 
@@ -47,14 +55,25 @@ their sessions change:
 | Where | Session |
 |---|---|
 | At a console, with its title, project, state and how long | working (cyan screen, blinking square) or waiting for you (gold `!`, listed first) |
-| Queueing at the mission board, asking for work (`?` now and then) | standing by |
-| On the bench, with a `z` | standing by for more than 2 hours, or no signal (6 h without news: ghost) |
-| By the door, as a ghost | ended |
+| In the *Free* list below, standing, with its title | free: it finished its turn |
+| In the same list, sitting, with a `z` | free for more than 2 hours, or no signal (6 h without news: ghost) |
+| At the end of the list, as a ghost | ended |
 
 When a state changes the pilot gets up and walks to its new spot (it jumps
 there with reduced motion). The `RC` tag of a console says whether Remote
 Control is on (blue), off (red, crossed) or unknown (dashed). Clicking a
-pilot opens the session's card.
+pilot opens the session's card, with a direct link to it on claude.ai when
+Remote Control is on, and its pull request.
+
+### Finding out quickly
+
+- **Since your last visit**: after 30 minutes away, a summary of what happened
+  meanwhile (alerts, finished missions, deployments, new devices). The time of
+  the last visit is kept per browser.
+- **Search** (`/` or Ctrl+K): machines, containers, sessions, sites, devices.
+- **Copy task for Claude**, on containers with a problem and on alerts: copies a
+  prompt with the context, to paste in a session. holonet itself never
+  updates or restarts anything.
 
 ## Data sources
 
@@ -63,12 +82,19 @@ All read-only.
 - **Prometheus**: node and windows exporters, OpenHardwareMonitor (GPU),
   `wud_containers` (containers and updates per Docker host), `vulnwatch_*`
   (CVEs per container), cloudflared tunnel connections. Each machine names its
-  jobs and WUD watcher in the settings.
+  jobs and WUD watcher in the settings. Also, each optional: restic backups and
+  checks, SMART disks, Tailscale key expiry and web certificates (the
+  *Backups, disks and expiry* list, `server/health.ts`), and the last 24 hours of
+  every machine with a forecast of when its disk fills up, from the slope of
+  the last 14 days (`server/trends.ts`).
 - **Grafana** alert API: firing and pending alerts.
 - **Local session registries** (`~/.claude/sessions`, `~/.claude-rc/sessions`
   of the machine holonet runs on): every live session there, with or without
   Remote Control, plus its transcript for the first prompt, last prompt and
   last PR.
+- **GitHub** (optional, a read-only token): whether the pull request of a session
+  is open, merged or closed, and its checks. Without a token the cards just
+  link to it.
 - **Hooks** on other machines post session events to `/api/hook`.
 - **vulnwatch API** (optional, `vulnwatchUrl` in the settings): the CRITICAL
   and HIGH findings of each container with their fixed versions, and the
@@ -113,6 +139,10 @@ code ships with none of it; a new install starts empty.
 - `localhost`, `127.0.0.1` and the listen address are always accepted, and a
   save that would shut out the name you are using is refused, so a mistake in
   the accepted names cannot lock you out.
+
+A machine that always runs with its memory nearly full (a hypervisor with
+fixed-size VMs) can have its own **normal RAM** (50 to 99 %): its gauge only turns
+amber above that.
 
 ## Accounts
 
@@ -206,7 +236,8 @@ API:
 
 - open: `GET /api/state` (JSON, gzip), `GET /api/stream` (server-sent
   events), `GET /api/settings`, `GET /api/vulns?host=&container=` (CVEs of a
-  container from vulnwatch), `GET /api/me` (who is logged in), `GET /healthz`;
+  container from vulnwatch), `GET /api/trends` (last 24 h and disk forecasts),
+  `GET /api/digest?since=<ms>` (what happened since then), `GET /api/me` (who is logged in), `GET /healthz`;
 - from holonet's own page (`Origin` + `X-Holonet-Write: 1` + JSON):
   `POST /api/login`, `POST /api/logout`, and with a login `PUT /api/settings`
   and `POST`/`DELETE /api/vex` (mark / undo "not applicable");
@@ -241,7 +272,7 @@ npm test             # node:test, server logic
 The environment only holds the deployment and the secrets (see
 `server/config.ts`): `HOLONET_PORT`, `HOLONET_LISTEN_HOST`,
 `HOLONET_GRAFANA_TOKEN_FILE`, `HOLONET_VULNWATCH_TOKEN_FILE`,
-`HOLONET_VULNWATCH_VEX_TOKEN_FILE`, `HOLONET_HOOK_TOKEN`, `HOLONET_CLAUDE_DIRS`,
+`HOLONET_VULNWATCH_VEX_TOKEN_FILE`, `HOLONET_GITHUB_TOKEN_FILE`, `HOLONET_HOOK_TOKEN`, `HOLONET_CLAUDE_DIRS`,
 `HOLONET_PROC_DIR`, `HOLONET_DATA_DIR`, `HOLONET_WEB_DIR`. Everything else is
 in the settings.
 
@@ -268,7 +299,8 @@ Secrets are files mounted read-only: the Grafana token
 (`HOLONET_GRAFANA_TOKEN_HOST_FILE`) and, optionally, vulnwatch's read and VEX
 tokens (`HOLONET_VULNWATCH_TOKEN_HOST_FILE`,
 `HOLONET_VULNWATCH_VEX_TOKEN_HOST_FILE`; left unset they mount `/dev/null`,
-which turns the CVE list off or read-only). holonet sends these tokens to the
+which turns the CVE list off or read-only), and a GitHub token
+(`HOLONET_GITHUB_TOKEN_HOST_FILE`), which only ever goes to api.github.com. holonet sends the others to the
 Grafana and vulnwatch URLs in the settings, which is one more reason settings
 saves need a login. Compaction goes
 through a temporary file and a rename. The old `events.json` and

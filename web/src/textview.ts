@@ -3,13 +3,16 @@
 
 import type { Alert, Container, HoloEvent, HoloState, LanDevice, Session } from "../../shared/types.ts";
 import { ago, duration, getLang, severityText, t, tEvent, tHostRole, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
+import { fillingUp, healthKind, healthText } from "./health.ts";
+import { gaugeLevel, memNormal } from "./levels.ts";
+import { trendOf } from "./trends.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { esc, type Tab } from "./panel.ts";
 import { statusKey } from "./scene.ts";
 
-type Section = "now" | "sessions" | "machines" | "sites" | "updates" | "vulns" | "lan" | "log";
+type Section = "now" | "sessions" | "machines" | "sites" | "updates" | "vulns" | "health" | "lan" | "log";
 
-const SECTIONS: Section[] = ["now", "sessions", "machines", "sites", "updates", "vulns", "lan", "log"];
+const SECTIONS: Section[] = ["now", "sessions", "machines", "sites", "updates", "vulns", "health", "lan", "log"];
 const SESSION_ORDER = { waiting: 0, busy: 1, idle: 2, offline: 3, ended: 4 } as const;
 const LEVEL_ORDER = { critical: 0, warning: 1, info: 2 } as const;
 /** Where a chip of the priority strip leads in text mode. */
@@ -17,7 +20,7 @@ const FROM_TAB: Record<Tab, Section> = { fleet: "now", systems: "machines", thre
 const KIND_RANK: Record<string, number> = { major: 0, minor: 1, patch: 2 };
 
 const pct = (v: number | null) => (v === null ? "—" : `${Math.round(v * 100)}%`);
-const level = (v: number | null) => (v === null ? "" : v > 0.9 ? "bad" : v > 0.75 ? "warn" : "");
+const level = (v: number | null, normal: number | null = null) => ({ "": "", warn: "warn", crit: "bad" })[gaugeLevel(v, normal)];
 const host = (url: string) => url.replace(/^https?:\/\//, "");
 const firing = (a: Alert) => a.state === "Alerting";
 
@@ -63,6 +66,7 @@ export class TextView {
   }
 
   render(): void {
+    if (!this.visible) return;
     const st = this.state;
     if (!st) {
       this.el.innerHTML = `<p class="tv-empty">${esc(t("reconnecting"))}</p>`;
@@ -75,6 +79,7 @@ export class TextView {
       sites: t("textSites"),
       updates: t("textUpdates"),
       vulns: t("textVulns"),
+      health: t("hTitle"),
       lan: t("textLan"),
       log: t("textLog"),
     };
@@ -85,6 +90,7 @@ export class TextView {
       sites: this.sites(st),
       updates: this.updates(st),
       vulns: this.vulns(st),
+      health: this.health(st),
       lan: this.lan(st),
       log: this.log(st),
     };
@@ -108,7 +114,7 @@ export class TextView {
         "gold",
         `<b>«${esc(s.name)}»</b> ${esc(t("waitingMsg"))} <span class="tv-dim">${esc(ago(s.stateSince))} · ${esc(s.project)} · ${esc(s.host)}</span>
         ${s.message ? `<div class="tv-quote">${esc(s.message)}</div>` : ""}
-        <div class="tv-cmd">${esc(t("resumeWith"))} <code>${s.host !== st.settings.localHost ? `${esc(s.host)}$ ` : ""}${esc(resume)}</code> <button class="btn" data-copy="${esc(resume)}">${esc(t("copy"))}</button>${s.rc ? ` <a href="https://claude.ai/code" target="_blank" rel="noreferrer">${esc(t("openRc"))} ↗</a>` : ""}</div>`,
+        <div class="tv-cmd">${esc(t("resumeWith"))} <code>${s.host !== st.settings.localHost ? `${esc(s.host)}$ ` : ""}${esc(resume)}</code> <button class="btn" data-copy="${esc(resume)}">${esc(t("copy"))}</button>${s.rc ? ` <a href="${esc(s.rcUrl ?? "https://claude.ai/code")}" target="_blank" rel="noreferrer">${esc(t("openRc"))} ↗</a>` : ""}</div>`,
       );
     }
     for (const h of st.hosts.filter((x) => x.up === false)) {
@@ -135,6 +141,12 @@ export class TextView {
     const fixable = st.hosts.flatMap((h) => h.containers).filter((c) => (c.vulns?.fixableCritical ?? 0) > 0);
     if (fixable.length) {
       item("bad", `<b>${fixable.length} ${esc(t("fixableCves"))}</b>: ${fixable.map((c) => `${esc(c.name)} <span class="tv-dim">(${esc(c.host)})</span>`).join(", ")} · <a href="#tv-vulns" data-sec="vulns">${esc(t("seeAll"))}</a>`);
+    }
+    for (const i of st.health.filter((x) => x.level !== "ok")) {
+      item(i.level === "bad" ? "bad" : "warn", `<b>${esc(healthKind(i))}: ${esc(i.subject)}</b> <span class="tv-dim">${esc(healthText(i))}</span>`);
+    }
+    for (const f of fillingUp(st)) {
+      item("warn", `<b>${esc(f.host)}</b>: ${esc(t("diskSoon").replace("{d}", String(f.days)))} <span class="tv-dim">${esc(f.mount)} · ${esc(t("diskPace").replace("{g}", String(f.gibPerDay)))}</span>`);
     }
     const fresh = newLanDevices(st.lan);
     if (fresh.length) {
@@ -163,7 +175,7 @@ export class TextView {
     return this.table(
       [t("colName"), t("colState"), t("colHost"), t("project"), t("lastOrder")],
       list.map((s) => [
-        `<b>${esc(s.name)}</b>${s.pr ? ` <a href="${esc(s.pr.url)}" target="_blank" rel="noreferrer">PR #${s.pr.number}</a>` : ""}`,
+        `<b>${esc(s.name)}</b>${s.pr ? ` <a href="${esc(s.pr.url)}" target="_blank" rel="noreferrer">PR #${s.pr.number}</a>${s.pr.state ? ` <span class="tv-dim">${esc(t(({ open: "prOpen", draft: "prDraft", merged: "prMerged", closed: "prClosed" } as const)[s.pr.state]))}</span>` : ""}` : ""}`,
         state(s),
         esc(s.host),
         esc(s.project),
@@ -177,16 +189,18 @@ export class TextView {
     const rows = st.hosts.map((h) => {
       const running = h.containers.filter((c) => c.status === "running").length;
       const firingAlerts = h.alerts.filter(firing);
+      const forecast = trendOf(h.id)?.forecast;
       const notes = [
         h.uptimeS !== null ? `${esc(t("uptime"))} ${esc(duration(h.uptimeS))}` : "",
         h.gpu ? `GPU ${pct(h.gpu.load)}${h.gpu.tempC !== null ? ` · ${h.gpu.tempC} °C` : ""}` : "",
         h.tunnelConnections !== null ? `<span class="${h.tunnelConnections ? "" : "tv-bad"}">${esc(t("tunnel"))} ×${h.tunnelConnections}</span>` : "",
+        forecast ? `<span class="${forecast.days < 30 ? "tv-warn" : ""}">${esc(t("diskSoon").replace("{d}", String(forecast.days)))}</span>` : "",
         firingAlerts.length ? `<span class="${firingAlerts.some((a) => a.level === "critical") ? "tv-bad" : "tv-warn"}">${firingAlerts.length} ${esc(t("alertsN"))}</span>` : "",
         h.containers.some((c) => c.update) ? `<span class="tv-upd">▲ ${h.containers.filter((c) => c.update).length}</span>` : "",
       ].filter(Boolean);
       const gauges = h.cpu === null && h.mem === null && h.disk === null
         ? `<span class="tv-dim">—</span>`
-        : [h.cpu, h.mem, h.disk].map((v) => `<span class="tv-g ${level(v)}">${pct(v)}</span>`).join(" · ");
+        : [h.cpu, h.mem, h.disk].map((v, i) => `<span class="tv-g ${level(v, i === 1 ? memNormal(st, h.id) : null)}">${pct(v)}</span>`).join(" · ");
       return [
         `<b>${esc(h.id)}</b><div class="tv-dim tv-small">${esc(tHostRole(h.id))}</div>`,
         h.up === false ? `<span class="tv-bad">${esc(t("down"))}</span>` : h.up ? `<span class="tv-good">${esc(t("up"))}</span>` : `<span class="tv-dim">${esc(t("unknown"))}</span>`,
@@ -233,6 +247,14 @@ export class TextView {
       [t("colName"), t("colHost"), t("image"), t("vulns")],
       list.map((c) => [`<b>${esc(c.name)}</b>`, esc(c.host), `<code>${esc(c.image)}:${esc(c.tag)}</code>`, `<span class="${c.vulns!.fixableCritical ? "tv-bad" : ""}">${esc(severityText({ ...c.vulns!, medium: 0, low: 0 }))}</span>`]),
       (i) => (list[i].vulns!.fixableCritical ? "" : "tv-off"),
+    );
+  }
+
+  private health(st: HoloState): string {
+    if (!st.health.length) return "";
+    return this.table(
+      [t("colName"), t("colWhat"), t("colState")],
+      st.health.map((i) => [`<b>${esc(i.subject)}</b>`, esc(healthKind(i)), `<span class="${i.level === "ok" ? "tv-good" : i.level === "bad" ? "tv-bad" : "tv-warn"}">●</span> ${esc(healthText(i))}`]),
     );
   }
 

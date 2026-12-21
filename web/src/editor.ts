@@ -36,7 +36,7 @@ export async function putSettings(draft: Settings): Promise<SaveOutcome> {
 }
 
 /** Fields that mean "nothing" when left empty. */
-const NULLABLE = /\|(name|what|host|note|place|lanIp|nodeJob|winJob|ohmJob|wudWatcher|diskMount)$/;
+const NULLABLE = /\|(name|what|host|note|place|lanIp|nodeJob|winJob|ohmJob|wudWatcher|diskMount|memNormal)$/;
 
 /** Sets the value at `path` in the draft, creating what is missing on the way. */
 export function setPath(draft: Settings, path: string, raw: string): void {
@@ -118,6 +118,7 @@ export function hostFields(draft: Settings, h: HostSettings): string {
       ${field(t("fOhmJob"), text(p("ohmJob"), h.ohmJob))}
       ${field(t("fWud"), text(p("wudWatcher"), h.wudWatcher))}
       ${field(t("fDisk"), text(p("diskMount"), h.diskMount, "/"))}
+      ${field(t("fMemNormal"), text(p("memNormal"), h.memNormal === null ? "" : String(h.memNormal), "75"))}
     </details>`;
 }
 
@@ -137,7 +138,7 @@ export function deleteHost(draft: Settings, id: string): void {
 }
 
 export function newHost(id: string): HostSettings {
-  return { id, role: { es: "", en: "" }, place: null, lanIp: null, nodeJob: null, winJob: null, ohmJob: null, wudWatcher: null, diskMount: null };
+  return { id, role: { es: "", en: "" }, place: null, lanIp: null, nodeJob: null, winJob: null, ohmJob: null, wudWatcher: null, diskMount: null, memNormal: null };
 }
 
 /** The whole settings window. */
