@@ -12,7 +12,7 @@ const { emptySettings, factionOf, loadSettings, saveSettings, settings, validate
 const { alertId } = await import("../server/infra.ts");
 const { makePatch, stableKey } = await import("../server/patch.ts");
 const { isBlockade } = await import("../server/routes.ts");
-const { applyLanSettings, classify, hostsOf, isRandomMac, mergeLan, parseDns, readArp, tidyName } = await import("../server/lan.ts");
+const { applyLanSettings, classify, hostsOf, isRandomMac, mergeLan, parseDns, readArp, tidyName, withHa } = await import("../server/lan.ts");
 const { applyHook, collectHookSessions, notificationState, parseHookBody } = await import("../server/sessions.ts");
 const { debounceDown, diffSessions } = await import("../server/state.ts");
 const { trimEvents, MAX_SESSION_EVENTS } = await import("../shared/events.ts");
@@ -404,4 +404,93 @@ test("rcUrl links only real Remote Control ids", async () => {
   assert.equal(rcUrl("session_01AbCdEfGh"), "https://claude.ai/code/session_01AbCdEfGh");
   assert.equal(rcUrl("session_x/../../evil"), null);
   assert.equal(rcUrl(undefined), null);
+});
+
+test("LAN clues: signatures, memory of earlier scans, Home Assistant and presence", async () => {
+  const { haByMac } = await import("../server/homeassistant.ts");
+  const { countPresence, presenceOf } = await import("../server/presence.ts");
+  const base = { ip: "10.20.30.9", mac: "00:11:22:33:44:55", maker: null, gateway: false, ports: [] as number[], mdns: undefined, upnp: undefined, netbios: undefined, web: [], ssh: null };
+  const mdns = (services: string[], model?: string) => ({ names: new Set<string>(), instances: new Set<string>(), services: new Set(services), txt: new Map(model ? [["model", model]] : []) });
+  const ship = [{ port: 80, service: "http", banner: null, web: { status: 200, title: null, server: "SHIP 2.0", redirect: null } }];
+  assert.equal(classify({ ...base, maker: "TP-Link Systems Inc.", ports: [80], web: ship }).what, "smart_home");
+  assert.equal(classify({ ...base, maker: "TP-Link Systems Inc.", ports: [80] }).what, "network_gear");
+  assert.equal(classify({ ...base, netbios: "LAPTOP", mdns: mdns(["_airplay._tcp"], "Mac17,9") }).what, "mac");
+  assert.equal(classify({ ...base, mac: "da:00:00:00:00:01", mdns: mdns(["_nearbypresence._tcp"]) }).what, "android");
+  assert.equal(tidyName("nearby-presence-nsd-087czrs2"), null);
+
+  const dev = (over: Partial<LanDevice> = {}): LanDevice => ({
+    mac: "aa", ip: "10.20.30.9", maker: null, randomMac: false, names: [], kind: "pc", what: "computer", brand: null, note: null, labelled: false,
+    model: null, host: null, ports: [], services: [], firstSeen: 0, lastSeen: 0, online: true, ...over,
+  });
+  const first = mergeLan([], [dev({ names: ["Workbench"], what: "linux", kind: "server", services: ["_x._tcp"] })], 1).devices;
+  const [later] = mergeLan(first, [dev()], 2).devices;
+  assert.deepEqual([later.what, later.names, later.past?.names, later.past?.services], ["linux", [], ["Workbench"], ["_x._tcp"]]);
+  assert.equal(applyLanSettings(later, emptySettings()).names[0], "Workbench");
+
+  const ha = haByMac(
+    [
+      { name: "plug", name_by_user: "Fridge", manufacturer: "Acme", model: "P1", area_id: "k", connections: [["mac", "AA"]] },
+      { name: "bulb", name_by_user: null, manufacturer: null, model: null, area_id: null, connections: [["zigbee", "bb"]] },
+    ],
+    [{ area_id: "k", name: "Kitchen" }],
+  );
+  assert.deepEqual([...ha], [["aa", { name: "Fridge", maker: "Acme", model: "P1", area: "Kitchen" }]]);
+  const [named] = withHa([dev({ what: "unknown", kind: "unknown" })], ha);
+  assert.deepEqual([named.kind, applyLanSettings(named, emptySettings()).names[0]], ["iot", "Fridge"]);
+  assert.equal(withHa([named], null)[0].ha, null, "turned off: forgotten");
+
+  let book = countPresence({}, ["aa", "bb"], new Set(["aa"]), 0);
+  book = countPresence(book, ["aa"], new Set(), 0);
+  assert.equal(presenceOf(book.aa)?.share, 0.5);
+  assert.equal(book.bb, undefined);
+});
+
+test("collectHa logs in, lists the registries and matches by MAC; a refused token is an error", async () => {
+  const { createServer } = await import("node:http");
+  const { createHash } = await import("node:crypto");
+  const { writeFileSync, mkdtempSync } = await import("node:fs");
+  const { CONFIG } = await import("../server/config.ts");
+  const { collectHa } = await import("../server/homeassistant.ts");
+  // just enough WebSocket: short text frames
+  const server = createServer();
+  server.on("upgrade", (req, sock) => {
+    const accept = createHash("sha1").update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    const send = (o: unknown) => {
+      const b = Buffer.from(JSON.stringify(o));
+      const head = b.length < 126 ? Buffer.from([0x81, b.length]) : Buffer.from([0x81, 126, b.length >> 8, b.length & 255]);
+      sock.write(Buffer.concat([head, b]));
+    };
+    sock.on("error", () => undefined);
+    sock.on("data", (buf: Buffer) => {
+      for (let p = 0; p + 6 <= buf.length; ) {
+        const len = buf[p + 1] & 127;
+        const mask = buf.subarray(p + 2, p + 6);
+        const body = Buffer.from(buf.subarray(p + 6, p + 6 + len).map((x, i) => x ^ mask[i % 4]));
+        if ((buf[p] & 15) === 8) return void sock.end();
+        p += 6 + len;
+        const m = JSON.parse(body.toString()) as { type: string; id?: number; access_token?: string };
+        if (m.type === "auth") send({ type: m.access_token === "good" ? "auth_ok" : "auth_invalid" });
+        else if (m.type === "config/area_registry/list") send({ id: m.id, type: "result", success: true, result: [{ area_id: "k", name: "Kitchen" }] });
+        else send({ id: m.id, type: "result", success: true, result: [{ name: "Plug", connections: [["mac", "AA:BB"]], area_id: "k" }] });
+      }
+    });
+    send({ type: "auth_required" });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const file = `${mkdtempSync("/tmp/holonet-ha-")}/token`;
+    const port = (server.address() as { port: number }).port;
+    assert.ok(saveSettings({ ...settings(), homeAssistantUrl: `http://127.0.0.1:${port}` }).ok);
+    assert.equal(await collectHa(), null, "no token: off");
+    CONFIG.haTokenFile = file;
+    writeFileSync(file, "good\n");
+    assert.deepEqual([...(await collectHa())!], [["aa:bb", { name: "Plug", maker: null, model: null, area: "Kitchen" }]]);
+    writeFileSync(file, "bad");
+    await assert.rejects(collectHa(), /token rejected/);
+  } finally {
+    CONFIG.haTokenFile = "";
+    server.closeAllConnections();
+    server.close();
+  }
 });

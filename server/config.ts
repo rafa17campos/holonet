@@ -18,6 +18,8 @@ export const CONFIG = {
   vulnwatchVexTokenFile: env.HOLONET_VULNWATCH_VEX_TOKEN_FILE ?? "",
   /** Optional GitHub token (read-only: pull requests, checks) for the state of the sessions' PRs. */
   githubTokenFile: env.HOLONET_GITHUB_TOKEN_FILE ?? "",
+  /** Optional Home Assistant token (of a plain user): names of the LAN devices it knows. */
+  haTokenFile: env.HOLONET_HA_TOKEN_FILE ?? "",
   /** Bearer token the hooks on other machines send. */
   hookToken: env.HOLONET_HOOK_TOKEN ?? "",
   /** Claude Code config dirs whose sessions/ registry is read. */

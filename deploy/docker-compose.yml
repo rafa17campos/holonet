@@ -20,6 +20,7 @@ services:
       HOLONET_VULNWATCH_TOKEN_FILE: /run/secrets/vulnwatch.token
       HOLONET_VULNWATCH_VEX_TOKEN_FILE: /run/secrets/vulnwatch-vex.token
       HOLONET_GITHUB_TOKEN_FILE: /run/secrets/github.token
+      HOLONET_HA_TOKEN_FILE: /run/secrets/homeassistant.token
     volumes:
       - ${HOME}/docker/holonet/data:/data
       # session registries and transcripts only, never the credentials
@@ -39,5 +40,8 @@ services:
       - ${HOLONET_VULNWATCH_VEX_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/vulnwatch-vex.token:ro
       # optional read-only GitHub token: the state of the sessions' pull requests
       - ${HOLONET_GITHUB_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/github.token:ro
+      # optional Home Assistant token of a plain (non-administrator) user: names
+      # of the LAN devices it knows
+      - ${HOLONET_HA_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/homeassistant.token:ro
     cpus: 0.5
     mem_limit: 256m

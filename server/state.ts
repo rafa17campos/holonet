@@ -4,11 +4,14 @@
 import { Journal, takeLegacy } from "./journal.ts";
 import { join } from "node:path";
 import type { Digest } from "../shared/digest.ts";
-import type { HealthItem, HoloEvent, HoloState, HostState, LanDevice, Route, Session, SourceStatus } from "../shared/types.ts";
+import type { HealthItem, HoloEvent, HoloState, HostState, LanDevice, LanHa, Route, Session, SourceStatus } from "../shared/types.ts";
 import { trimEvents } from "../shared/events.ts";
 import { CONFIG } from "./config.ts";
 import { collectAlerts, collectInfra } from "./infra.ts";
-import { LAN_FORGET_MS, LAN_RESAVE_MS, applyLanSettings, lanKey, mergeLan, scanLan, sortLan } from "./lan.ts";
+import { LAN_FORGET_MS, LAN_RESAVE_MS, applyLanSettings, lanKey, mergeLan, pastOf, scanLan, sortLan, withHa } from "./lan.ts";
+import { collectHa } from "./homeassistant.ts";
+import { countPresence, presenceOf, readPresence, writePresence } from "./presence.ts";
+import type { PresenceBook } from "./presence.ts";
 import { settings } from "./settings.ts";
 import { collectHealth } from "./health.ts";
 import { withPrStates } from "./github.ts";
@@ -239,11 +242,17 @@ const lanDisk = () => (lanJournal ??= new Journal<LanDevice>(join(CONFIG.dataDir
 const lanSaved = new Map<string, { key: string; at: number }>();
 let lanBaseline = false;
 let lanScanning = false;
+/** Home Assistant's last good answer: kept while it does not reply. */
+let haDevices: Map<string, LanHa> | null = null;
+let presence: PresenceBook = {};
+const presenceFile = () => join(CONFIG.dataDir, "lan-presence.json");
 
 export function loadLan(): void {
   const j = lanDisk();
   const byMac = new Map<string, LanDevice>();
-  for (const d of j.read()) byMac.set(d.mac, d);
+  // every line on disk adds to what the device has shown (names, services, ports)
+  for (const d of j.read()) byMac.set(d.mac, { ...d, past: pastOf(byMac.get(d.mac)?.past ?? d.past, d) });
+  presence = readPresence(presenceFile());
   const now = Date.now();
   lan = sortLan([...byMac.values()].filter((d) => now - d.lastSeen <= LAN_FORGET_MS).map((d) => ({ ...d, online: false })));
   for (const d of lan) lanSaved.set(d.mac, { key: lanKey(d), at: d.lastSeen });
@@ -260,9 +269,16 @@ export async function refreshLan(): Promise<void> {
   if (lanScanning) return;
   lanScanning = true;
   try {
-    const scan = await scanLan(cidr);
+    let haError: string | null = null;
+    const [scan] = await Promise.all([
+      scanLan(cidr),
+      collectHa().then((m) => void (haDevices = m), (err) => void (haError = err instanceof Error ? err.message : String(err))),
+    ]);
     const now = Date.now();
-    const { devices, fresh } = mergeLan(lan, scan.devices, now);
+    const { devices: merged, fresh } = mergeLan(lan, scan.devices, now);
+    const devices = withHa(merged, haDevices);
+    presence = countPresence(presence, devices.map((d) => d.mac), new Set(scan.devices.map((d) => d.mac)), now);
+    writePresence(presenceFile(), presence);
     if (lanBaseline) {
       emit(fresh.map((d) => ({ at: now, kind: "lan_new", host: null, subject: d.names[0] ?? d.ip, detail: `${d.what}|${d.brand ?? ""}|${d.ip}` })));
     }
@@ -279,7 +295,7 @@ export async function refreshLan(): Promise<void> {
     if (j.oversized) j.compact(devices);
     for (const mac of lanSaved.keys()) if (!devices.some((d) => d.mac === mac)) lanSaved.delete(mac);
     lan = devices;
-    sources.lan = ok();
+    sources.lan = haError ? partial(haError) : ok();
   } catch (err) {
     sources.lan = fail(err, sources.lan);
   } finally {
@@ -295,7 +311,7 @@ export function snapshot(): HoloState {
     routes,
     events,
     strayAlerts: alerts.filter((a) => a.host === null),
-    lan: lan.map((d) => applyLanSettings(d, settings())),
+    lan: lan.map((d) => ({ ...applyLanSettings(d, settings()), presence: presenceOf(presence[d.mac]) })),
     settings: settings(),
     health,
     sources,

@@ -20,7 +20,7 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { connect as tlsConnect } from "node:tls";
 import { gunzipSync } from "node:zlib";
-import type { LanDevice, LanKind, LanPort, LanWhat, Settings } from "../shared/types.ts";
+import type { LanDevice, LanHa, LanKind, LanPast, LanPort, LanWhat, Settings } from "../shared/types.ts";
 import { CONFIG } from "./config.ts";
 
 // --- ports ---------------------------------------------------------------------
@@ -493,6 +493,9 @@ interface Evidence {
 
 const has = (set: Iterable<string> | undefined, re: RegExp) => [...(set ?? [])].some((s) => re.test(s));
 
+/** Google Play services: Nearby Presence and Quick Share. */
+const ANDROID = /_nearbypresence|_FC9F5ED42C8A/i;
+
 /** Turns what the scan saw into a kind and what it most likely is (a code the client translates). First rule that matches wins. */
 export function classify(e: Evidence): { kind: LanKind; what: LanWhat; brand: string | null } {
   const maker = e.maker ?? "";
@@ -504,6 +507,8 @@ export function classify(e: Evidence): { kind: LanKind; what: LanWhat; brand: st
 
   if (e.gateway) return is("router", "router");
   if (/^Microsoft/.test(maker) && e.mac.startsWith("00:15:5d")) return is("vm", "hyperv_vm", null);
+  // before AirPlay and NetBIOS: a Mac can answer to both
+  if (/^(iMac|Mac(Book|mini|Pro)?)[A-Za-z]*\d+,\d+$/.test(e.mdns?.txt.get("model") ?? "")) return is("pc", "mac", "Apple");
   if (has(svc, /_ipp|_printer|_pdl-datastream|_uscan|_scanner/) || p(631) || (p(9100) && /HP|Canon|Epson|Brother|Xerox|Lexmark/i.test(maker)))
     return is("printer", "printer");
   if (/QNAP|Synology|Western Digital|Buffalo|Asustor|TerraMaster/i.test(maker) || /QTS|QNAP|Synology|DiskStation/i.test(title)) return is("nas", "nas");
@@ -516,6 +521,10 @@ export function classify(e: Evidence): { kind: LanKind; what: LanWhat; brand: st
   if (p(62078) || has(svc, /_apple-mobdev2|_companion-link/)) return is("phone", "iphone", "Apple");
   if (/Crow Electronic/i.test(maker)) return is("iot", "alarm", "Crow");
   if (p(554) || has(svc, /_rtsp|_onvif/) || /Hikvision|Dahua|Reolink|Axis|Amcrest|Imou|Ezviz/i.test(maker)) return is("camera", "camera");
+  // "SHIP" is the web server inside TP-Link's Tapo and Kasa devices
+  if (e.web.some((w) => /^SHIP\b/.test(w.web?.server ?? ""))) return is("iot", "smart_home", "TP-Link Tapo/Kasa");
+  // Seongji makes the Wi-Fi module of Samsung air conditioners and appliances
+  if (/Seongji/i.test(maker)) return is("iot", "smart_home", "Samsung (Seongji)");
   if (has(svc, /_matter|_hap|_meshcop/) || /Espressif|Meross|Tuya|Shelly|Allterco|Sonoff|ITEAD|Signify|Philips Lighting|Xiaomi|Aqara|Lumi|Tasmota|Seeed/i.test(maker))
     return is("iot", "smart_home");
   if (p(3389) || e.netbios || p(9182)) return is("pc", "windows_pc");
@@ -523,13 +532,14 @@ export function classify(e: Evidence): { kind: LanKind; what: LanWhat; brand: st
   if (/TP-?Link|Netgear|Ubiquiti|MikroTik|Arcadyan|Sagemcom|ZTE|Huawei|AVM/i.test(maker) && (p(80) || p(443))) return is("network", "network_gear");
   if (/Apple/i.test(maker)) return is("pc", "mac", "Apple");
   if (/Samsung|LG Electronics|Sony|Hisense|TCL|Philips|Vestel/i.test(maker)) return is("tv", "tv_or_phone");
+  if (isRandomMac(e.mac) && has(svc, ANDROID)) return is("phone", "android", null);
   if (isRandomMac(e.mac)) return is("phone", "private_mac", null);
   if (/Intel|Realtek|Liteon|AzureWave|Hon Hai|Murata|Qualcomm|MediaTek/i.test(maker)) return is("pc", "computer");
   return is("unknown", "unknown");
 }
 
 /** Machine-made names: hex ids, UUIDs, "linux", "Android_xxxx", service instance paths. */
-const JUNK_NAME = /^(?:[0-9a-f-]{12,}|linux(?:-\d+)?|spotifyconnect|android_\w+|localhost|[a-z0-9]{14,}|\d+)$|\._|^\W*$/i;
+const JUNK_NAME = /^(?:[0-9a-f-]{12,}|linux(?:-\d+)?|spotifyconnect|android_\w+|localhost|nearby-presence-.*|spotify (?:desktop launcher|group session)|[a-z0-9]{14,}|\d+)$|\._|^\W*$/i;
 
 /** Tidies an announced name: drops "[mac]", "(ip)", "(FTP)" and the like; null if it is machine-made. */
 export function tidyName(raw: string | null | undefined): string | null {
@@ -547,7 +557,7 @@ const WHAT_KIND: Record<LanWhat, LanKind> = {
   router: "router", network_gear: "network", hyperv_vm: "vm", printer: "printer", nas: "nas", home_assistant: "server",
   cast_tv: "tv", airplay_tv: "tv", tv_or_phone: "tv", sonos: "speaker", echo: "speaker", amazon_device: "speaker",
   spotify_speaker: "speaker", iphone: "phone", alarm: "iot", camera: "camera", smart_home: "iot", windows_pc: "pc",
-  linux: "server", mac: "pc", private_mac: "phone", computer: "pc", unknown: "unknown",
+  linux: "server", mac: "pc", android: "phone", private_mac: "phone", computer: "pc", unknown: "unknown",
 };
 
 /**
@@ -565,7 +575,9 @@ export function applyLanSettings(d: LanDevice, s: Settings): LanDevice {
   let kind = label?.what ? WHAT_KIND[label.what] : (WHAT_KIND[d.what] ?? d.kind);
   // a machine of yours is no phone or speaker, whatever its MAC says
   if (!label?.what && host && ["unknown", "phone", "iot", "tv", "speaker"].includes(kind)) kind = "server";
-  const names = label?.name ? [label.name, ...d.names.filter((n) => n !== label.name)] : d.names;
+  // best first: your name, Home Assistant's, what it announces, what it once announced
+  const known = [label?.name, d.ha?.name, ...(d.names.length ? d.names : (d.past?.names ?? []))].filter((n): n is string => !!n);
+  const names = known.filter((n, i) => known.findIndex((x) => x.toLowerCase() === n.toLowerCase()) === i);
   return { ...d, host, what, kind, names, note: label?.note ?? null, labelled: Boolean(label) };
 }
 
@@ -654,7 +666,43 @@ export const LAN_FORGET_MS = 30 * 86400_000;
 export const LAN_RESAVE_MS = 6 * 3600_000;
 
 /** What is worth saving again when it changes (not the timestamps). */
-export const lanKey = (d: LanDevice) => JSON.stringify({ ...d, firstSeen: 0, lastSeen: 0, online: false });
+export const lanKey = (d: LanDevice) => JSON.stringify({ ...d, firstSeen: 0, lastSeen: 0, online: false, presence: null });
+
+/** Types that only say "something": an earlier, better answer for the same MAC is kept. */
+const VAGUE = new Set<LanWhat>(["unknown", "private_mac", "computer"]);
+const PAST_MAX = 12;
+const union = <T>(a: T[], b: T[]) => [...new Set([...a, ...b])].slice(0, PAST_MAX);
+
+/** Everything a device has shown so far, this record included. */
+export function pastOf(old: LanPast | undefined, d: LanDevice): LanPast {
+  const names = [...d.names, ...(old?.names ?? [])].map(tidyName).filter((n): n is string => !!n);
+  return {
+    names: union(names, []),
+    services: union(d.services, old?.services ?? []).sort(),
+    ports: union(d.ports.map((p) => p.port), old?.ports ?? []).sort((a, b) => a - b),
+  };
+}
+
+/** A phone announces Google's services only at times: once is enough. */
+const hinted = (d: LanDevice): LanDevice => (d.what === "private_mac" && has(d.past?.services, ANDROID) ? { ...d, what: "android" } : d);
+
+/** Adds to a scanned device what earlier scans knew about it. */
+function recall(d: LanDevice, old: LanDevice | undefined): LanDevice {
+  const past = pastOf(old?.past, d);
+  if (!old) return { ...d, past };
+  // a Mac asleep still answers NetBIOS, like a Windows PC
+  const keep = (VAGUE.has(d.what) && !VAGUE.has(old.what)) || (d.what === "windows_pc" && old.what === "mac");
+  return { ...d, ...(keep ? { what: old.what, kind: old.kind, brand: old.brand } : {}), model: d.model ?? old.model, past };
+}
+
+/** Attaches Home Assistant's entry to each device; null = not configured. */
+export function withHa(devices: LanDevice[], ha: Map<string, LanHa> | null): LanDevice[] {
+  return devices.map((d) => {
+    const entry = ha?.get(d.mac) ?? null;
+    const what = entry && d.what === "unknown" ? "smart_home" : d.what;
+    return { ...d, ha: entry, what, kind: WHAT_KIND[what] };
+  });
+}
 
 /**
  * Folds a scan into what was known: firstSeen is kept, devices that did not
@@ -669,11 +717,11 @@ export function mergeLan(prev: LanDevice[], found: LanDevice[], now: number): { 
     const old = byMac.get(d.mac);
     if (!old) fresh.push(d);
     seen.add(d.mac);
-    devices.push({ ...d, firstSeen: old?.firstSeen ?? now, lastSeen: now, online: true });
+    devices.push({ ...hinted(recall(d, old)), firstSeen: old?.firstSeen ?? now, lastSeen: now, online: true });
   }
   for (const d of prev) {
     if (seen.has(d.mac) || now - d.lastSeen > LAN_FORGET_MS) continue;
-    devices.push({ ...d, online: false });
+    devices.push({ ...hinted(d), online: false });
   }
   return { devices: sortLan(devices), fresh };
 }

@@ -13,11 +13,11 @@ import { CONFIG } from "./config.ts";
 export const FACTIONS: Faction[] = ["protocol", "astromech", "probe", "trooper", "hunter", "bb8", "jawa"];
 export const LAN_WHATS: LanWhat[] = [
   "router", "network_gear", "hyperv_vm", "printer", "nas", "home_assistant", "cast_tv", "airplay_tv", "tv_or_phone", "sonos", "echo",
-  "amazon_device", "spotify_speaker", "iphone", "alarm", "camera", "smart_home", "windows_pc", "linux", "mac", "private_mac", "computer", "unknown",
+  "amazon_device", "spotify_speaker", "iphone", "alarm", "camera", "smart_home", "windows_pc", "linux", "mac", "android", "private_mac", "computer", "unknown",
 ];
 
 export function emptySettings(): Settings {
-  return { rev: 0, prometheusUrl: "", grafanaUrl: "", vulnwatchUrl: "", localHost: "", allowedHosts: [], lanCidr: "", hosts: [], routes: [], extraUnits: [], factions: {}, lanLabels: {} };
+  return { rev: 0, prometheusUrl: "", grafanaUrl: "", vulnwatchUrl: "", homeAssistantUrl: "", localHost: "", allowedHosts: [], lanCidr: "", hosts: [], routes: [], extraUnits: [], factions: {}, lanLabels: {} };
 }
 
 let current: Settings = emptySettings();
@@ -228,6 +228,7 @@ export function validateSettings(raw: unknown): Settings | string {
       prometheusUrl: url(o.prometheusUrl, "prometheusUrl", true),
       grafanaUrl: url(o.grafanaUrl, "grafanaUrl", true),
       vulnwatchUrl: url(o.vulnwatchUrl ?? "", "vulnwatchUrl", true),
+      homeAssistantUrl: url(o.homeAssistantUrl ?? "", "homeAssistantUrl", true),
       localHost,
       allowedHosts: [...new Set(allowedHosts)],
       lanCidr: cidr(o.lanCidr),

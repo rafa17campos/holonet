@@ -252,6 +252,8 @@ h4 { margin: 8px 0 2px; font-size: 11px; color: var(--holo-dim); font-weight: 60
 .ports { list-style: none; margin: 4px 0; padding: 0; }
 .ports li { padding: 3px 0; border-bottom: 1px solid rgba(127, 227, 255, 0.08); }
 .ports li b { color: var(--holo); display: inline-block; min-width: 5ch; }
+.presence { display: flex; gap: 1px; margin-top: 4px; }
+.presence i { flex: 1; max-width: 10px; height: 10px; background: var(--holo); }
 .ports small { color: var(--muted); }
 .detail .link { color: var(--holo); cursor: pointer; text-decoration: underline; }
 

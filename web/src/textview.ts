@@ -280,7 +280,7 @@ export class TextView {
           `${lanRealName(d) ? `<b>${esc(lanRealName(d))}</b>` : ""}${fresh.has(d.mac) ? ` <span class="tv-new">${esc(t("lanNew"))}</span>` : ""}${d.host && d.names[0] && d.names[0].toLowerCase() !== d.host ? `<div class="tv-dim tv-small">${esc(d.names[0])}</div>` : ""}`,
           esc(tWhat(d.what, d.brand)),
           `<code>${esc(d.ip)}</code>`,
-          esc(d.model ?? (d.randomMac ? t("lanRandomMac") : "")),
+          esc(d.model ?? d.ha?.model ?? (d.randomMac ? t("lanRandomMac") : "")),
           serves(d),
           d.online ? `<span class="tv-good tv-nowrap">●</span>` : `<span class="tv-dim tv-nowrap">${esc(ago(d.lastSeen))}</span>`,
         ]),

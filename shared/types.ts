@@ -214,6 +214,7 @@ export type LanWhat =
   | "windows_pc"
   | "linux"
   | "mac"
+  | "android"
   | "private_mac"
   | "computer"
   | "unknown";
@@ -225,6 +226,31 @@ export interface LanPort {
   web: { status: number; title: string | null; server: string | null; redirect: string | null; cert?: string | null } | null;
   /** First line of an SSH server. */
   banner: string | null;
+}
+
+/** What Home Assistant calls a device with this MAC. */
+export interface LanHa {
+  name: string;
+  maker: string | null;
+  model: string | null;
+  area: string | null;
+}
+
+/** What a device showed in earlier scans (names, mDNS services, open ports): some announce themselves only now and then. */
+export interface LanPast {
+  names: string[];
+  services: string[];
+  ports: number[];
+}
+
+/** How often it answers the scans since they are counted. */
+export interface LanPresence {
+  since: number;
+  scans: number;
+  /** 0 to 1. */
+  share: number;
+  /** The same by local hour of the day; null = no scan at that hour yet. */
+  hours: (number | null)[];
 }
 
 export interface LanDevice {
@@ -249,6 +275,9 @@ export interface LanDevice {
   lastSeen: number;
   /** Answered in the last scan. */
   online: boolean;
+  ha?: LanHa | null;
+  past?: LanPast;
+  presence?: LanPresence | null;
   /** Your own words about it (from the settings). */
   note: string | null;
   /** Named or described by you: it is not news any more. */
@@ -310,6 +339,8 @@ export interface Settings {
   grafanaUrl: string;
   /** vulnwatch's API: CVE details and "not applicable" (OpenVEX) statements ("" = off). */
   vulnwatchUrl: string;
+  /** Home Assistant, to name the LAN devices it knows ("" = off). */
+  homeAssistantUrl: string;
   /** The machine this server runs on: its local Claude session registries belong to it. */
   localHost: HostId;
   /** Names the server answers to besides localhost and its listen address. */

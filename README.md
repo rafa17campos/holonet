@@ -102,6 +102,13 @@ All read-only.
   writes holonet sends anywhere (see below).
 - **Site probes**: a GET to each watched URL every 2 minutes. Anything below
   500 counts as up, because Access redirects and logins mean the route works.
+- **Home Assistant** (optional, `homeAssistantUrl` in the settings and
+  `HOLONET_HA_TOKEN_FILE`): name, maker, model and area of the LAN devices it
+  knows, matched by MAC on every scan (`server/homeassistant.ts`). It only lists
+  two registries, so use the token of a plain user, not an administrator's.
+- **What a device showed before**: names, services and ports of earlier scans stay
+  on its card, a vague type never replaces a better earlier one, and
+  `lan-presence.json` counts how often it answers, by hour of the day.
 - **Home LAN scan** (`server/lan.ts`, every 15 minutes, first one 10 s after
   start) from the server's network, unprivileged and with no extra tools: a
   TCP connect to port 80 of every address of the home network in the

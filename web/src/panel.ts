@@ -1345,6 +1345,8 @@ export class Panel {
 
 const fmtDate = (ms: number) => new Date(ms).toLocaleString(getLang(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
+const serviceName = (x: string) => x.replace(/\._(tcp|udp)$/, "").replace(/^_/, "");
+
 /** The card of a LAN device: what it is, how it was recognised, what it serves. */
 export function lanDetailHtml(d: LanDevice, kv: (rows: [string, string | null | undefined][]) => string): string {
   const scheme = (port: number, cert: unknown) => (cert || [443, 5001, 8443].includes(port) ? "https" : "http");
@@ -1356,6 +1358,20 @@ export function lanDetailHtml(d: LanDevice, kv: (rows: [string, string | null | 
       return `<li><b>${p.port}</b> ${esc(p.service)}${what ? ` <small>${what}</small>` : ""}${href ? ` <a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(t("lanOpen"))} ↗</a>` : ""}</li>`;
     })
     .join("");
+  // what it showed in earlier scans and not in this one
+  const past = d.past
+    ? [
+        ...d.past.names.filter((n) => !d.names.includes(n)),
+        ...d.past.services.filter((x) => !d.services.includes(x)).map(serviceName),
+        ...d.past.ports.filter((p) => !d.ports.some((x) => x.port === p)).map((p) => `${t("lanPort")} ${p}`),
+      ].join(", ")
+    : "";
+  const pr = d.presence;
+  const hours = pr
+    ? `<span class="presence" role="img" aria-label="${esc(t("lanPresenceHours"))}" title="${esc(t("lanPresenceHours"))}">${pr.hours
+        .map((h, i) => `<i title="${i} h: ${h === null ? "–" : `${Math.round(h * 100)} %`}" style="opacity:${h === null ? 0.06 : 0.15 + h * 0.85}"></i>`)
+        .join("")}</span>`
+    : "";
   return `<h2>${esc(lanName(d))}</h2>
     <p class="tag">${esc(tWhat(d.what, d.brand))}${d.online ? "" : ` · ${esc(t("lanOffline").toLowerCase())}`}</p>
     ${kv([
@@ -1365,7 +1381,10 @@ export function lanDetailHtml(d: LanDevice, kv: (rows: [string, string | null | 
       [t("lanMaker"), esc(d.maker)],
       [t("lanModel"), esc(d.model)],
       [t("lanNames"), d.names.length ? esc(d.names.join(", ")) : null],
-      [t("lanServices"), d.services.length ? esc(d.services.map((x) => x.replace(/\._(tcp|udp)$/, "").replace(/^_/, "")).join(", ")) : null],
+      [t("lanServices"), d.services.length ? esc(d.services.map(serviceName).join(", ")) : null],
+      [t("lanHa"), d.ha ? esc([d.ha.name, d.ha.maker, d.ha.model, d.ha.area].filter(Boolean).join(" · ")) : null],
+      [t("lanPast"), past ? esc(past) : null],
+      [t("lanPresence"), pr ? `${Math.round(pr.share * 100)} % ${esc(t("lanPresenceOf"))} ${esc(fmtDate(pr.since))}${hours}` : null],
       [t("lanFirstSeen"), esc(fmtDate(d.firstSeen))],
       [t("lanLastSeen"), d.online ? esc(t("now")) : esc(`${fmtDate(d.lastSeen)} (${ago(d.lastSeen)})`)],
     ])}

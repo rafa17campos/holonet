@@ -152,6 +152,7 @@ export function settingsHtml(draft: Settings): string {
     ${field(t("fPrometheus"), text("prometheusUrl", draft.prometheusUrl, "http://prometheus:9090", "url"))}
     ${field(t("fGrafana"), text("grafanaUrl", draft.grafanaUrl, "http://grafana:3000", "url"))}
     ${field(t("fVulnwatch"), text("vulnwatchUrl", draft.vulnwatchUrl ?? "", "http://vulnwatch:8099", "url"))}
+    ${field(t("fHomeAssistant"), text("homeAssistantUrl", draft.homeAssistantUrl ?? "", "http://homeassistant:8123", "url"))}
     ${field(t("fLocalHost"), select("localHost", draft.localHost, hostOptions(draft, t("noneOpt"))))}
     ${field(t("fLanCidr"), text("lanCidr", draft.lanCidr, "192.168.1.0/24"))}
 
