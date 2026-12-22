@@ -49,11 +49,12 @@ export class Search {
   private at = 0;
   private back: HTMLElement | null = null;
 
-  constructor(root: HTMLElement, state: () => HoloState | null, choose: (pick: string) => void) {
+  /** `dismiss` is asked to close it when nothing was chosen (phones go back a page). */
+  constructor(root: HTMLElement, state: () => HoloState | null, choose: (pick: string) => void, dismiss: () => void) {
     root.insertAdjacentHTML(
       "beforeend",
       `<div class="search" role="dialog" aria-modal="true" hidden><div class="search-card">
-        <input type="text" role="combobox" aria-expanded="true" aria-controls="search-list" autocomplete="off" spellcheck="false">
+        <input type="text" role="combobox" aria-expanded="true" aria-controls="search-list" autocomplete="off" spellcheck="false"><button class="close">✕</button>
         <ul id="search-list" role="listbox"></ul></div></div>`,
     );
     this.el = root.querySelector<HTMLElement>(".search")!;
@@ -79,7 +80,7 @@ export class Search {
     this.el.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        this.close();
+        dismiss();
       } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const n = this.found.length || 1;
@@ -93,8 +94,12 @@ export class Search {
     this.el.addEventListener("click", (e) => {
       const li = (e.target as HTMLElement).closest<HTMLElement>("[data-i]");
       if (li) go(Number(li.dataset.i));
-      else if (e.target === this.el) this.close();
+      else if (e.target === this.el || (e.target as HTMLElement).closest(".close")) dismiss();
     });
+  }
+
+  get isOpen(): boolean {
+    return !this.el.hidden;
   }
 
   open(st: HoloState | null): void {
@@ -105,12 +110,13 @@ export class Search {
     this.input.value = "";
     this.input.placeholder = t("searchHint");
     this.input.setAttribute("aria-label", t("search"));
+    this.el.querySelector(".close")!.setAttribute("aria-label", t("close"));
     this.at = 0;
     this.render();
     this.input.focus();
   }
 
-  private close(): void {
+  close(): void {
     this.el.hidden = true;
     this.back?.focus();
   }

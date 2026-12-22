@@ -109,7 +109,7 @@ function text() {
       ] as Row[],
       controls: "Controles",
       controlText: touch()
-        ? "Arrastrar: mover el mapa · Pellizcar: zoom · Tocar: detalle abajo · Asa de la hoja: más alta o más baja · ☰: ocultar la hoja · Franja de arriba: ir a lo que te necesita"
+        ? "Arrastrar: mover el mapa · Pellizcar: zoom · Tocar: abrir su ficha · En la ficha de una máquina, deslizar a los lados: pasar a la siguiente"
         : "Rueda: zoom · Arrastrar: mover · Doble clic o ◎: centrar · + −: zoom · Clic: detalle en el panel · / : buscar · Esc: cerrar · ☰: plegar el panel",
     },
     en: {
@@ -176,7 +176,7 @@ function text() {
       ] as Row[],
       controls: "Controls",
       controlText: touch()
-        ? "Drag: move the map · Pinch: zoom · Tap: details below · Sheet handle: taller or shorter · ☰: hide the sheet · Top strip: jump to what needs you"
+        ? "Drag: move the map · Pinch: zoom · Tap: open its card · On a machine's card, swipe sideways: next machine"
         : "Wheel: zoom · Drag: pan · Double click or ◎: recenter · + −: zoom · Click: details in the panel · / : search · Esc: close · ☰: fold the panel",
     },
   };

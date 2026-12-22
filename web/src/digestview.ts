@@ -4,6 +4,7 @@
 import { digestWorthy, type Digest, type Outage } from "../../shared/digest.ts";
 import { ago, duration, t, tLevel, tLanDetail } from "./i18n.ts";
 import { esc } from "./editor.ts";
+import { isPocket } from "./nav.ts";
 
 const KEY = "holonet.lastSeen";
 /** Away for less than this is the same visit. */
@@ -12,20 +13,19 @@ const SHOW = 6;
 
 export class DigestView {
   private el: HTMLElement;
-  private data: Digest | null = null;
+  data: Digest | null = null;
+  /** Opened at least once since it was loaded. */
+  seen = false;
   private onChange: () => void;
   /** Start of the stretch being summed up: the end of the visit before this one. */
   private from: number | null = null;
 
-  constructor(root: HTMLElement, onChange: () => void) {
+  constructor(root: HTMLElement, onChange: () => void, dismiss: () => void) {
     this.onChange = onChange;
     root.insertAdjacentHTML("beforeend", `<section class="digest" role="dialog" hidden></section>`);
     this.el = root.querySelector<HTMLElement>(".digest")!;
     this.el.addEventListener("click", (e) => {
-      const target = e.target as HTMLElement;
-      if (target.closest(".close")) this.show(false);
-      // on a phone the card would cover what was just picked
-      else if (target.closest("[data-pick]") && window.matchMedia("(max-width: 820px)").matches) this.show(false);
+      if ((e.target as HTMLElement).closest(".close")) dismiss();
     });
     this.arrive();
     document.addEventListener("visibilitychange", () => (document.visibilityState === "visible" ? this.arrive() : this.leave()));
@@ -45,7 +45,10 @@ export class DigestView {
 
   show(open: boolean): void {
     this.el.hidden = !open;
-    if (open) this.render();
+    if (open) {
+      this.seen = true;
+      this.render();
+    }
     this.onChange();
   }
 
@@ -72,7 +75,10 @@ export class DigestView {
       const d = (await res.json()) as Digest;
       if (!digestWorthy(d)) return;
       this.data = d;
-      this.show(true);
+      this.seen = false;
+      // phones show it as a card in their home instead of covering it
+      if (isPocket()) this.onChange();
+      else this.show(true);
     } catch {
       // the summary is a courtesy: the log is still there
     }

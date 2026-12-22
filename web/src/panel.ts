@@ -1,5 +1,5 @@
-// HTML overlay: header, priority strip, side panel (bottom sheet on phones)
-// with tabs and detail cards, tooltip, ticker, map controls and the legend.
+// HTML overlay: header, priority strip, side panel (full-screen pages on
+// phones, see showPage) with tabs and detail cards, tooltip, ticker, map controls and the legend.
 
 import type { Alert, Container, Faction, HealthItem, HoloEvent, HoloState, HostState, LanDevice, Route, Session, Settings } from "../../shared/types.ts";
 import { addRow, containerForm, deleteHost, hostForm, lanForm, newHost, putSettings, removeRow, setPath, settingsHtml, settlePlaces } from "./editor.ts";
@@ -8,6 +8,9 @@ import { LAN_KIND_ORDER, lanName, lanTitles, newLanDevices } from "./landevices.
 import { legendHtml } from "./legend.ts";
 import { factionColor, pickKey, statusKey, type Pick } from "./scene.ts";
 import { DigestView } from "./digestview.ts";
+import { containerIssues, hostIssues } from "./issues.ts";
+import { isPocket, type Move, type Nav, type Page } from "./nav.ts";
+import { heroUrl, spriteUrl } from "./portraits.ts";
 import { fillingUp, healthKind, healthText } from "./health.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { Search } from "./search.ts";
@@ -21,8 +24,8 @@ type LogFilter = "all" | "sessions" | "droids" | "web";
 type SourceKey = keyof HoloState["sources"];
 
 const TABS: Tab[] = ["fleet", "systems", "threats", "routes", "lan", "log"];
-const PHONE = "(max-width: 820px)";
-const isPhone = () => window.matchMedia(PHONE).matches;
+/** Pages that lie over whatever was open instead of taking its place. */
+const DIALOGS = ["settings", "search", "legend", "digest"];
 
 export const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -50,8 +53,8 @@ export interface PanelCallbacks {
   onResetView: () => void;
   onZoom: (factor: number) => void;
   onLangChange: () => void;
-  /** The phone sheet changed height (px it covers at the bottom). */
-  onSheet: (px: number) => void;
+  /** Phones: a page was opened or closed. */
+  onPage: () => void;
   /** The Text/Map button. */
   onTextMode: (on: boolean) => void;
   /** A chip of the priority strip was used while in text mode: show that section. */
@@ -73,7 +76,9 @@ export class Panel {
   private selected: Pick | null = null;
   private source: SourceKey | null = null;
   private link: LinkStatus = { stale: false, lastMessageAt: null };
-  private sheetTall = false;
+  /** Phones: the page open under any dialog, and how far each one was scrolled. */
+  private under: Page = null;
+  private scrolls = new Map<string, number>();
   textMode = localStorage.getItem("holonet.view") === "text";
   /** The card being edited (its pick key) and the settings window: both work on `draft`. */
   private editKey: string | null = null;
@@ -100,9 +105,12 @@ export class Panel {
   private lastFocus: HTMLElement | null = null;
   private digest: DigestView;
   private search: Search;
+  private nav: Nav;
 
-  constructor(root: HTMLElement, cb: PanelCallbacks) {
+  constructor(root: HTMLElement, nav: Nav, cb: PanelCallbacks) {
     this.cb = cb;
+    this.nav = nav;
+    nav.listen((page, how) => this.showPage(page, how));
     root.insertAdjacentHTML(
       "beforeend",
       `<div class="hud-top">
@@ -115,7 +123,7 @@ export class Panel {
         <div class="signal" role="status" hidden></div>
       </div>
       <aside class="panel" id="panel">
-        <button class="handle" aria-hidden="true" tabindex="-1"><i></i></button>
+        <header class="pk-bar"><button class="pk-back"></button><strong></strong></header>
         <nav class="tabs" role="tablist"></nav>
         <section class="detail" hidden></section>
         <section class="body" role="tabpanel"></section>
@@ -168,8 +176,9 @@ export class Panel {
     });
     q(".toggle").addEventListener("click", () => {
       document.body.classList.toggle("panel-hidden");
-      this.sheetChanged();
     });
+    q(".pk-back").addEventListener("click", () => nav.back());
+    this.bindHops();
     q(".help").addEventListener("click", () => this.showLegend(this.els.legend.hasAttribute("hidden")));
     q(".view").addEventListener("click", () => {
       this.textMode = !this.textMode;
@@ -181,9 +190,9 @@ export class Panel {
       if (e.target === this.els.legend || (e.target as HTMLElement).closest(".legend-card .close")) this.showLegend(false);
     });
     this.els.legend.addEventListener("keydown", (e) => this.trapFocus(e));
-    this.digest = new DigestView(root, () => this.render());
-    this.search = new Search(root, () => this.state, (key) => this.jump(key));
-    q(".find").addEventListener("click", () => this.search.open(this.state));
+    this.digest = new DigestView(root, () => this.render(), () => this.leave("digest", () => this.digest.show(false)));
+    this.search = new Search(root, () => this.state, (key) => this.jump(key), () => this.leave("search", () => this.search.close()));
+    q(".find").addEventListener("click", () => (isPocket() ? nav.open("search") : this.search.open(this.state)));
     q(".gear").addEventListener("click", () => this.openSettings(true));
     const dlg = q(".settings-dlg");
     dlg.addEventListener("click", (e) => {
@@ -192,6 +201,7 @@ export class Panel {
       if (target.closest("[data-login]")) return void askLogin();
       if (target.closest("[data-lang]")) return q<HTMLButtonElement>(".lang").click();
       if (target.closest("[data-legend]")) {
+        if (isPocket()) return nav.replace("legend");
         this.openSettings(false);
         return this.showLegend(true);
       }
@@ -213,7 +223,7 @@ export class Panel {
       else if (this.digest.open) this.digest.show(false);
       else if (this.selected) this.choose(null);
     });
-    if (!localStorage.getItem("holonet.legendSeen")) this.showLegend(true);
+    if (!isPocket() && !localStorage.getItem("holonet.legendSeen")) this.showLegend(true);
 
     this.els.tabs.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-tab]");
@@ -238,16 +248,12 @@ export class Panel {
       }
       this.setTab(tab as Tab, true);
       if (pick) this.choose(this.resolve(pick));
-      if (isPhone()) document.body.classList.remove("panel-hidden");
-      this.sheetChanged();
     });
     this.els.sources.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-src]");
       if (!b) return;
       this.source = this.source === b.dataset.src ? null : (b.dataset.src as SourceKey);
-      if (this.source && isPhone()) document.body.classList.remove("panel-hidden");
       this.render();
-      this.sheetChanged();
     });
     this.els.ticker.addEventListener("click", () => this.tickerGo());
     this.els.ticker.addEventListener("keydown", (e) => {
@@ -295,20 +301,12 @@ export class Panel {
         else this.choose(this.resolve(el.dataset.pick!));
       }
     });
-    this.bindSheet();
     setInterval(() => this.tick(), 1000);
     this.renderStatic();
   }
 
   get panelWidth(): number {
-    if (document.body.classList.contains("panel-hidden")) return 0;
-    return isPhone() ? 0 : this.els.panel.offsetWidth;
-  }
-
-  /** Pixels of the map the phone sheet (and the ticker) cover. */
-  get sheetHeight(): number {
-    if (!isPhone() || document.body.classList.contains("panel-hidden")) return 30;
-    return this.els.panel.getBoundingClientRect().height + 30;
+    return isPocket() || document.body.classList.contains("panel-hidden") ? 0 : this.els.panel.offsetWidth;
   }
 
   setState(state: HoloState): void {
@@ -326,12 +324,14 @@ export class Panel {
 
   /** Something was picked on the map: open its card, its tab and its row. */
   selectFromMap(pick: Pick | null): void {
+    if (isPocket()) {
+      if (pick) this.nav.open(pickKey(pick));
+      return;
+    }
     this.selected = pick;
     if (pick) {
       const tab = this.tabFor(pick);
       if (tab) this.setTab(tab, false);
-      if (isPhone()) document.body.classList.remove("panel-hidden");
-      this.sheetChanged();
     }
     this.render();
     this.scrollToSelected();
@@ -355,17 +355,18 @@ export class Panel {
   private jump(key: string): void {
     const pick = this.resolve(key);
     if (!pick) return;
+    if (isPocket()) return this.nav.page === "search" ? this.nav.replace(key) : this.nav.open(key);
     if (this.textMode) document.querySelector<HTMLButtonElement>(".hud-top .view")?.click();
     const tab = this.tabFor(pick);
     if (tab) this.setTab(tab, false);
     document.body.classList.remove("panel-hidden");
     this.choose(pick);
-    this.sheetChanged();
     this.scrollToSelected();
   }
 
   /** A row was chosen in the panel. */
   private choose(pick: Pick | null): void {
+    if (isPocket()) return pick ? this.nav.open(pickKey(pick)) : this.nav.back();
     if (!pick || !this.selected || pickKey(pick) !== pickKey(this.selected)) this.vulns.reset();
     this.selected = pick;
     this.cb.onSelect(pick);
@@ -412,11 +413,91 @@ export class Panel {
     } else {
       this.setTab("log", true);
     }
-    if (isPhone()) document.body.classList.remove("panel-hidden");
-    this.sheetChanged();
+  }
+
+  // --- pages (phones) --------------------------------------------------------------
+
+  /** Close a dialog: back to the page below it when it is one, or just `close`. */
+  private leave(page: string, close: () => void): void {
+    if (this.nav.page === page) this.nav.back();
+    else close();
+  }
+
+  /** The history moved: show the page it names, full screen. */
+  private showPage(page: Page, how: Move): void {
+    if (this.settingsOpen !== (page === "settings")) this.toggleSettings(page === "settings");
+    if (this.els.legend.hidden === (page === "legend")) this.toggleLegend(page === "legend");
+    if (this.search.isOpen !== (page === "search")) page === "search" ? this.search.open(this.state) : this.search.close();
+    if (this.digest.open !== (page === "digest")) this.digest.show(page === "digest");
+    if ((page === null || !DIALOGS.includes(page)) && page !== this.under) {
+      const list = page?.startsWith("list:") ? (page.slice(5) as Tab) : null;
+      const scroller = () => (this.under?.startsWith("list:") ? this.els.body : this.els.detail);
+      if (this.under) this.scrolls.set(this.under, scroller().scrollTop);
+      this.under = page;
+      this.vulns.reset();
+      this.editKey = null;
+      if (list) this.tab = list;
+      this.selected = page && !list ? this.resolve(page) : null;
+      document.body.classList.toggle("pk-page", page !== null);
+      document.body.classList.toggle("pk-listing", list !== null);
+      this.renderDetail(true);
+      this.render();
+      scroller().scrollTop = how === "back" && page ? (this.scrolls.get(page) ?? 0) : 0;
+    }
+    this.cb.onPage();
+  }
+
+  /** The window changed between a phone and a desktop layout: start clean. */
+  layoutChanged(): void {
+    this.nav.home();
+    if (!isPocket()) this.tab = (localStorage.getItem("holonet.tab") as Tab | null) ?? "fleet";
+    this.render();
+  }
+
+  /** Swiping a machine's page sideways goes to the next one. */
+  private bindHops(): void {
+    const el = this.els.detail;
+    let from: { x: number; y: number } | null = null;
+    el.addEventListener("touchstart", (e) => {
+      const p = e.touches[0];
+      // the edges belong to the phone's own back gesture; a form keeps its place
+      const free = e.touches.length === 1 && p.clientX > 28 && p.clientX < window.innerWidth - 28 && !el.querySelector("[data-form]");
+      from = free && isPocket() && this.selected?.type === "host" ? { x: p.clientX, y: p.clientY } : null;
+    }, { passive: true });
+    el.addEventListener("touchend", (e) => {
+      if (!from) return;
+      const dx = e.changedTouches[0].clientX - from.x;
+      const dy = e.changedTouches[0].clientY - from.y;
+      from = null;
+      if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 2) this.hop(dx < 0 ? 1 : -1);
+    }, { passive: true });
+    el.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-hop]");
+      if (b) this.hop(Number(b.dataset.hop));
+    });
+  }
+
+  private hop(step: number): void {
+    const hosts = this.state?.hosts ?? [];
+    const at = this.selected?.type === "host" ? hosts.findIndex((h) => h.id === (this.selected as { id: string }).id) : -1;
+    if (at >= 0 && hosts.length > 1) this.nav.replace(`h:${hosts[(at + step + hosts.length) % hosts.length].id}`);
+  }
+
+  get digestData() {
+    return this.digest.data;
+  }
+
+  get digestSeen(): boolean {
+    return this.digest.seen;
   }
 
   private showLegend(open: boolean): void {
+    if (open && isPocket()) this.nav.open("legend");
+    else if (!open) this.leave("legend", () => this.toggleLegend(false));
+    else this.toggleLegend(true);
+  }
+
+  private toggleLegend(open: boolean): void {
     const legend = this.els.legend;
     legend.hidden = !open;
     localStorage.setItem("holonet.legendSeen", "1");
@@ -442,37 +523,6 @@ export class Panel {
       e.preventDefault();
       first.focus();
     }
-  }
-
-  /** Phone sheet: drag the handle (or tap it) between a short and a tall height. */
-  private bindSheet(): void {
-    const handle = this.els.panel.querySelector<HTMLElement>(".handle")!;
-    let start: { y: number; h: number } | null = null;
-    handle.addEventListener("pointerdown", (e) => {
-      start = { y: e.clientY, h: this.els.panel.getBoundingClientRect().height };
-      handle.setPointerCapture(e.pointerId);
-    });
-    handle.addEventListener("pointermove", (e) => {
-      if (!start) return;
-      const h = Math.max(120, Math.min(window.innerHeight * 0.9, start.h + (start.y - e.clientY)));
-      this.els.panel.style.height = `${h}px`;
-    });
-    const end = (e: PointerEvent) => {
-      if (!start) return;
-      const moved = Math.abs(e.clientY - start.y) > 6;
-      const h = this.els.panel.getBoundingClientRect().height;
-      this.sheetTall = moved ? h > window.innerHeight * 0.6 : !this.sheetTall;
-      this.els.panel.style.height = "";
-      start = null;
-      this.sheetChanged();
-    };
-    handle.addEventListener("pointerup", end);
-    handle.addEventListener("pointercancel", end);
-  }
-
-  private sheetChanged(): void {
-    document.body.classList.toggle("sheet-tall", this.sheetTall);
-    requestAnimationFrame(() => this.cb.onSheet(this.sheetHeight));
   }
 
   private resolve(key: string): Pick | null {
@@ -518,6 +568,7 @@ export class Panel {
       el.setAttribute("aria-label", text);
     };
     label(h.querySelector(".help"), t("legend"));
+    this.els.panel.querySelector(".pk-back")!.textContent = `‹ ${t("pkBack")}`;
     label(h.querySelector(".gear"), t("settingsTitle"));
     label(h.querySelector(".find"), `${t("search")} (/)`);
     const view = h.querySelector<HTMLElement>(".view")!;
@@ -711,6 +762,12 @@ export class Panel {
   }
 
   private openSettings(open: boolean): void {
+    if (open && isPocket()) this.nav.open("settings");
+    else if (!open) this.leave("settings", () => this.toggleSettings(false));
+    else this.toggleSettings(true);
+  }
+
+  private toggleSettings(open: boolean): void {
     const dlg = document.querySelector<HTMLElement>(".settings-dlg")!;
     this.settingsOpen = open;
     dlg.hidden = !open;
@@ -890,7 +947,7 @@ export class Panel {
   }
 
   /** What is wrong in sight, the rest folded. */
-  private healthHtml(items: HealthItem[]): string {
+  healthHtml(items: HealthItem[]): string {
     if (!items.length) return "";
     const bad = items.filter((i) => i.level !== "ok");
     const ok = items.filter((i) => i.level === "ok");
@@ -901,7 +958,7 @@ export class Panel {
   private healthOpen = false;
 
   /** "#12 owner/repo · merged · checks green". */
-  private prHtml(s: Session): string | null {
+  prHtml(s: Session): string | null {
     const p = s.pr;
     if (!p) return null;
     const state = p.state ? t(({ open: "prOpen", draft: "prDraft", merged: "prMerged", closed: "prClosed" } as const)[p.state]) : "";
@@ -909,7 +966,7 @@ export class Panel {
     return `<a href="${esc(p.url)}" target="_blank" rel="noreferrer">#${p.number} ${esc(p.repo)}</a>${state ? ` · <span class="pr-${p.state}">${esc(state)}</span>` : ""}${checks ? ` · <span class="${p.checks === "fail" ? "bad-text" : p.checks === "ok" ? "pr-ok" : ""}">${esc(checks)}</span>` : ""}`;
   }
 
-  private taskButton(text: string): string {
+  taskButton(text: string): string {
     const label = t("copyTask");
     return `<div class="f-open"><button class="btn" data-copy="${esc(text)}" data-label="${esc(label)}" title="${esc(t("copyTaskHint"))}">${esc(label)}</button></div>`;
   }
@@ -965,7 +1022,7 @@ export class Panel {
     return stoppedHtml + this.healthHtml(st.health) + cards + updatesHtml;
   }
 
-  private alertRow(a: Alert): string {
+  alertRow(a: Alert): string {
     const dot = a.level === "critical" ? "crit" : a.level === "warning" ? "high" : "info";
     const inner = `<i class="state ${dot}${firing(a) ? "" : " pending"}"></i>
       <div class="grow"><strong>${esc(a.name)}</strong><small>${esc(a.host ?? "?")}${firing(a) ? "" : ` · ${esc(t("pending"))}`}${a.summary ? ` · ${esc(a.summary)}` : ""}${a.since ? ` · ${esc(ago(Date.parse(a.since)))}` : ""}</small></div>
@@ -1110,14 +1167,63 @@ export class Panel {
   private renderDetail(force = false): void {
     const d = this.els.detail;
     const st = this.state;
+    this.els.panel.querySelector(".pk-bar strong")!.textContent = this.pageTitle();
     if (!this.selected || !st) {
-      d.hidden = true;
+      // a page about something that is gone says so instead of staying blank
+      const lost = Boolean(st && this.under && !this.under.startsWith("list:"));
+      d.hidden = !lost;
+      d.innerHTML = lost ? `<p class="empty">${esc(t("searchNone"))}</p>` : "";
+      this.lastDetail = "";
       return;
     }
     // a form being filled in is not redrawn under your fingers by a refresh
     if (!force && d.querySelector(this.editKey ? "[data-form], [data-vexform]" : "[data-vexform]")) return;
     d.hidden = false;
-    d.innerHTML = `<button class="close" title="${esc(t("close"))}" aria-label="${esc(t("close"))}">✕</button>${this.detailHtml(this.selected, st)}`;
+    const html = `<button class="close" title="${esc(t("close"))}" aria-label="${esc(t("close"))}">✕</button>${this.detailHtml(this.selected, st)}`;
+    if (!force && html === this.lastDetail) return;
+    this.lastDetail = html;
+    d.innerHTML = html;
+  }
+  private lastDetail = "";
+
+  private pageTitle(): string {
+    if (this.under?.startsWith("list:")) return { fleet: t("sessions"), systems: t("textMachines"), threats: t("textVulns"), routes: t("textSites"), lan: t("textLan"), log: t("textLog") }[this.tab];
+    return this.selected?.type === "container" ? this.selected.container.host : "";
+  }
+
+  /** A machine on a phone: its room, what is wrong, then what runs there with the problems first. */
+  private pocketHost(h: HostState, st: HoloState): string {
+    const place = st.settings.hosts.find((x) => x.id === h.id)?.place ?? null;
+    const seen = st.lan.some((d) => d.online && d.host === h.id);
+    const issues = hostIssues(h, st).filter((i) => i.tone !== "upd");
+    const sessions = st.sessions.filter((s) => s.host === h.id).sort((a, b) => SESSION_ORDER[a.state] - SESSION_ORDER[b.state] || (b.stateSince ?? 0) - (a.stateSince ?? 0));
+    const routes = st.routes.filter((r) => r.host === h.id);
+    const row = (c: Container) => {
+      const wrong = containerIssues(c);
+      const sub = wrong.length ? wrong.map((i) => `<span class="pk-${i.tone}">${esc(i.text)}</span>`).join(" · ") : `${esc(c.image)}:${esc(c.tag)}`;
+      return this.row(`c:${c.host}/${c.name}`, `<img class="pk-unit${isStopped(c) ? " off" : ""}" src="${spriteUrl(c.faction)}" alt=""><div class="grow"><strong>${esc(c.name)}</strong><small>${sub}</small></div>`);
+    };
+    const look = h.containers.filter((c) => containerIssues(c).length).sort((a, b) => Number(isStopped(b)) - Number(isStopped(a)) || (b.vulns?.fixableCritical ?? 0) - (a.vulns?.fixableCritical ?? 0));
+    const calm = FACTIONS.map((f) => [f, h.containers.filter((c) => c.faction === f && !containerIssues(c).length)] as const).filter(([, l]) => l.length);
+    const facts = [
+      h.uptimeS !== null ? `${t("uptime")} ${duration(h.uptimeS)}` : "",
+      h.gpu?.tempC != null ? `GPU ${h.gpu.tempC} °C` : "",
+      h.tunnelConnections !== null ? `${t("tunnel")} ×${h.tunnelConnections}` : "",
+    ].filter(Boolean).join(" · ");
+    return `<div class="pk-hero${isDown(h) ? " off" : ""}"><img src="${heroUrl(place)}" alt="">
+        <div><h2>${esc(h.id)}</h2><span class="pill ${isDown(h) ? "bad" : h.up ? "ok" : "unk"}">${esc(isDown(h) ? t("down") : h.up ? t("up") : seen ? t("onLan") : t("unknown"))}</span></div>
+        <button class="prev" data-hop="-1" aria-label="${esc(t("pkPrev"))}">‹</button><button class="next" data-hop="1" aria-label="${esc(t("pkNext"))}">›</button></div>
+      <p class="tag">${esc(tHostRole(h.id))}${facts ? `<br>${esc(facts)}` : ""}</p>
+      ${this.bars(h)}
+      ${issues.length ? `<ul class="pk-issues">${issues.map((i) => `<li class="pk-${i.tone}">${esc(i.text)}</li>`).join("")}</ul>` : ""}
+      ${h.alerts.length ? `<h3>${esc(t("alerts"))}</h3><ul class="list">${[...h.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>` : ""}
+      ${look.length ? `<h3>${esc(t("pkLook"))}</h3><ul class="list pk-look">${look.map(row).join("")}</ul>` : ""}
+      ${sessions.length ? `<h3>${esc(t("sessions"))} · ${sessions.length}</h3><ul class="list pk-ses-rows">${sessions.slice(0, 3).map((s) => this.sessionRow(s)).join("")}</ul>${sessions.length > 3 ? `<p class="dim">+${sessions.length - 3} ${esc(t("more"))}</p>` : ""}` : ""}
+      ${calm.length ? `<h3>${esc(t("containers"))} · ${h.containers.length}</h3>` : ""}
+      ${calm.map(([f, list]) => `<h4 style="color:${factionColor(f)}">${esc(tFaction(f))}</h4><ul class="list">${list.map(row).join("")}</ul>`).join("")}
+      ${this.charts(h.id)}
+      ${this.healthHtml(st.health.filter((i) => i.host === h.id))}
+      ${routes.length ? `<h3>${esc(t("textSites"))}</h3><ul class="list">${routes.map((r) => this.routeRow(r)).join("")}</ul>` : ""}`;
   }
 
   private kv(rows: [string, string | null | undefined][]): string {
@@ -1169,6 +1275,7 @@ export class Panel {
         const h = st.hosts.find((x) => x.id === p.id);
         const sessions = st.sessions.filter((s) => s.host === p.id);
         const routes = st.routes.filter((r) => r.host === p.id);
+        if (h && isPocket()) return this.pocketHost(h, st) + (st.settings.hosts.some((x) => x.id === p.id) ? this.editBlock(p, () => hostForm(this.draft!, p.id)) : "");
         return `<h2>${esc(p.id)}</h2><p class="tag">${esc(tHostRole(p.id))}</p>
           ${st.settings.hosts.some((x) => x.id === p.id) ? this.editBlock(p, () => hostForm(this.draft!, p.id)) : ""}
           ${h ? this.bars(h) : ""}

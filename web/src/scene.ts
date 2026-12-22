@@ -193,7 +193,6 @@ export class Scene {
   private lastFrame = 0;
   private lastInput = 0;
   private insetRight = 0;
-  private insetBottom = 0;
   /** Text and row scale: bigger on phones and on small desktop screens. */
   private ts = 1;
   private drag: { x: number; y: number; px: number; py: number; moved: boolean } | null = null;
@@ -299,7 +298,7 @@ export class Scene {
     const cy = hit.y + hit.h / 2;
     const viewW = rect.width - this.insetRight;
     const targetX = viewW / 2;
-    const targetY = portrait ? this.base.y + (rect.height - this.insetBottom - this.base.y) / 2 : (rect.height - 30) / 2;
+    const targetY = portrait ? this.base.y + (rect.height - this.base.y) / 2 : (rect.height - 30) / 2;
     let x = targetX - this.base.x - cx * s;
     let y = targetY - this.base.y - cy * s;
     if (portrait) {
@@ -307,7 +306,7 @@ export class Scene {
       // already in view: leave the map where it is
       const top = this.base.y + this.pan.y + hit.y * s;
       const bottom = top + hit.h * s;
-      if (top >= this.base.y && bottom <= rect.height - this.insetBottom - 8) return;
+      if (top >= this.base.y && bottom <= rect.height - 8) return;
       ({ x, y } = this.clamped({ x, y }, zoom));
     }
     this.animateTo({ x, y, zoom });
@@ -316,7 +315,7 @@ export class Scene {
   zoomBy(factor: number): void {
     const rect = this.canvas.getBoundingClientRect();
     const cx = rect.left + (rect.width - this.insetRight) / 2;
-    const cy = rect.top + (L === PORTRAIT ? this.base.y + (rect.height - this.insetBottom - this.base.y) / 2 : rect.height / 2);
+    const cy = rect.top + (L === PORTRAIT ? this.base.y + (rect.height - this.base.y) / 2 : rect.height / 2);
     this.zoomAt(cx, cy, this.zoom * factor);
     this.poke();
   }
@@ -325,12 +324,6 @@ export class Scene {
   setInsetRight(px: number): void {
     this.insetRight = px;
     this.resize();
-  }
-
-  /** On phones, the bottom sheet covers this much of the map. */
-  setInsetBottom(px: number): void {
-    this.insetBottom = px;
-    this.clampPan();
   }
 
   resetView(): void {
@@ -417,8 +410,7 @@ export class Scene {
     const w = L.world.w * scale;
     const h = L.world.h * scale;
     const minX = Math.min(0, rect.width - w);
-    // the end of the map can be scrolled above the bottom sheet
-    const minY = Math.min(0, rect.height - this.insetBottom - 40 - this.base.y - h);
+    const minY = Math.min(0, rect.height - 12 - this.base.y - h);
     return { x: Math.max(minX, Math.min(0, pan.x)), y: Math.max(minY, Math.min(0, pan.y)) };
   }
 

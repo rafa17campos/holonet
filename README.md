@@ -256,8 +256,28 @@ map for a plain page with the same live state: first what needs doing (who is
 waiting, with the resume command; what is down; firing alerts; stopped
 containers; fixable CVEs; new LAN devices; sources failing), then sessions,
 machines, public sites, pending updates, critical CVEs, the home network and
-the latest events. On phones the tables turn into cards. The map stops drawing
-while text mode is on.
+the latest events. The map stops drawing while text mode is on.
+
+## Phones
+
+Small screens (up to 820 px wide, or a phone on its side) get their own view
+instead of the map with a panel, in four tabs:
+
+- **Home**: what needs you, as cards (a waiting session has its button to open
+  it), then a row per machine with its portrait, its worst problem and its
+  CPU over the last 24 h, then sites, home network and log.
+- **Sessions**: title, state, last order, pull request and a button that opens
+  the session on claude.ai, or copies the resume command without Remote
+  Control.
+- **Alerts**: outages, alerts, stopped containers, backups and expiries,
+  fixable critical CVEs and updates.
+- **Map**: the galaxy, stacked in one column.
+
+Whatever you tap opens full screen, and the phone's back button or gesture
+closes it (`web/src/nav.ts`). Swipe a machine's page sideways for the next one.
+Over HTTPS it can be added to the home screen, where it opens without the
+browser's bars; there is no offline mode. The icons are drawn by
+`node web/icons.mjs`.
 
 ## Development
 

@@ -1,14 +1,15 @@
 import { trimEvents } from "../../shared/events.ts";
 import type { HoloPatch, HoloState, HoloTick } from "../../shared/types.ts";
 import { getLang, setHostRoles, setLang } from "./i18n.ts";
+import { Nav, isPocket, onPocketChange } from "./nav.ts";
 import { Panel } from "./panel.ts";
+import { PocketView } from "./pocket.ts";
 import { Scene } from "./scene.ts";
 import { startTrends, onTrends } from "./trends.ts";
 import { TextView } from "./textview.ts";
 import "./style.css";
 
 setLang(getLang());
-if (window.matchMedia("(max-width: 820px)").matches) document.body.classList.add("panel-hidden");
 
 const canvas = document.querySelector<HTMLCanvasElement>("#map")!;
 const hud = document.querySelector<HTMLElement>("#hud")!;
@@ -18,13 +19,17 @@ const scene = new Scene(canvas, {
   onHover: (pick, x, y) => panel.showTooltip(pick, x, y),
 });
 
-const panel = new Panel(hud, {
+const nav = new Nav();
+const panel = new Panel(hud, nav, {
   onSelect: (pick) => scene.focus(pick),
   onResetView: () => scene.resetView(),
   onZoom: (f) => scene.zoomBy(f),
-  onLangChange: () => scene.relayout(),
-  onSheet: (px) => scene.setInsetBottom(px),
-  onTextMode: (on) => setTextMode(on),
+  onLangChange: () => {
+    scene.relayout();
+    pocket.render();
+  },
+  onPage: () => syncView(),
+  onTextMode: () => syncView(),
   onTextGo: (tab) => text.go(tab),
   onSettingsSaved: (settings) => {
     if (state) apply({ ...state, settings });
@@ -32,17 +37,31 @@ const panel = new Panel(hud, {
 });
 
 const text = new TextView(hud);
+const pocket = new PocketView(hud, panel, nav, () => syncView());
 
-/** Text mode hides the map (and stops drawing it) and shows the same state as a page. */
-function setTextMode(on: boolean): void {
-  document.body.classList.toggle("textmode", on);
-  scene.paused = on;
-  text.show(on);
-  if (!on) {
+/**
+ * Which view is on: the map with its panel, the same state as a page of text,
+ * or, on phones, the pocket view. The map is only drawn while it can be seen.
+ */
+function syncView(): void {
+  const small = isPocket();
+  const asText = !small && panel.textMode;
+  const wasPaused = scene.paused;
+  document.body.classList.toggle("pocket-view", small);
+  document.body.classList.toggle("pk-map", small && pocket.tab === "map");
+  document.body.classList.toggle("textmode", asText);
+  scene.paused = asText || (small && (pocket.tab !== "map" || nav.page !== null));
+  text.show(asText);
+  pocket.show(small);
+  if (wasPaused && !scene.paused) {
     fitPanel();
     scene.relayout();
   }
 }
+onPocketChange(() => {
+  panel.layoutChanged();
+  syncView();
+});
 
 const fitPanel = () => scene.setInsetRight(panel.panelWidth);
 new ResizeObserver(fitPanel).observe(document.body);
@@ -73,6 +92,7 @@ function apply(next: HoloState): void {
   scene.setState(next);
   panel.setState(next);
   text.setState(next);
+  pocket.setState(next);
 }
 
 function patch(p: HoloPatch): void {
@@ -133,6 +153,7 @@ function connect(): void {
       state = { ...state, generatedAt: tick.generatedAt, sources: tick.sources };
       panel.setState(state);
       text.setState(state);
+      pocket.setState(state);
     }
   });
   source.onerror = () => {
@@ -158,8 +179,9 @@ document.addEventListener("visibilitychange", () => {
 onTrends(() => {
   panel.render();
   text.render();
+  pocket.render();
 });
 startTrends();
 connect();
 fitPanel();
-setTextMode(panel.textMode);
+syncView();
