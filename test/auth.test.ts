@@ -9,7 +9,8 @@ import { test } from "node:test";
 
 const dir = mkdtempSync(join(tmpdir(), "holonet-auth-"));
 process.env.HOLONET_DATA_DIR = dir;
-const { account, accountsExist, deviceName, forget, loadSessions, login, loginWait, logout, whoIs } = await import("../server/auth.ts");
+const { account, accountsExist, deviceName, forget, login, loginWait, logout, whoIs } = await import("../server/auth.ts");
+const { db } = await import("../server/db.ts");
 
 const cli = (args: string[], input: string) =>
   execFileSync(process.execPath, ["server/auth.ts", ...args], { input, env: { ...process.env, HOLONET_DATA_DIR: dir }, encoding: "utf8" });
@@ -26,11 +27,11 @@ test("accounts come from the command line, stored as scrypt hashes only", () => 
   assert.equal(accountsExist(), false);
   assert.throws(() => cli(["set-password", "rafa"], "short\n"));
   cli(["set-password", "Rafa"], "correct horse battery\n");
-  const raw = readFileSync(join(dir, "users.json"), "utf8");
-  assert.match(raw, /"name": "rafa"/);
+  const raw = readFileSync(join(dir, "holonet.db"), "latin1");
+  assert.match(raw, /rafa/);
   assert.match(raw, /scrypt\$32768\$8\$1\$/);
   assert.doesNotMatch(raw, /correct horse/);
-  assert.equal(statSync(join(dir, "users.json")).mode & 0o777, 0o600);
+  assert.equal(statSync(join(dir, "holonet.db")).mode & 0o777, 0o600);
   assert.equal(accountsExist(), true);
 });
 
@@ -54,10 +55,8 @@ test("sessions survive a restart, can be closed from another device, and end wit
     return res.headers["set-cookie"].split(";")[0];
   };
   const [a, b, c] = [await open(), await open(), await open()];
-  const file = readFileSync(join(dir, "sessions.json"), "utf8");
+  const file = readFileSync(join(dir, "holonet.db"), "latin1");
   assert.doesNotMatch(file, new RegExp(a.split("=")[1]), "only hashes on disk");
-  assert.equal(statSync(join(dir, "sessions.json")).mode & 0o777, 0o600);
-  loadSessions();
   const who = whoIs(reqWith(a))!;
   assert.equal(who.role, "owner", "the first account owns the place");
   const other = account(who).sessions.find((s) => !s.current)!;
@@ -97,7 +96,7 @@ test("wrong passwords and unknown users fail alike, then everyone waits", async 
   const blocked = await login("rafa", "correct horse battery", none, fakeRes());
   assert.equal(blocked.ok, false);
   assert.equal(!blocked.ok && blocked.status, 429, "even the right password waits");
-  const log = readFileSync(join(dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const log = db().prepare("SELECT action, detail FROM audit").all().map((r) => ({ action: r.action, ...JSON.parse(String(r.detail)) }));
   assert.ok(log.some((e) => e.action === "account_created" && e.account === "rafa"));
   assert.equal(log.filter((e) => e.action === "login_failed").length, 5);
 });

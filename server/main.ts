@@ -14,7 +14,8 @@ import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refre
 import { refreshPrs } from "./github.ts";
 import { refreshTrends, trends } from "./trends.ts";
 import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
-import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, loadSessions, login, loginChallenge, logout, passkeyLogin, removePasskey, renewCookie, whoIs, type Who } from "./auth.ts";
+import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, login, loginChallenge, logout, passkeyLogin, removePasskey, renewCookie, whoIs, type Who } from "./auth.ts";
+import { backupDb } from "./db.ts";
 import type { Site } from "./passkeys.ts";
 
 const MIME: Record<string, string> = {
@@ -458,7 +459,15 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
 loadSettings();
-loadSessions();
+// opens it, and takes in the files of older versions
+backupDb();
+setInterval(() => {
+  try {
+    backupDb();
+  } catch (err) {
+    console.error("backup of holonet.db failed:", err);
+  }
+}, 86400_000);
 loadEvents();
 loadHookSessions();
 loop(refreshSessions, 3_000);

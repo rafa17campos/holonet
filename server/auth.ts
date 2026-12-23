@@ -3,7 +3,7 @@
 //
 // - Accounts are created on the server's machine only, with
 //   `node server/auth.ts set-password <user>` (docker exec -it holonet ...),
-//   never from the page. Passwords are stored as scrypt hashes in users.json.
+//   never from the page. Passwords are stored as scrypt hashes.
 // - An "owner" can do everything; an "agent" (the default) can look and mark
 //   CVEs, but not change the settings.
 // - A device can log in with a passkey instead. Adding one takes a one-time
@@ -11,17 +11,17 @@
 //   enough to leave a passkey behind.
 // - A login gives an HttpOnly, Secure, SameSite=Strict cookie. People stay
 //   logged in while they keep coming back (30 days, half a year at most);
-//   agents for 12 hours. sessions.json keeps only hashes, and survives restarts.
+//   agents for 12 hours. Only hashes of the sessions are kept; they survive restarts.
 // - Failed logins slow every password login down (the server sits behind a
 //   proxy, so there is no client address to count per); passkeys still work.
-// - Every login, failure and change is appended to audit.jsonl.
+// - Every login, failure and change goes to the audit log.
+//
+// All of it is in holonet.db, see db.ts.
 
-import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto";
-import { join } from "node:path";
 import type { Account, Role } from "../shared/types.ts";
-import { CONFIG } from "./config.ts";
+import { db, transaction } from "./db.ts";
 import { challenge, checkNew, checkUse, type Passkey, type Site, type Purpose } from "./passkeys.ts";
 import { notify } from "./telegram.ts";
 
@@ -40,31 +40,37 @@ const NAME_RE = /^[a-z0-9][a-z0-9._-]{1,31}$/;
 interface User {
   name: string;
   hash: string;
-  createdAt: number;
-  role?: Role;
+  role: Role;
   /** Sessions opened before this are over (the password changed). */
-  sessionsFrom?: number;
-  passkeys?: Passkey[];
+  sessionsFrom: number;
   /** The one-time code to add a passkey, hashed. */
-  invite?: { hash: string; expires: number; tries: number };
+  invite: { hash: string; expires: number; tries: number } | null;
 }
 
-/** Accounts from before roles existed are agents until told otherwise. */
-const roleOf = (u: User): Role => (u.role === "owner" ? "owner" : "agent");
+type Row = Record<string, string | number | null>;
+const toUser = (r: Row): User => ({
+  name: String(r.name),
+  hash: String(r.hash),
+  role: r.role === "owner" ? "owner" : "agent",
+  sessionsFrom: Number(r.sessions_from),
+  invite: r.invite_hash ? { hash: String(r.invite_hash), expires: Number(r.invite_expires), tries: Number(r.invite_tries) } : null,
+});
+const toPasskey = (r: Row): Passkey => ({
+  id: String(r.id),
+  key: String(r.key),
+  counter: Number(r.counter),
+  name: String(r.name),
+  createdAt: Number(r.created_at),
+  lastUsed: r.last_used === null ? null : Number(r.last_used),
+});
 
-const usersFile = () => join(CONFIG.dataDir, "users.json");
-const auditFile = () => join(CONFIG.dataDir, "audit.jsonl");
-
-function users(): User[] {
-  try {
-    const doc = JSON.parse(readFileSync(usersFile(), "utf8")) as { users?: User[] };
-    return Array.isArray(doc.users) ? doc.users : [];
-  } catch {
-    return [];
-  }
+function findUser(name: string): User | null {
+  const row = db().prepare("SELECT * FROM users WHERE name = ?").get(name) as Row | undefined;
+  return row ? toUser(row) : null;
 }
+const passkeysOf = (name: string) => (db().prepare("SELECT * FROM passkeys WHERE user = ? ORDER BY created_at, id").all(name) as Row[]).map(toPasskey);
 
-export const accountsExist = () => users().length > 0;
+export const accountsExist = () => db().prepare("SELECT 1 FROM users LIMIT 1").get() !== undefined;
 
 function derive(password: string, salt: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) =>
@@ -91,7 +97,7 @@ async function verify(password: string, stored: string): Promise<boolean> {
 
 export function audit(user: string | null, action: string, detail: Record<string, unknown> = {}): void {
   try {
-    appendFileSync(auditFile(), JSON.stringify({ at: new Date().toISOString(), user, action, ...detail }) + "\n", { mode: 0o600 });
+    db().prepare("INSERT INTO audit (at, user, action, detail) VALUES (?, ?, ?, ?)").run(Date.now(), user, action, JSON.stringify(detail));
   } catch (err) {
     console.error("audit log write failed:", err);
   }
@@ -108,35 +114,21 @@ interface Session {
   how: "password" | "passkey";
 }
 
-const sessionsFile = () => join(CONFIG.dataDir, "sessions.json");
-/** By the hash of its token: the file is of no use to whoever reads it. */
-const sessions = new Map<string, Session>();
+/** Sessions are kept by the hash of their token: the file is of no use to whoever reads it. */
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
-
-export function loadSessions(): void {
-  sessions.clear();
-  try {
-    const doc = JSON.parse(readFileSync(sessionsFile(), "utf8")) as Record<string, Session>;
-    for (const [k, v] of Object.entries(doc)) sessions.set(k, v);
-  } catch {
-    // none yet
-  }
+const toSession = (r: Row): Session => ({
+  user: String(r.user),
+  createdAt: Number(r.created_at),
+  lastSeen: Number(r.last_seen),
+  device: String(r.device),
+  how: r.how === "passkey" ? "passkey" : "password",
+});
+function findSession(id: string): Session | null {
+  const row = db().prepare("SELECT * FROM sessions WHERE id = ?").get(id) as Row | undefined;
+  return row ? toSession(row) : null;
 }
-
-function saveSessions(): void {
-  try {
-    writeSafely(sessionsFile(), Object.fromEntries(sessions));
-  } catch (err) {
-    console.error("sessions.json write failed:", err);
-  }
-}
-
-function writeSafely(file: string, doc: unknown): void {
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(doc, null, 2) + "\n", { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-}
+const sessionsOf = (user: string) => (db().prepare("SELECT * FROM sessions WHERE user = ?").all(user) as Row[]).map((r) => ({ id: String(r.id), ...toSession(r) }));
+const dropSession = (id: string) => db().prepare("DELETE FROM sessions WHERE id = ?").run(id).changes > 0;
 
 function cookieToken(req: IncomingMessage): string | null {
   for (const part of String(req.headers.cookie ?? "").split(";")) {
@@ -146,9 +138,9 @@ function cookieToken(req: IncomingMessage): string | null {
   return null;
 }
 
-function alive(s: Session, user: User | undefined, now = Date.now()): user is User {
-  if (!user || s.createdAt < (user.sessionsFrom ?? 0)) return false;
-  const life = LIFE[roleOf(user)];
+function alive(s: Session, user: User | null, now = Date.now()): user is User {
+  if (!user || s.createdAt < user.sessionsFrom) return false;
+  const life = LIFE[user.role];
   return now - s.lastSeen < life.idle && now - s.createdAt < life.max;
 }
 
@@ -164,21 +156,17 @@ export function whoIs(req: IncomingMessage): Who | null {
   const token = cookieToken(req);
   if (!token) return null;
   const id = digest(token);
-  const s = sessions.get(id);
+  const s = findSession(id);
   if (!s) return null;
   // read each time: a removed account or a new password ends its sessions at once
-  const user = users().find((u) => u.name === s.user);
+  const user = findUser(s.user);
   if (!alive(s, user)) {
-    sessions.delete(id);
-    saveSessions();
+    dropSession(id);
     return null;
   }
   const now = Date.now();
-  if (now - s.lastSeen > 10 * 60_000) {
-    s.lastSeen = now;
-    saveSessions();
-  }
-  return { user: user.name, role: roleOf(user), session: id };
+  if (now - s.lastSeen > 10 * 60_000) db().prepare("UPDATE sessions SET last_seen = ? WHERE id = ?").run(now, id);
+  return { user: user.name, role: user.role, session: id };
 }
 
 const cookie = (value: string, maxAge: number) => `${COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${Math.floor(maxAge)}`;
@@ -198,13 +186,11 @@ export function deviceName(ua: string): string {
 
 function openSession(req: IncomingMessage, res: ServerResponse, user: User, how: Session["how"]): void {
   const now = Date.now();
-  const all = users();
-  for (const [k, s] of sessions) if (!alive(s, all.find((u) => u.name === s.user), now)) sessions.delete(k);
+  for (const s of sessionsOf(user.name)) if (!alive(s, user, now)) dropSession(s.id);
   const token = randomBytes(32).toString("base64url");
   const device = deviceName(String(req.headers["user-agent"] ?? ""));
-  sessions.set(digest(token), { user: user.name, createdAt: now, lastSeen: now, device, how });
-  saveSessions();
-  res.setHeader("Set-Cookie", cookie(token, LIFE[roleOf(user)].idle / 1000));
+  db().prepare("INSERT INTO sessions (id, user, created_at, last_seen, device, how) VALUES (?, ?, ?, ?, ?, ?)").run(digest(token), user.name, now, now, device, how);
+  res.setHeader("Set-Cookie", cookie(token, LIFE[user.role].idle / 1000));
   audit(user.name, "login", { how, device });
 }
 
@@ -224,7 +210,7 @@ export async function login(name: string, password: string, req: IncomingMessage
   if (typeof name !== "string" || typeof password !== "string" || name.length > 32 || password.length > 256) {
     return { ok: false, status: 400, error: "user and password" };
   }
-  const user = users().find((u) => u.name === name.toLowerCase().trim());
+  const user = findUser(name.toLowerCase().trim());
   const good = await verify(password, user?.hash ?? DUMMY);
   if (!user || !good) {
     failures++;
@@ -242,9 +228,8 @@ export async function login(name: string, password: string, req: IncomingMessage
 export function logout(req: IncomingMessage, res: ServerResponse): void {
   const token = cookieToken(req);
   if (token) {
-    const s = sessions.get(digest(token));
-    if (sessions.delete(digest(token))) saveSessions();
-    if (s) audit(s.user, "logout");
+    const s = findSession(digest(token));
+    if (s && dropSession(digest(token))) audit(s.user, "logout");
   }
   res.setHeader("Set-Cookie", cookie("", 0));
 }
@@ -253,68 +238,71 @@ export function logout(req: IncomingMessage, res: ServerResponse): void {
 
 export const loginChallenge = (site: Site) => ({ challenge: challenge("login", site), rpId: site.rpId });
 
+/** The passkey a signed answer claims to come from. */
+function findPasskey(id: unknown): { user: User; passkey: Passkey } | null {
+  const row = db().prepare("SELECT * FROM passkeys WHERE id = ?").get(String(id)) as Row | undefined;
+  const user = row && findUser(String(row.user));
+  return row && user ? { user, passkey: toPasskey(row) } : null;
+}
+const passkeyUsed = (id: string, counter: number) => db().prepare("UPDATE passkeys SET counter = ?, last_used = ? WHERE id = ?").run(counter, Date.now(), id);
+
 export function passkeyLogin(body: Record<string, unknown>, site: Site, req: IncomingMessage, res: ServerResponse): string | null {
-  const list = users();
-  const user = list.find((u) => u.passkeys?.some((p) => p.id === body.id));
-  const passkey = user?.passkeys?.find((p) => p.id === body.id);
-  const counter = checkUse(body, passkey, site);
-  if (counter === null || !user || !passkey) {
-    audit(null, "login_failed", { how: "passkey", ...(user ? { user: user.name } : {}) });
+  const found = findPasskey(body.id);
+  const counter = checkUse(body, found?.passkey, site);
+  if (counter === null || !found) {
+    audit(null, "login_failed", { how: "passkey", ...(found ? { user: found.user.name } : {}) });
     return null;
   }
-  passkey.counter = counter;
-  passkey.lastUsed = Date.now();
-  saveUsers(list);
-  openSession(req, res, user, "passkey");
-  return user.name;
+  passkeyUsed(found.passkey.id, counter);
+  openSession(req, res, found.user, "passkey");
+  return found.user.name;
 }
 
 const codeHash = (code: string) => createHash("sha256").update(code.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
 
 /** A new one-time code for this account; the one before stops working. */
-function newInvite(user: User): string {
+function newInvite(user: string): { code: string; expires: number } {
   // no 0/O, 1/I/L: it is read off one screen and typed on another
   const ABC = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   const code = Array.from({ length: 10 }, () => ABC[randomInt(ABC.length)]).join("");
-  user.invite = { hash: codeHash(code), expires: Date.now() + INVITE_MS, tries: 0 };
-  return `${code.slice(0, 5)}-${code.slice(5)}`;
+  const expires = Date.now() + INVITE_MS;
+  db().prepare("UPDATE users SET invite_hash = ?, invite_expires = ?, invite_tries = 0 WHERE name = ?").run(codeHash(code), expires, user);
+  return { code: `${code.slice(0, 5)}-${code.slice(5)}`, expires };
 }
 
 /** Is this the code `invite` printed? A few wrong ones and it is void. */
-function inviteOk(user: User, code: unknown, list: User[]): boolean {
+function inviteOk(user: User, code: unknown): boolean {
   const inv = user.invite;
   if (!inv || inv.expires < Date.now() || inv.tries >= INVITE_TRIES) return false;
   if (timingSafeEqual(Buffer.from(codeHash(String(code)), "hex"), Buffer.from(inv.hash, "hex"))) return true;
-  inv.tries++;
-  saveUsers(list);
+  db().prepare("UPDATE users SET invite_tries = invite_tries + 1 WHERE name = ?").run(user.name);
   audit(user.name, "passkey_code_wrong");
   return false;
 }
 
 /** What the browser needs to make a passkey, or null when the code is wrong. */
 export function addChallenge(name: string, code: unknown, site: Site) {
-  const list = users();
-  const user = list.find((u) => u.name === name);
-  if (!user || !inviteOk(user, code, list)) return null;
+  const user = findUser(name);
+  if (!user || !inviteOk(user, code)) return null;
   return {
     challenge: challenge("add", site, name),
     rpId: site.rpId,
     // stable and says nothing about the person
     userId: createHash("sha256").update(`holonet:${name}`).digest("base64url"),
     user: name,
-    exclude: (user.passkeys ?? []).map((p) => p.id),
+    exclude: passkeysOf(name).map((p) => p.id),
   };
 }
 
 export function addPasskey(name: string, body: Record<string, unknown>, site: Site, device: string): boolean {
-  const list = users();
-  const user = list.find((u) => u.name === name);
-  if (!user || !inviteOk(user, body.code, list)) return false;
+  const user = findUser(name);
+  if (!user || !inviteOk(user, body.code)) return false;
   const made = checkNew(body, site, name);
-  if (!made || list.some((u) => u.passkeys?.some((p) => p.id === made.id))) return false;
-  user.passkeys = [...(user.passkeys ?? []), { ...made, name: device, createdAt: Date.now(), lastUsed: null }];
-  delete user.invite;
-  saveUsers(list);
+  if (!made || findPasskey(made.id)) return false;
+  transaction((d) => {
+    d.prepare("INSERT INTO passkeys (id, user, key, counter, name, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(made.id, name, made.key, made.counter, device, Date.now());
+    d.prepare("UPDATE users SET invite_hash = NULL WHERE name = ?").run(name);
+  });
   audit(name, "passkey_added", { device });
   notify(`Holonet: passkey added to ${name} (${device}). If it was not you, remove it in Settings and change the password.`);
   return true;
@@ -324,15 +312,15 @@ export function addPasskey(name: string, body: Record<string, unknown>, site: Si
 const short = (id: string) => id.slice(0, 16);
 
 export function account(who: Who): Account {
-  const user = users().find((u) => u.name === who.user);
+  const user = findUser(who.user);
   return {
     user: who.user,
     role: who.role,
-    sessions: [...sessions]
-      .filter(([, s]) => s.user === who.user && alive(s, user))
-      .map(([id, s]) => ({ id: short(id), device: s.device, how: s.how, createdAt: s.createdAt, lastSeen: id === who.session ? Date.now() : s.lastSeen, current: id === who.session }))
+    sessions: sessionsOf(who.user)
+      .filter((s) => alive(s, user))
+      .map((s) => ({ id: short(s.id), device: s.device, how: s.how, createdAt: s.createdAt, lastSeen: s.id === who.session ? Date.now() : s.lastSeen, current: s.id === who.session }))
       .sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeen - a.lastSeen),
-    passkeys: (user?.passkeys ?? []).map((p) => ({ id: short(p.id), name: p.name, createdAt: p.createdAt, lastUsed: p.lastUsed })),
+    passkeys: passkeysOf(who.user).map((p) => ({ id: short(p.id), name: p.name, createdAt: p.createdAt, lastUsed: p.lastUsed })),
   };
 }
 
@@ -345,44 +333,40 @@ function actionOf(body: Record<string, unknown>): Purpose | null {
 /** What the browser needs to confirm an action, or null without a passkey to do it with. */
 export function confirmChallenge(who: Who, body: Record<string, unknown>, site: Site) {
   const action = actionOf(body);
-  const keys = users().find((u) => u.name === who.user)?.passkeys ?? [];
+  const keys = passkeysOf(who.user);
   return action && keys.length ? { challenge: challenge(action, site, who.user), rpId: site.rpId, allow: keys.map((p) => p.id) } : null;
 }
 
-/** Was this very action confirmed with one of this person's passkeys? The session alone is not enough. */
-function confirmed(who: Who, action: Purpose, proof: unknown, site: Site, list: User[]): User | null {
+/**
+ * Was this very action confirmed with one of this person's passkeys? The
+ * session alone is not enough.
+ */
+export function confirmed(who: Who, action: Purpose, proof: unknown, site: Site): boolean {
   const body = (typeof proof === "object" && proof !== null ? proof : {}) as Record<string, unknown>;
-  const user = list.find((u) => u.name === who.user);
-  const passkey = user?.passkeys?.find((p) => p.id === body.id);
-  const counter = checkUse(body, passkey, site, action, who.user);
-  if (counter === null || !user || !passkey) {
+  const found = findPasskey(body.id);
+  const mine = found?.user.name === who.user ? found.passkey : undefined;
+  const counter = checkUse(body, mine, site, action, who.user);
+  if (counter === null || !mine) {
     audit(who.user, "confirm_failed", { action });
-    return null;
+    return false;
   }
-  passkey.counter = counter;
-  passkey.lastUsed = Date.now();
-  return user;
+  passkeyUsed(mine.id, counter);
+  return true;
 }
 
 /** A code to add a passkey on another device, for who proves to have one already. */
 export function inviteDevice(who: Who, proof: unknown, site: Site): { code: string; expires: number } | null {
-  const list = users();
-  const user = confirmed(who, "invite", proof, site, list);
-  if (!user) return null;
-  const code = newInvite(user);
-  saveUsers(list);
+  if (!confirmed(who, "invite", proof, site)) return null;
   audit(who.user, "passkey_invited", { via: "web" });
-  return { code, expires: user.invite!.expires };
+  return newInvite(who.user);
 }
 
 /** Takes a passkey away, confirmed with any of them (that one too). */
 export function removePasskey(who: Who, id: unknown, proof: unknown, site: Site): boolean {
-  const list = users();
-  const user = confirmed(who, `remove:${String(id)}`, proof, site, list);
-  const gone = user?.passkeys?.find((p) => short(p.id) === id);
-  if (!user || !gone) return false;
-  user.passkeys = user.passkeys!.filter((p) => p !== gone);
-  saveUsers(list);
+  if (!confirmed(who, `remove:${String(id)}`, proof, site)) return false;
+  const gone = passkeysOf(who.user).find((p) => short(p.id) === id);
+  if (!gone) return false;
+  db().prepare("DELETE FROM passkeys WHERE id = ?").run(gone.id);
   audit(who.user, "passkey_removed", { device: gone.name });
   notify(`Holonet: passkey removed from ${who.user} (${gone.name}).`);
   return true;
@@ -390,16 +374,10 @@ export function removePasskey(who: Who, id: unknown, proof: unknown, site: Site)
 
 /** Closes one of your sessions, or all the others. */
 export function forget(who: Who, what: { session?: unknown; others?: unknown }): void {
-  if (what.session !== undefined || what.others === true) {
-    let n = 0;
-    for (const [id, s] of sessions) {
-      if (s.user !== who.user || (what.others === true ? id === who.session : short(id) !== what.session)) continue;
-      sessions.delete(id);
-      n++;
-    }
-    saveSessions();
-    audit(who.user, "sessions_closed", { n });
-  }
+  if (what.session === undefined && what.others !== true) return;
+  let n = 0;
+  for (const { id } of sessionsOf(who.user)) if ((what.others === true ? id !== who.session : short(id) === what.session) && dropSession(id)) n++;
+  audit(who.user, "sessions_closed", { n });
 }
 
 // --- command line: accounts are only made on the server's machine ----------------------
@@ -436,36 +414,29 @@ async function readPassword(prompt: string): Promise<string> {
   });
 }
 
-function saveUsers(list: User[]): void {
-  writeSafely(usersFile(), { users: list });
-}
-
 async function cli(args: string[]): Promise<number> {
   const [cmd, rawName] = args;
   const name = String(rawName ?? "").toLowerCase();
   if (cmd === "list") {
-    for (const u of users()) console.log(`${u.name}\t${roleOf(u)}\t${u.passkeys?.length ?? 0} passkeys\tsince ${new Date(u.createdAt).toISOString().slice(0, 10)}`);
+    const rows = db().prepare("SELECT name, role, created_at, (SELECT count(*) FROM passkeys WHERE user = users.name) AS passkeys FROM users ORDER BY name").all();
+    for (const u of rows) console.log(`${u.name}\t${u.role}\t${u.passkeys} passkeys\tsince ${new Date(Number(u.created_at)).toISOString().slice(0, 10)}`);
     return 0;
   }
   if (!["set-password", "set-role", "invite", "remove"].includes(cmd) || !NAME_RE.test(name)) {
     console.error("usage: node server/auth.ts set-password <user> | set-role <user> owner|agent | invite <user> | remove <user> | list\n(user: 2-32 of a-z 0-9 . _ -)");
     return 2;
   }
-  const list = users();
   if (cmd === "remove") {
-    const kept = list.filter((u) => u.name !== name);
-    if (kept.length === list.length) {
+    if (!db().prepare("DELETE FROM users WHERE name = ?").run(name).changes) {
       console.error(`no user ${name}`);
       return 1;
     }
-    saveUsers(kept);
     audit(null, "account_removed", { account: name, via: "cli" });
     console.log(`removed ${name}`);
     return 0;
   }
   if (cmd === "set-role" || cmd === "invite") {
-    const user = list.find((u) => u.name === name);
-    if (!user) {
+    if (!findUser(name)) {
       console.error(`no user ${name}`);
       return 1;
     }
@@ -475,14 +446,12 @@ async function cli(args: string[]): Promise<number> {
         console.error("the role is owner or agent");
         return 2;
       }
-      user.role = role;
-      saveUsers(list);
+      db().prepare("UPDATE users SET role = ? WHERE name = ?").run(role, name);
       audit(null, "role_changed", { account: name, role, via: "cli" });
       console.log(`${name} is now ${role}`);
       return 0;
     }
-    const code = newInvite(user);
-    saveUsers(list);
+    const { code } = newInvite(name);
     audit(null, "passkey_invited", { account: name, via: "cli" });
     console.log(`code to add a passkey for ${name}: ${code}\n(one use, 10 minutes: log in on that device, then Settings > Add a passkey)`);
     return 0;
@@ -497,10 +466,11 @@ async function cli(args: string[]): Promise<number> {
     return 1;
   }
   const hash = await hashPassword(password);
-  const existing = list.find((u) => u.name === name);
-  saveUsers(existing ? list.map((u) => (u.name === name ? { ...u, hash, sessionsFrom: Date.now() } : u)) : [...list, { name, hash, createdAt: Date.now(), role: list.length ? "agent" : "owner" }]);
+  const existing = findUser(name);
+  if (existing) db().prepare("UPDATE users SET hash = ?, sessions_from = ? WHERE name = ?").run(hash, Date.now(), name);
+  else db().prepare("INSERT INTO users (name, hash, role, created_at) VALUES (?, ?, ?, ?)").run(name, hash, accountsExist() ? "agent" : "owner", Date.now());
   audit(null, existing ? "password_changed" : "account_created", { account: name, via: "cli" });
-  console.log(`${existing ? "password changed for" : "created"} ${name}${existsSync(usersFile()) ? ` (${usersFile()})` : ""}`);
+  console.log(`${existing ? "password changed for" : "created"} ${name}`);
   return 0;
 }
 
