@@ -204,15 +204,18 @@ Control on, so you follow it on claude.ai or in the app. Off by default: without
 the launcher there is no button.
 
 holonet runs in a container and cannot open sessions, so a small program on the
-host does it, `launcher/main.ts` (Node 26, no dependencies):
+host does it, `launcher/main.ts` (Node 24 or newer, no dependencies). To
+install it as a systemd user service:
 
 ```sh
-cp deploy/launcher.env.example ~/.config/holonet/launcher.env      # set LAUNCHER_WORKDIR and PATH
-cp deploy/holonet-launcher.service ~/.config/systemd/user/         # check the paths
-systemctl --user daemon-reload && systemctl --user enable --now holonet-launcher
-loginctl enable-linger                                             # start with the machine
-# then HOLONET_LAUNCHER_HOST_DIR=~/.local/state/holonet-launcher in holonet's .env
+launcher/install.sh ~/projects/homelab    # the folder the sessions open in
 ```
+
+Claude Code must already trust that folder (open it there once). The script
+finds Node (nvm included, so updating it needs nothing) and Claude Code,
+writes `~/.config/holonet/launcher.env` and says which line to add to
+holonet's `.env`. `launcher/install.sh --remove` undoes it. More options are in
+`deploy/launcher.env.example`.
 
 What keeps it in bounds:
 
