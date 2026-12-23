@@ -75,18 +75,45 @@ async function prepare(): Promise<LoginOptions> {
   return ready.options;
 }
 
-async function passkeyLogin(): Promise<string | null> {
-  const options = await prepare();
-  const cred = (await navigator.credentials.get({ publicKey: { challenge: decode(options.challenge), rpId: options.rpId, userVerification: "required" } })) as PublicKeyCredential | null;
-  // a challenge is good for one try
-  ready = null;
+/** Asks the device to sign with a passkey; throws a DOMException when it is closed. */
+async function usePasskey(o: LoginOptions & { allow?: string[] }) {
+  const cred = (await navigator.credentials.get({
+    publicKey: { challenge: decode(o.challenge), rpId: o.rpId, userVerification: "required", allowCredentials: (o.allow ?? []).map((id) => ({ type: "public-key" as const, id: decode(id) })) },
+  })) as PublicKeyCredential | null;
   if (!cred) return null;
   const r = cred.response as AuthenticatorAssertionResponse;
-  const res = await post("api/passkey/login", { id: encode(cred.rawId), clientData: encode(r.clientDataJSON), authData: encode(r.authenticatorData), signature: encode(r.signature) });
+  return { id: encode(cred.rawId), clientData: encode(r.clientDataJSON), authData: encode(r.authenticatorData), signature: encode(r.signature) };
+}
+
+/** Does one thing the server only accepts confirmed with a passkey; null when it was not. */
+async function confirmed<T>(action: { for: "invite" } | { for: "remove"; passkey: string }, url: string): Promise<T | null> {
+  try {
+    const asked = await post("api/passkey/confirm/options", action);
+    if (asked.status === 401) startOver();
+    if (!asked.ok) return null;
+    const proof = await usePasskey((await asked.json()) as LoginOptions & { allow: string[] });
+    const res = await post(url, { ...action, proof });
+    return res.ok ? ((await res.json()) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A code to add a passkey on another device. */
+export const inviteDevice = () => confirmed<{ code: string; expires: number }>({ for: "invite" }, "api/passkey/invite");
+export const removePasskey = (passkey: string) => confirmed<Account>({ for: "remove", passkey }, "api/passkey/remove");
+
+async function passkeyLogin(): Promise<string | null> {
+  const options = await prepare();
+  const proof = await usePasskey(options);
+  // a challenge is good for one try
+  ready = null;
+  if (!proof) return null;
+  const res = await post("api/passkey/login", proof);
   return res.ok ? ((await res.json()) as { user: string }).user : null;
 }
 
-/** Makes a passkey on this device; the code comes from the server's machine. */
+/** Makes a passkey on this device; the code comes from another device or the server's machine. */
 export async function addPasskey(code: string): Promise<{ ok: true; account: Account } | { ok: false; why: "code" | "device" }> {
   const res = await post("api/passkey/add/options", { code });
   if (res.status === 401) startOver();
@@ -121,7 +148,7 @@ export async function getAccount(): Promise<Account | null> {
   return res?.ok ? ((await res.json()) as Account) : null;
 }
 
-export async function forget(what: { session?: string; passkey?: string; others?: boolean }): Promise<Account | null> {
+export async function forget(what: { session?: string; others?: boolean }): Promise<Account | null> {
   const res = await post("api/account/forget", what).catch(() => null);
   if (res?.status === 401) startOver();
   return res?.ok ? ((await res.json()) as Account) : null;

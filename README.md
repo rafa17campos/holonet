@@ -174,10 +174,16 @@ run it once for yours after updating. Give each person and each agent (an
 assistant that triages CVEs, say) an account of its own: the audit log and
 every mark say who did it, and `remove` ends that account's sessions at once.
 
-To add a passkey, log in, open **Settings → Add a passkey** and type the code
-`invite` prints (once, 10 minutes, five tries): a stolen password is not enough
-to leave a passkey behind. The same place lists the devices logged in and
-closes them.
+To add the first passkey, log in, open **Settings → Add a passkey** and type
+the code `invite` prints (once, 10 minutes, five tries). For the next ones no
+terminal is needed: **Add another device** asks for a passkey you already have
+and shows a code to type on the other one. Removing a passkey is confirmed
+with a passkey too, so a stolen password or a browser left open is not enough
+to leave one behind or take yours away. If you lose them all, `invite` is the
+way back. The same place lists the devices logged in and closes them.
+
+With `HOLONET_TELEGRAM_HOST_FILE` (a file with `TG_BOT_TOKEN=` and
+`TG_CHAT_ID=` lines) every passkey added or removed is told on Telegram.
 
 Passwords need 8 characters or more and are stored as scrypt hashes in
 `users.json` (mode 600) in the data folder, with the public half of the
@@ -265,8 +271,9 @@ API:
 - from holonet's own page (`Origin` + `X-Holonet-Write: 1` + JSON):
   `POST /api/login`, `/api/logout`, `/api/passkey/login/options` and
   `/api/passkey/login`; with a login `POST`/`DELETE /api/vex` (mark / undo "not
-  applicable"), `POST /api/passkey/add/options`, `/api/passkey/add` and
-  `/api/account/forget`; owners only, `PUT /api/settings`;
+  applicable"), `POST /api/passkey/add/options`, `/api/passkey/add`,
+  `/api/passkey/confirm/options`, `/api/passkey/invite`, `/api/passkey/remove`
+  and `/api/account/forget`; owners only, `PUT /api/settings`;
 - `POST /api/hook` with the hooks' Bearer token.
 
 The stream sends the whole state once, then a `patch` event with only what

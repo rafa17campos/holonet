@@ -14,7 +14,7 @@ import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refre
 import { refreshPrs } from "./github.ts";
 import { refreshTrends, trends } from "./trends.ts";
 import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
-import { account, accountsExist, addChallenge, addPasskey, audit, deviceName, forget, loadSessions, login, loginChallenge, logout, passkeyLogin, renewCookie, whoIs, type Who } from "./auth.ts";
+import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, loadSessions, login, loginChallenge, logout, passkeyLogin, removePasskey, renewCookie, whoIs, type Who } from "./auth.ts";
 import type { Site } from "./passkeys.ts";
 
 const MIME: Record<string, string> = {
@@ -181,6 +181,17 @@ async function handleAccount(req: IncomingMessage, res: ServerResponse, url: str
   if (url === "/api/passkey/add") {
     const ok = addPasskey(who.user, body, site, deviceName(String(req.headers["user-agent"] ?? "")));
     return ok ? json(req, res, 200, account(who)) : json(req, res, 400, { error: "passkey not accepted" });
+  }
+  if (url === "/api/passkey/confirm/options") {
+    const options = confirmChallenge(who, body, site);
+    return options ? json(req, res, 200, options) : json(req, res, 403, { error: "this account has no passkey" });
+  }
+  if (url === "/api/passkey/invite") {
+    const invite = inviteDevice(who, body.proof, site);
+    return invite ? json(req, res, 200, invite) : json(req, res, 403, { error: "not confirmed" });
+  }
+  if (url === "/api/passkey/remove") {
+    return removePasskey(who, body.passkey, body.proof, site) ? json(req, res, 200, account(who)) : json(req, res, 403, { error: "not confirmed" });
   }
   if (url === "/api/account/forget") {
     forget(who, body);

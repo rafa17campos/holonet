@@ -22,7 +22,8 @@ import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "nod
 import { join } from "node:path";
 import type { Account, Role } from "../shared/types.ts";
 import { CONFIG } from "./config.ts";
-import { challenge, checkNew, checkUse, type Passkey, type Site } from "./passkeys.ts";
+import { challenge, checkNew, checkUse, type Passkey, type Site, type Purpose } from "./passkeys.ts";
+import { notify } from "./telegram.ts";
 
 const COOKIE = "holonet_session";
 const DAY = 86400_000;
@@ -270,6 +271,15 @@ export function passkeyLogin(body: Record<string, unknown>, site: Site, req: Inc
 
 const codeHash = (code: string) => createHash("sha256").update(code.toUpperCase().replace(/[^A-Z0-9]/g, "")).digest("hex");
 
+/** A new one-time code for this account; the one before stops working. */
+function newInvite(user: User): string {
+  // no 0/O, 1/I/L: it is read off one screen and typed on another
+  const ABC = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const code = Array.from({ length: 10 }, () => ABC[randomInt(ABC.length)]).join("");
+  user.invite = { hash: codeHash(code), expires: Date.now() + INVITE_MS, tries: 0 };
+  return `${code.slice(0, 5)}-${code.slice(5)}`;
+}
+
 /** Is this the code `invite` printed? A few wrong ones and it is void. */
 function inviteOk(user: User, code: unknown, list: User[]): boolean {
   const inv = user.invite;
@@ -306,6 +316,7 @@ export function addPasskey(name: string, body: Record<string, unknown>, site: Si
   delete user.invite;
   saveUsers(list);
   audit(name, "passkey_added", { device });
+  notify(`Holonet: passkey added to ${name} (${device}). If it was not you, remove it in Settings and change the password.`);
   return true;
 }
 
@@ -325,8 +336,60 @@ export function account(who: Who): Account {
   };
 }
 
-/** Closes one of your sessions, all the others, or takes a passkey away. */
-export function forget(who: Who, what: { session?: unknown; passkey?: unknown; others?: unknown }): void {
+/** What somebody logged in may confirm with a passkey, from the request. */
+function actionOf(body: Record<string, unknown>): Purpose | null {
+  if (body.for === "invite") return "invite";
+  return body.for === "remove" && typeof body.passkey === "string" && body.passkey.length <= 32 ? `remove:${body.passkey}` : null;
+}
+
+/** What the browser needs to confirm an action, or null without a passkey to do it with. */
+export function confirmChallenge(who: Who, body: Record<string, unknown>, site: Site) {
+  const action = actionOf(body);
+  const keys = users().find((u) => u.name === who.user)?.passkeys ?? [];
+  return action && keys.length ? { challenge: challenge(action, site, who.user), rpId: site.rpId, allow: keys.map((p) => p.id) } : null;
+}
+
+/** Was this very action confirmed with one of this person's passkeys? The session alone is not enough. */
+function confirmed(who: Who, action: Purpose, proof: unknown, site: Site, list: User[]): User | null {
+  const body = (typeof proof === "object" && proof !== null ? proof : {}) as Record<string, unknown>;
+  const user = list.find((u) => u.name === who.user);
+  const passkey = user?.passkeys?.find((p) => p.id === body.id);
+  const counter = checkUse(body, passkey, site, action, who.user);
+  if (counter === null || !user || !passkey) {
+    audit(who.user, "confirm_failed", { action });
+    return null;
+  }
+  passkey.counter = counter;
+  passkey.lastUsed = Date.now();
+  return user;
+}
+
+/** A code to add a passkey on another device, for who proves to have one already. */
+export function inviteDevice(who: Who, proof: unknown, site: Site): { code: string; expires: number } | null {
+  const list = users();
+  const user = confirmed(who, "invite", proof, site, list);
+  if (!user) return null;
+  const code = newInvite(user);
+  saveUsers(list);
+  audit(who.user, "passkey_invited", { via: "web" });
+  return { code, expires: user.invite!.expires };
+}
+
+/** Takes a passkey away, confirmed with any of them (that one too). */
+export function removePasskey(who: Who, id: unknown, proof: unknown, site: Site): boolean {
+  const list = users();
+  const user = confirmed(who, `remove:${String(id)}`, proof, site, list);
+  const gone = user?.passkeys?.find((p) => short(p.id) === id);
+  if (!user || !gone) return false;
+  user.passkeys = user.passkeys!.filter((p) => p !== gone);
+  saveUsers(list);
+  audit(who.user, "passkey_removed", { device: gone.name });
+  notify(`Holonet: passkey removed from ${who.user} (${gone.name}).`);
+  return true;
+}
+
+/** Closes one of your sessions, or all the others. */
+export function forget(who: Who, what: { session?: unknown; others?: unknown }): void {
   if (what.session !== undefined || what.others === true) {
     let n = 0;
     for (const [id, s] of sessions) {
@@ -336,15 +399,6 @@ export function forget(who: Who, what: { session?: unknown; passkey?: unknown; o
     }
     saveSessions();
     audit(who.user, "sessions_closed", { n });
-  }
-  if (what.passkey !== undefined) {
-    const list = users();
-    const user = list.find((u) => u.name === who.user);
-    const gone = user?.passkeys?.find((p) => short(p.id) === what.passkey);
-    if (!user || !gone) return;
-    user.passkeys = user.passkeys!.filter((p) => p !== gone);
-    saveUsers(list);
-    audit(who.user, "passkey_removed", { device: gone.name });
   }
 }
 
@@ -427,13 +481,10 @@ async function cli(args: string[]): Promise<number> {
       console.log(`${name} is now ${role}`);
       return 0;
     }
-    // no 0/O, 1/I/L: it is read off one screen and typed on another
-    const ABC = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-    const code = Array.from({ length: 10 }, () => ABC[randomInt(ABC.length)]).join("");
-    user.invite = { hash: codeHash(code), expires: Date.now() + INVITE_MS, tries: 0 };
+    const code = newInvite(user);
     saveUsers(list);
     audit(null, "passkey_invited", { account: name, via: "cli" });
-    console.log(`code to add a passkey for ${name}: ${code.slice(0, 5)}-${code.slice(5)}\n(one use, 10 minutes: log in on that device, then Settings > Add a passkey)`);
+    console.log(`code to add a passkey for ${name}: ${code}\n(one use, 10 minutes: log in on that device, then Settings > Add a passkey)`);
     return 0;
   }
   const password = await readPassword(`password for ${name}: `);

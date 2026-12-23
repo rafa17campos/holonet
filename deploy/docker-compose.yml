@@ -21,6 +21,7 @@ services:
       HOLONET_VULNWATCH_VEX_TOKEN_FILE: /run/secrets/vulnwatch-vex.token
       HOLONET_GITHUB_TOKEN_FILE: /run/secrets/github.token
       HOLONET_HA_TOKEN_FILE: /run/secrets/homeassistant.token
+      HOLONET_TELEGRAM_FILE: /run/secrets/telegram.env
     volumes:
       - ${HOME}/docker/holonet/data:/data
       # session registries and transcripts only, never the credentials
@@ -43,5 +44,8 @@ services:
       # optional Home Assistant token of a plain (non-administrator) user: names
       # of the LAN devices it knows
       - ${HOLONET_HA_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/homeassistant.token:ro
+      # optional Telegram bot (TG_BOT_TOKEN and TG_CHAT_ID lines): notices of
+      # passkeys added and removed
+      - ${HOLONET_TELEGRAM_HOST_FILE:-/dev/null}:/run/secrets/telegram.env:ro
     cpus: 0.5
     mem_limit: 256m

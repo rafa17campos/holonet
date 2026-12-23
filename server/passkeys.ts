@@ -23,10 +23,11 @@ export interface Site {
 
 const TTL_MS = 5 * 60_000;
 const MAX_PENDING = 500;
-type Purpose = "login" | "add";
+/** "invite" and "remove:<passkey>" confirm one action of somebody already logged in. */
+export type Purpose = "login" | "add" | "invite" | `remove:${string}`;
 const pending = new Map<string, { purpose: Purpose; origin: string; user: string | null; expires: number }>();
 
-/** A one-time challenge, bound to what it is for, to the page and (when adding) to the user. */
+/** A one-time challenge, bound to what it is for, to the page and (once logged in) to the user. */
 export function challenge(purpose: Purpose, site: Site, user: string | null = null): string {
   const now = Date.now();
   for (const [k, c] of pending) if (c.expires < now) pending.delete(k);
@@ -90,10 +91,10 @@ export function checkNew(body: Record<string, unknown>, site: Site, user: string
 }
 
 /** The answer to navigator.credentials.get() for a known passkey: its new counter, or null. */
-export function checkUse(body: Record<string, unknown>, passkey: Passkey | undefined, site: Site): number | null {
+export function checkUse(body: Record<string, unknown>, passkey: Passkey | undefined, site: Site, purpose: Purpose = "login", user: string | null = null): number | null {
   const clientData = bytes(body.clientData);
   // spends the challenge even when the passkey is unknown
-  if (!clientDataOk(clientData, "webauthn.get", "login", site, null) || !passkey) return null;
+  if (!clientDataOk(clientData, "webauthn.get", purpose, site, user) || !passkey) return null;
   const raw = bytes(body.authData);
   const auth = readAuthData(raw, site);
   const key = readKey(Buffer.from(passkey.key, "base64"));

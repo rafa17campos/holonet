@@ -136,9 +136,37 @@ test("a passkey logs in once per challenge, and only when everything matches", a
   assert.equal((await passkeyLogin(used(phone, b64(randomBytes(32)), { counter: 9 }))).status, 401, "a challenge we never gave");
   // still good after all that, until it is removed
   assert.equal((await passkeyLogin(used(phone, await loginChallenge(), { counter: 2 }))).status, 200);
-  const id = ((await (await call("GET", "/api/account", { cookie })).json()) as { passkeys: { id: string }[] }).passkeys[0].id;
-  await call("POST", "/api/account/forget", { cookie, body: { passkey: id } });
-  assert.equal((await passkeyLogin(used(phone, await loginChallenge(), { counter: 3 }))).status, 401);
+});
+
+test("with a passkey, others are added and removed from the web; the session alone is not enough", async () => {
+  const ask = async (body: object, cookie = owner) => call("POST", "/api/passkey/confirm/options", { cookie, body });
+  const challengeFor = async (body: object) => ((await (await ask(body)).json()) as { challenge: string }).challenge;
+  const invite = (proof?: unknown, cookie = owner) => call("POST", "/api/passkey/invite", { cookie, body: { proof } });
+  const remove = (passkey: string, proof?: unknown) => call("POST", "/api/passkey/remove", { cookie: owner, body: { passkey, proof } });
+  const keys = async () => ((await (await call("GET", "/api/account", { cookie: owner })).json()) as { passkeys: { id: string }[] }).passkeys.map((p) => p.id);
+
+  assert.equal((await ask({ for: "invite" }, agent)).status, 403, "no passkey to confirm with");
+  assert.equal((await ask({ for: "launch" })).status, 403, "an action nobody knows");
+  assert.equal((await invite()).status, 403, "only the session");
+  assert.equal((await invite(used(phone, await loginChallenge(), { counter: 10 }))).status, 403, "a login is not a confirmation");
+  assert.equal((await passkeyLogin(used(phone, await challengeFor({ for: "invite" }), { counter: 10 }))).status, 401, "nor the other way round");
+  assert.equal((await invite(used(phone, await challengeFor({ for: "invite" }), { counter: 10 }), agent)).status, 403, "somebody else's");
+
+  const ok = await invite(used(phone, await challengeFor({ for: "invite" }), { counter: 11 }));
+  assert.equal(ok.status, 200);
+  const { code } = (await ok.json()) as { code: string };
+  const options = (await (await call("POST", "/api/passkey/add/options", { cookie: owner, body: { code } })).json()) as { challenge: string };
+  const laptop = newKey();
+  assert.equal((await call("POST", "/api/passkey/add", { cookie: owner, body: { ...created(laptop, options.challenge), code } })).status, 200);
+
+  const [first, second] = await keys();
+  await call("POST", "/api/account/forget", { cookie: owner, body: { passkey: first } });
+  assert.equal((await remove(first)).status, 403);
+  assert.equal((await remove(first, used(laptop, await challengeFor({ for: "remove", passkey: second })))).status, 403, "confirmed for another one");
+  assert.deepEqual(await keys(), [first, second]);
+  assert.equal((await remove(first, used(laptop, await challengeFor({ for: "remove", passkey: first })))).status, 200);
+  assert.deepEqual(await keys(), [second]);
+  assert.equal((await passkeyLogin(used(phone, await loginChallenge(), { counter: 20 }))).status, 401, "removed");
 });
 
 test("an open stream ends when its session is closed elsewhere", { timeout: 40_000 }, async () => {

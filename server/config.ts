@@ -20,6 +20,8 @@ export const CONFIG = {
   githubTokenFile: env.HOLONET_GITHUB_TOKEN_FILE ?? "",
   /** Optional Home Assistant token (of a plain user): names of the LAN devices it knows. */
   haTokenFile: env.HOLONET_HA_TOKEN_FILE ?? "",
+  /** Optional file with TG_BOT_TOKEN and TG_CHAT_ID: notices about passkeys. */
+  telegramFile: env.HOLONET_TELEGRAM_FILE ?? "",
   /** Bearer token the hooks on other machines send. */
   hookToken: env.HOLONET_HOOK_TOKEN ?? "",
   /** Claude Code config dirs whose sessions/ registry is read. */
