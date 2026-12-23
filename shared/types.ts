@@ -164,6 +164,8 @@ export interface HealthItem {
   at: number | null;
   /** What a disk reports, as counts of bad sectors. */
   disk?: { failing: boolean; reallocated: number; pending: number; years: number | null };
+  /** Who issued a web certificate and the watched sites that serve it. */
+  cert?: { issuer: string | null; sites: string[] };
 }
 
 /** 24 h of a machine, one value every STEP seconds, null where there is no data. */

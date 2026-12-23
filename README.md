@@ -111,7 +111,7 @@ All read-only.
   `wud_containers` (containers and updates per Docker host), `vulnwatch_*`
   (CVEs per container), cloudflared tunnel connections. Each machine names its
   jobs and WUD watcher in the settings. Also, each optional: restic backups and
-  checks, SMART disks, Tailscale key expiry and web certificates (the
+  checks, SMART disks, Tailscale key expiry and web certificates, one row per certificate (the
   *Backups, disks and expiry* list, `server/health.ts`), and the last 24 hours of
   every machine with a forecast of when its disk fills up, from the slope of
   the last 14 days (`server/trends.ts`).

@@ -20,6 +20,7 @@ const QUERIES = {
   smartAttrs: 'smartmon_attr_raw_value{name=~"reallocated_sector_ct|current_pending_sector|power_on_hours"}',
   keys: "tailscale_key_expiry_timestamp_seconds",
   certs: "probe_ssl_earliest_cert_expiry",
+  certInfo: "probe_ssl_last_chain_info",
 } as const;
 export type HealthSamples = Partial<Record<keyof typeof QUERIES, Sample[]>>;
 
@@ -30,7 +31,7 @@ const NEEDS: Record<HealthKind, (keyof typeof QUERIES)[]> = {
   offsite: ["offsiteOk", "offsiteAt"],
   disk: ["smart", "smartAvailable", "smartAttrs"],
   key: ["keys"],
-  cert: ["certs"],
+  cert: ["certs", "certInfo"],
 };
 
 const value = (s: Sample) => Number(s.value[1]);
@@ -39,6 +40,43 @@ const RANK = { bad: 0, warn: 1, ok: 2 } as const;
 /** Older than `warn` / `bad` ms: how bad it is. */
 const byAge = (at: number, now: number, warn: number, bad: number): HealthItem["level"] => (now - at > bad ? "bad" : now - at > warn ? "warn" : "ok");
 const byExpiry = (at: number, now: number, warn: number, bad: number): HealthItem["level"] => (at - now < bad ? "bad" : at - now < warn ? "warn" : "ok");
+
+/** The name on a certificate that covers `host`: the host itself or the wildcard. */
+function coveringName(host: string, names: string[]): string {
+  const name = host.replace(/:\d+$/, "").toLowerCase();
+  const wildcard = name.replace(/^[^.]+/, "*");
+  return !names.includes(name) && names.includes(wildcard) ? wildcard : host;
+}
+
+/** One row per certificate, not per site: many sites can share a wildcard. */
+function certItems(certs: Sample[], info: Sample[], now: number): HealthItem[] {
+  const groups = new Map<string, { at: number; sites: Set<string>; info: Record<string, string> | undefined }>();
+  for (const s of certs) {
+    const at = value(s) * 1000;
+    let site = s.metric.instance ?? "?";
+    try {
+      site = new URL(site).host || site;
+    } catch {
+      // a bare host:port target
+    }
+    const cert = info.find((x) => x.metric.instance === s.metric.instance && x.metric.module === s.metric.module)?.metric;
+    // without its fingerprint (older blackbox exporters) a site gets its own row
+    const id = `cert:${cert?.fingerprint_sha256 || s.metric.instance}`;
+    const g = groups.get(id);
+    if (g) {
+      g.at = Math.min(g.at, at);
+      g.sites.add(site);
+    } else groups.set(id, { at, sites: new Set([site]), info: cert });
+  }
+  return [...groups].map(([id, g]) => {
+    const sites = [...g.sites].sort();
+    const names = (g.info?.subjectalternative ?? "").toLowerCase().split(",").filter(Boolean);
+    const subject = [...new Set(sites.map((s) => coveringName(s, names)))].join(", ");
+    const issuer = /(?:^|,)O=((?:\\.|[^,\\])+)/.exec(g.info?.issuer ?? "")?.[1].replace(/\\(.)/g, "$1") ?? null;
+    // renewed around 30 days before: two weeks left means the renewal is failing
+    return { id, kind: "cert", host: null, subject, level: byExpiry(g.at, now, 14 * DAY, 5 * DAY), at: g.at, cert: { issuer, sites } };
+  });
+}
 
 export function buildHealth(r: HealthSamples, hostOf: (labels: Record<string, string>) => string | null, now = Date.now()): HealthItem[] {
   const out: HealthItem[] = [];
@@ -92,17 +130,7 @@ export function buildHealth(r: HealthSamples, hostOf: (labels: Record<string, st
     const subject = s.metric.device ?? "?";
     out.push({ id: `key:${subject}`, kind: "key", host: hostOf({ host: subject.toLowerCase() }), subject, level: byExpiry(at, now, 14 * DAY, 3 * DAY), at });
   }
-  for (const s of r.certs ?? []) {
-    const at = value(s) * 1000;
-    let subject = s.metric.instance ?? "?";
-    try {
-      subject = new URL(subject).host;
-    } catch {
-      // a bare host:port target
-    }
-    // renewed around 30 days before: two weeks left means the renewal is failing
-    out.push({ id: `cert:${s.metric.instance}`, kind: "cert", host: null, subject, level: byExpiry(at, now, 14 * DAY, 5 * DAY), at });
-  }
+  out.push(...certItems(r.certs ?? [], r.certInfo ?? [], now));
   return out.sort((a, b) => RANK[a.level] - RANK[b.level] || a.id.localeCompare(b.id));
 }
 

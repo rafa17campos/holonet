@@ -362,7 +362,17 @@ test("buildHealth: levels by age and expiry, virtual disks left out", async () =
     smartAvailable: [s({ instance: "vm", disk: "/dev/sda" }, 0)],
     smartAttrs: [s({ instance: "nas", disk: "/dev/sda", name: "current_pending_sector" }, 2)],
     keys: [s({ device: "Laptop" }, sec(10)), s({ device: "Phone" }, sec(-1))],
-    certs: [s({ instance: "https://x.example/" }, sec(60))],
+    certs: [
+      s({ instance: "https://x.example/" }, sec(60)),
+      s({ instance: "https://a.home.example/health" }, sec(10)),
+      s({ instance: "https://b.home.example/" }, sec(10)),
+      s({ instance: "https://own.home.example/" }, sec(60)),
+    ],
+    certInfo: [
+      s({ instance: "https://a.home.example/health", fingerprint_sha256: "f1", subjectalternative: "home.example,*.home.example", issuer: "CN=R1,O=Let's Encrypt,C=US" }, 1),
+      s({ instance: "https://b.home.example/", fingerprint_sha256: "f1", subjectalternative: "home.example,*.home.example", issuer: "CN=R1,O=Let's Encrypt,C=US" }, 1),
+      s({ instance: "https://own.home.example/", fingerprint_sha256: "f2", subjectalternative: "home.example,own.home.example", issuer: "CN=R1" }, 1),
+    ],
   }, (m) => m.host ?? null, now);
   const level = (id: string) => items.find((i) => i.id === id)?.level;
   assert.equal(level("backup:a"), "ok");
@@ -373,6 +383,10 @@ test("buildHealth: levels by age and expiry, virtual disks left out", async () =
   assert.equal(level("key:Laptop"), "warn");
   assert.equal(level("key:Phone"), "bad");
   assert.equal(level("cert:https://x.example/"), "ok");
+  const shared = items.find((i) => i.id === "cert:f1");
+  assert.deepEqual([shared?.subject, shared?.level, shared?.cert], ["*.home.example", "warn", { issuer: "Let's Encrypt", sites: ["a.home.example", "b.home.example"] }]);
+  assert.equal(items.find((i) => i.id === "cert:f2")?.subject, "own.home.example");
+  assert.equal(items.filter((i) => i.kind === "cert").length, 3);
   assert.equal(items[0].level, "bad");
 });
 

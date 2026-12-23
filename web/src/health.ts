@@ -23,7 +23,10 @@ export function healthText(i: HealthItem): string {
   if (i.at === null) return t("unknown");
   if (i.kind === "key" || i.kind === "cert") {
     const days = Math.floor((i.at - Date.now()) / 86400_000);
-    return days < 0 ? t("hExpired") : t("hExpires").replace("{d}", String(days));
+    const expiry = days < 0 ? t("hExpired") : t("hExpires").replace("{d}", String(days));
+    // under "*.example.com" the first label says which site it is
+    const sites = i.subject.startsWith("*.") && !i.subject.includes(",") ? i.cert?.sites.map((s) => s.split(".")[0]) : i.cert && i.cert.sites.length > 1 ? i.cert.sites : [];
+    return [expiry, sites?.join(", "), i.cert?.issuer].filter(Boolean).join(" · ");
   }
   return `${i.level === "bad" && i.kind !== "backup" ? `${t("hFailed")} · ` : ""}${t("hLast")} ${ago(i.at)}`;
 }
