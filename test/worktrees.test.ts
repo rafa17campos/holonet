@@ -71,7 +71,7 @@ test("a session works in a worktree by its folder or because it was told to", ()
 
 test("readPulls: every repository together, the newest first", () => {
   const node = (number: number, updatedAt: string, over = {}) => ({ number, title: `t${number}`, url: `https://github.com/acme/app/pull/${number}`, state: "OPEN", updatedAt, author: { login: "alice", __typename: "User" }, mergeable: "MERGEABLE", ...over });
-  const checks = (state: string) => ({ commits: { nodes: [{ commit: { statusCheckRollup: { state } } }] } });
+  const checks = (state: string) => ({ statusCheckRollup: { state } });
   const list = readPulls({ viewer: { repositories: { nodes: [
     { nameWithOwner: "acme/app", pullRequests: { nodes: [node(1, "2026-01-01T00:00:00Z", { ...checks("FAILURE"), mergeable: "CONFLICTING" })] } },
     { nameWithOwner: "acme/web", pullRequests: { nodes: [node(2, "2026-01-02T00:00:00Z", { isDraft: true, author: null })] } },

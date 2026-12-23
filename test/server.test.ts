@@ -410,8 +410,8 @@ test("GitHub: only well-formed repositories are asked about; states are read", a
   const { query, list } = prQuery([pr("me/app"), pr('x") { evil }/y'), pr("nope")]);
   assert.equal(list.length, 1);
   assert.match(query, /p0: repository\(owner: "me", name: "app"\)/);
-  assert.deepEqual(readPr({ state: "OPEN", isDraft: false, commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } }), { state: "open", checks: "fail" });
-  assert.deepEqual(readPr({ state: "MERGED", commits: { nodes: [{ commit: { statusCheckRollup: null } }] } }), { state: "merged", checks: null });
+  assert.deepEqual(readPr({ state: "OPEN", isDraft: false, statusCheckRollup: { state: "FAILURE" } }), { state: "open", checks: "fail" });
+  assert.deepEqual(readPr({ state: "MERGED", statusCheckRollup: null }), { state: "merged", checks: null });
 });
 
 test("rcUrl links only real Remote Control ids", async () => {

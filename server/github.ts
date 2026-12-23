@@ -12,12 +12,13 @@ const NAME_RE = /^[A-Za-z0-9_.-]{1,100}$/;
 interface PrNode {
   state?: string;
   isDraft?: boolean;
-  commits?: { nodes?: { commit?: { statusCheckRollup?: { state?: string } | null } }[] };
+  // Not the one of `commits(last: 1)`: that is the last by date, which need not be the head.
+  statusCheckRollup?: { state?: string } | null;
 }
 
 /** A GraphQL pull request node in our words. */
 export function readPr(node: PrNode): PrState {
-  const rollup = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state;
+  const rollup = node.statusCheckRollup?.state;
   return {
     state: node.state === "MERGED" ? "merged" : node.state === "CLOSED" ? "closed" : node.isDraft ? "draft" : "open",
     checks: rollup === "SUCCESS" ? "ok" : rollup === "FAILURE" || rollup === "ERROR" ? "fail" : rollup ? "pending" : null,
@@ -32,7 +33,7 @@ export function prQuery(prs: PullRequest[]): { query: string; list: PullRequest[
   });
   const parts = list.map((p, i) => {
     const [owner, name] = p.repo.split("/");
-    return `p${i}: repository(owner: "${owner}", name: "${name}") { pullRequest(number: ${p.number}) { state isDraft commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }`;
+    return `p${i}: repository(owner: "${owner}", name: "${name}") { pullRequest(number: ${p.number}) { state isDraft statusCheckRollup { state } } }`;
   });
   return { query: `{ ${parts.join(" ")} }`, list };
 }
@@ -88,7 +89,7 @@ let pulls: OpenPull[] = [];
 export const openPulls = (): OpenPull[] => pulls;
 
 const PULLS = `{ viewer { repositories(first: 100, ownerAffiliations: [OWNER], isArchived: false, orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { nameWithOwner
-  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable author { login __typename } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } } } }`;
+  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable author { login __typename } statusCheckRollup { state } } } } } } }`;
 
 export function readPulls(data: OwnRepos): OpenPull[] {
   return data.viewer.repositories.nodes
