@@ -183,7 +183,7 @@ to leave one behind or take yours away. If you lose them all, `invite` is the
 way back. The same place lists the devices logged in and closes them.
 
 With `HOLONET_TELEGRAM_HOST_FILE` (a file with `TG_BOT_TOKEN=` and
-`TG_CHAT_ID=` lines) every passkey added or removed is told on Telegram.
+`TG_CHAT_ID=` lines, and `TG_TOPIC_ID=` for a topic of a group) every passkey added or removed is told on Telegram.
 
 Passwords need 8 characters or more and are stored as scrypt hashes in
 `users.json` (mode 600) in the data folder, with the public half of the

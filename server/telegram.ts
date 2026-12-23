@@ -1,15 +1,15 @@
 // Telegram notices of what matters for security (a passkey added or removed).
-// Optional: a file with TG_BOT_TOKEN=… and TG_CHAT_ID=… lines; without it
-// nothing is sent. Only ever talks to api.telegram.org.
+// Optional: a file with TG_BOT_TOKEN=… and TG_CHAT_ID=… lines, and TG_TOPIC_ID=…
+// for a topic of a group; without the file nothing is sent. Only ever talks to api.telegram.org.
 
 import { readFileSync } from "node:fs";
 import { CONFIG } from "./config.ts";
 
-export function readTelegram(text: string): { token: string; chat: string } | null {
+export function readTelegram(text: string): { token: string; chat: string; topic: number | null } | null {
   const get = (name: string) => new RegExp(`^(?:export\\s+)?${name}=["']?([^"'\\s]+)`, "m").exec(text)?.[1] ?? "";
   const token = get("TG_BOT_TOKEN");
   const chat = get("TG_CHAT_ID");
-  return /^\d+:[\w-]+$/.test(token) && chat ? { token, chat } : null;
+  return /^\d+:[\w-]+$/.test(token) && chat ? { token, chat, topic: Number(get("TG_TOPIC_ID")) || null } : null;
 }
 
 /** Sends and forgets: a notice that fails is logged, and stops nothing. */
@@ -21,7 +21,7 @@ export function notify(text: string): void {
     const res = await fetch(`https://api.telegram.org/bot${to.token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: to.chat, text }),
+      body: JSON.stringify({ chat_id: to.chat, text, ...(to.topic ? { message_thread_id: to.topic } : {}) }),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) console.error(`telegram: HTTP ${res.status}`);
