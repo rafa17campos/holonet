@@ -1,6 +1,7 @@
 // Text mode: the same state as a plain, readable page. No metaphors and no
 // map: first what needs doing, then each area as a short table.
 
+import { waitingPulls } from "../../shared/pulls.ts";
 import type { Alert, Container, HoloEvent, HoloState, LanDevice, Session } from "../../shared/types.ts";
 import { ago, duration, getLang, severityText, t, tEvent, tHostRole, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
 import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
@@ -138,6 +139,7 @@ export class TextView {
         `<span class="tv-lvl tv-lvl-${a.level}">${esc(tLevel(a.level))}</span> <b>${esc(a.name)}</b>${a.host ? ` · ${esc(a.host)}` : ""}${a.since ? ` <span class="tv-dim">${esc(ago(Date.parse(a.since)))}</span>` : ""}${a.summary ? `<div class="tv-quote">${esc(a.summary)}</div>` : ""}${snoozeAlert(a)}`,
       );
     }
+    for (const p of waitingPulls(st)) item("warn", `<b>${pullLink(p, `${p.repo} #${p.number}`)}</b> ${esc(p.title)} · ${pullNotes(p).join(" · ")}`);
     for (const h of st.hosts.filter((x) => x.tunnelConnections === 0)) item("bad", `<b>${esc(t("tunnel"))} ${esc(h.id)}</b> ×0`);
     for (const h of st.hosts.filter((x) => x.up !== false && x.containersStale !== null)) item("warn", `<b>${esc(h.id)}</b>: ${esc(staleText(h))}`);
     const down = new Set(st.hosts.filter((h) => h.up === false).map((h) => h.id));

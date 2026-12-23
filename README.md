@@ -123,7 +123,9 @@ All read-only.
   (shown, but only the tool's name goes to the event log).
 - **GitHub** (optional, a read-only token): whether the pull request of a session
   is open, merged or closed, and its checks, plus every open pull request in
-  the repositories you own (only the ones the token can see). Without a token
+  the repositories you own (only the ones the token can see). The ones that
+  need you get a chip: red or in conflict with no session at work on them, or
+  from a bot (Renovate, Dependabot), green and ready to merge. Without a token
   the cards just link to it.
 - **Worktrees** (optional, through the launcher): what each Claude session left
   behind on disk, see "Forgotten worktrees".

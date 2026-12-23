@@ -6,10 +6,12 @@ import { linkSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { OpenPull, Session } from "../shared/types.ts";
 import { parseList, slugOf, worktrees, type FoundWorktree } from "../launcher/worktrees.ts";
 
 process.env.HOLONET_DATA_DIR = mkdtempSync(join(tmpdir(), "holonet-wt-"));
 const { readPulls } = await import("../server/github.ts");
+const { waitingPulls } = await import("../shared/pulls.ts");
 const { isSpare, worksIn } = await import("../server/worktrees.ts");
 
 test("worktrees: what is only there, what it frees and who is left out", async () => {
@@ -68,11 +70,20 @@ test("a session works in a worktree by its folder or because it was told to", ()
 });
 
 test("readPulls: every repository together, the newest first", () => {
-  const node = (number: number, updatedAt: string, over = {}) => ({ number, title: `t${number}`, url: `https://github.com/acme/app/pull/${number}`, state: "OPEN", updatedAt, author: { login: "alice" }, mergeable: "MERGEABLE", ...over });
+  const node = (number: number, updatedAt: string, over = {}) => ({ number, title: `t${number}`, url: `https://github.com/acme/app/pull/${number}`, state: "OPEN", updatedAt, author: { login: "alice", __typename: "User" }, mergeable: "MERGEABLE", ...over });
   const checks = (state: string) => ({ commits: { nodes: [{ commit: { statusCheckRollup: { state } } }] } });
   const list = readPulls({ viewer: { repositories: { nodes: [
     { nameWithOwner: "acme/app", pullRequests: { nodes: [node(1, "2026-01-01T00:00:00Z", { ...checks("FAILURE"), mergeable: "CONFLICTING" })] } },
     { nameWithOwner: "acme/web", pullRequests: { nodes: [node(2, "2026-01-02T00:00:00Z", { isDraft: true, author: null })] } },
   ] } } });
+  assert.ok(list.every((p) => !p.bot));
   assert.deepEqual(list.map((p) => [p.repo, p.number, p.checks, p.draft, p.conflict, p.author]), [["acme/web", 2, null, true, false, null], ["acme/app", 1, "fail", false, true, "alice"]]);
+});
+
+test("waitingPulls: only what nobody else is going to move", () => {
+  const pull = (number: number, over: Partial<OpenPull> = {}): OpenPull => ({ repo: "acme/app", number, title: "t", url: `u${number}`, draft: false, author: "alice", bot: false, updatedAt: 0, checks: "ok", conflict: false, ...over });
+  const pulls = [pull(1), pull(2, { checks: "fail" }), pull(3, { conflict: true }), pull(4, { bot: true }), pull(5, { bot: true, checks: "pending" }), pull(6, { bot: true, checks: null }), pull(7, { draft: true, checks: "fail" }), pull(8, { checks: "fail" })];
+  const busy = { state: "busy", pr: { number: 8, repo: "acme/app", url: "u8" } } as Session;
+  assert.deepEqual(waitingPulls({ pulls, sessions: [busy] }).map((p) => p.number), [2, 3, 4]);
+  assert.deepEqual(waitingPulls({ pulls, sessions: [{ ...busy, state: "idle" }] }).map((p) => p.number), [2, 3, 4, 8]);
 });

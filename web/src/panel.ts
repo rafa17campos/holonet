@@ -15,7 +15,7 @@ import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { Search } from "./search.ts";
 import { sparkline, trendOf } from "./trends.ts";
-import { pullsHtml, worktreesChip, worktreesHtml } from "./repos.ts";
+import { pullsChip, pullsHtml, worktreesChip, worktreesHtml } from "./repos.ts";
 import { alertTask, containerTask, updatesTask } from "./tasks.ts";
 import { VulnView } from "./vulnview.ts";
 import { AccountView } from "./accountview.ts";
@@ -660,6 +660,8 @@ export class Panel {
     if (fixable.length) chips.push(chip("bad", `<b>${fixable.length}</b> ${esc(t("fixableCves"))}`, "threats|"));
     if (ailing.length) chips.push(chip(ailing[0].level === "bad" ? "bad" : "warn", `<b>${ailing.length}</b> ${esc(t("hChip"))}`, "systems|"));
     for (const f of filling) chips.push(chip("warn", `<b>${esc(f.host)}</b>: ${esc(t("diskSoon").replace("{d}", String(f.days)))}`, `systems|h:${f.host}`));
+    const pulls = pullsChip(st);
+    if (pulls) chips.push(chip("warn", pulls, "fleet|"));
     const forgotten = worktreesChip(st);
     if (forgotten) chips.push(chip("warn", forgotten, "systems|"));
     if (routesBlocked.length) chips.push(chip("warn", `⛔ ${esc(t("sitesBlocked"))}`, "routes|"));

@@ -2,13 +2,14 @@
 // the map, in four tabs. Anything tapped opens as a full-screen page (the
 // panel's own cards and lists, see Panel.showPage).
 
+import { waitingPulls } from "../../shared/pulls.ts";
 import type { Alert, HoloState, Session } from "../../shared/types.ts";
 import type { Digest } from "../../shared/digest.ts";
 import { esc } from "./editor.ts";
 import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
 import { ago, count, severityText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
 import { hostIssues } from "./issues.ts";
-import { pullsHtml, worktreesHtml } from "./repos.ts";
+import { pullLink, pullNotes, pullsHtml, worktreesHtml } from "./repos.ts";
 import { newLanDevices } from "./landevices.ts";
 import type { Nav } from "./nav.ts";
 import type { Panel } from "./panel.ts";
@@ -132,6 +133,7 @@ export class PocketView {
       ...u.ailing.map((i) => card(i.level === "bad" ? "bad" : "warn", i.host ? `h:${i.host}` : null, `${healthKind(i)}: ${i.subject}`, healthText(i))),
       ...u.filling.map((f) => card("warn", `h:${f.host}`, `${f.host}: ${t("diskSoon").replace("{d}", String(f.days))}`, f.mount)),
       ...(st.routes.some((r) => r.blocked) ? [card("warn", "g", t("sitesBlocked"), t("blockadeHint"))] : []),
+      ...waitingPulls(st).map((p) => `<article class="pk-card warn"><strong>${pullLink(p, `${p.repo.split("/")[1]} #${p.number}`)}</strong><p>${esc(p.title)} · ${pullNotes(p).join(" · ")}</p></article>`),
       ...u.fresh.map((d) => card("warn", `l:${d.mac}`, t("lanNewChip").replace(/^./, (c) => c.toUpperCase()), `${d.names[0] ?? d.brand ?? ""} ${d.ip}`.trim())),
       ...Object.entries(st.sources).filter(([, v]) => !v.ok && v.error !== "not yet").map(([k, v]) => card("warn", null, `${k}: ${t("stale")}`, v.error ?? "")),
     ];

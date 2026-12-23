@@ -451,6 +451,8 @@ export interface OpenPull {
   url: string;
   draft: boolean;
   author: string | null;
+  /** Opened by an app (Renovate, Dependabot...), not by a person. */
+  bot: boolean;
   updatedAt: number;
   checks: PullRequest["checks"];
   /** It does not merge cleanly. */

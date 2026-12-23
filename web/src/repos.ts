@@ -2,6 +2,7 @@
 // the text mode use for them.
 
 import type { HoloState, OpenPull, PullRequest, Worktree } from "../../shared/types.ts";
+import { isReady, waitingPulls } from "../../shared/pulls.ts";
 import { esc } from "./editor.ts";
 import { ago, getLang, t } from "./i18n.ts";
 
@@ -19,8 +20,13 @@ export const checksHtml = (checks: PullRequest["checks"]) =>
 
 export const pullLink = (p: { url: string; number: number }, text = `#${p.number}`) => `<a href="${esc(p.url)}" target="_blank" rel="noreferrer">${esc(text)}</a>`;
 
+export function pullsChip(st: HoloState): string | null {
+  const n = waitingPulls(st).length;
+  return n ? `<b>${n}</b> ${esc(t(n === 1 ? "pullWaits" : "pullWaitsN"))}` : null;
+}
+
 /** "draft · checks red · has conflicts", what is known of it. */
-export const pullNotes = (p: OpenPull): string[] => [p.draft ? esc(t("prDraft")) : "", checksHtml(p.checks), p.conflict ? `<span class="bad-text">${esc(t("pullConflict"))}</span>` : ""].filter(Boolean);
+export const pullNotes = (p: OpenPull): string[] => [p.draft ? esc(t("prDraft")) : "", checksHtml(p.checks), p.conflict ? `<span class="bad-text">${esc(t("pullConflict"))}</span>` : "", isReady(p) ? `<span class="warn-text">${esc(t("pullReady"))}</span>` : ""].filter(Boolean);
 
 export const worktreeName = (w: Worktree) => w.title ?? w.branch ?? w.path.split("/").pop()!;
 
@@ -36,7 +42,7 @@ export function worktreeNotes(w: Worktree): string[] {
   ].filter(Boolean);
 }
 
-const pullRow = (p: OpenPull) => `<li class="row plain"><i class="state ${p.checks === "fail" || p.conflict ? "crit" : p.checks === "pending" ? "high" : p.checks === "ok" ? "ok" : "idle"}"></i>
+const pullRow = (p: OpenPull) => `<li class="row plain"><i class="state ${p.checks === "fail" || p.conflict ? "crit" : p.checks === "pending" || isReady(p) ? "high" : p.checks === "ok" ? "ok" : "idle"}"></i>
   <div class="grow"><strong>${pullLink(p, p.title)}</strong><small>${[esc(`${p.repo.split("/")[1]} #${p.number}`), ...pullNotes(p), esc(ago(p.updatedAt))].join(" · ")}</small></div></li>`;
 
 export const pullsHtml = (st: HoloState): string => (st.pulls.length ? `<h3>${esc(t("pullsTitle"))} · ${st.pulls.length}</h3><ul class="list compact">${st.pulls.map(pullRow).join("")}</ul>` : "");

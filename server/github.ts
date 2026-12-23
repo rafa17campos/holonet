@@ -78,7 +78,7 @@ interface PullNode extends PrNode {
   url: string;
   updatedAt: string;
   mergeable?: string;
-  author?: { login?: string } | null;
+  author?: { login?: string; __typename?: string } | null;
 }
 interface OwnRepos {
   viewer: { repositories: { nodes: { nameWithOwner: string; pullRequests: { nodes: PullNode[] } }[] } };
@@ -88,14 +88,14 @@ let pulls: OpenPull[] = [];
 export const openPulls = (): OpenPull[] => pulls;
 
 const PULLS = `{ viewer { repositories(first: 100, ownerAffiliations: [OWNER], isArchived: false, orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { nameWithOwner
-  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable author { login } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } } } }`;
+  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable author { login __typename } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } } } }`;
 
 export function readPulls(data: OwnRepos): OpenPull[] {
   return data.viewer.repositories.nodes
     .flatMap((r) =>
       r.pullRequests.nodes.map((n) => {
         const { state, checks } = readPr(n);
-        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING" };
+        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, bot: n.author?.__typename === "Bot", updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING" };
       }),
     )
     .sort((a, b) => b.updatedAt - a.updatedAt);
