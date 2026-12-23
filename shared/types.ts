@@ -407,6 +407,17 @@ export interface VulnDetails {
   canMark: boolean;
 }
 
+/** owner: everything; agent: look and mark CVEs. */
+export type Role = "owner" | "agent";
+
+/** Your own account, as /api/account shows it. */
+export interface Account {
+  user: string;
+  role: Role;
+  sessions: { id: string; device: string; how: "password" | "passkey"; createdAt: number; lastSeen: number; current: boolean }[];
+  passkeys: { id: string; name: string; createdAt: number; lastUsed: number | null }[];
+}
+
 export interface SourceStatus {
   ok: boolean;
   error: string | null;

@@ -141,7 +141,7 @@ code ships with none of it; a new install starts empty.
   `settings.json.prev`.
 - Saves are only accepted from holonet's own page (an `Origin` with the same
   host and an `X-Holonet-Write` header, which no other site can send without
-  a CORS preflight the server never answers) and from a logged-in user, see
+  a CORS preflight the server never answers) and from an owner, see
   Accounts.
 - `localhost`, `127.0.0.1` and the listen address are always accepted, and a
   save that would shut out the name you are using is refused, so a mistake in
@@ -153,24 +153,40 @@ amber above that.
 
 ## Accounts
 
-Looking is open; changing anything (settings, "not applicable" marks) needs
-a user and password. Accounts are only made on the server's machine, never
-from the page:
+Nothing is shown without logging in, with a passkey (the device's
+fingerprint, face or PIN) or a user and password. Open holonet at its https
+address: browsers drop the session cookie over plain http, except on
+localhost. Accounts are only made on the server's machine, never from the
+page:
 
 ```sh
 docker exec -it holonet node server/auth.ts set-password <user>   # create, or change the password
+docker exec holonet node server/auth.ts set-role <user> owner|agent
+docker exec holonet node server/auth.ts invite <user>              # one-time code to add a passkey
 docker exec holonet node server/auth.ts list
 docker exec holonet node server/auth.ts remove <user>
 ```
 
-Give each person and each agent (an assistant that triages CVEs, say) an
-account of its own: the audit log and every mark say who did it, and
-`remove` ends that account's sessions at once. Passwords need 8 characters
-or more and are stored as scrypt hashes in `users.json` (mode 600) in the data
-folder. A login gives an HttpOnly, Secure, SameSite=Strict cookie for 12 hours;
-sessions live in memory, so a restart logs everyone out. After 5 failed
-logins every attempt waits 2, 4, 8… seconds (up to 15 minutes). Logins,
-failures, saves and marks are appended to `audit.jsonl`.
+An **owner** can do everything; an **agent** looks and marks CVEs, but does not
+touch the settings. The first account is an owner and later ones agents until
+`set-role` says otherwise; **accounts made before roles existed are agents**, so
+run it once for yours after updating. Give each person and each agent (an
+assistant that triages CVEs, say) an account of its own: the audit log and
+every mark say who did it, and `remove` ends that account's sessions at once.
+
+To add a passkey, log in, open **Settings → Add a passkey** and type the code
+`invite` prints (once, 10 minutes, five tries): a stolen password is not enough
+to leave a passkey behind. The same place lists the devices logged in and
+closes them.
+
+Passwords need 8 characters or more and are stored as scrypt hashes in
+`users.json` (mode 600) in the data folder, with the public half of the
+passkeys. A login gives an HttpOnly, Secure, SameSite=Strict cookie: owners
+stay in for 30 days since their last visit (180 at most), agents for 12 hours.
+Sessions survive restarts (`sessions.json`, only their hashes); a new password
+closes all of them. After 5 failed passwords every attempt waits 2, 4, 8…
+seconds (up to 15 minutes); passkeys still work. Logins, failures, saves and
+marks are appended to `audit.jsonl`.
 
 ## CVEs and "not applicable"
 
@@ -195,7 +211,7 @@ them and when; **Undo** removes the statement. Counts on the map follow once
 Prometheus scrapes vulnwatch again (a minute or two); the card changes at
 once.
 
-Marking needs a login, like settings saves (see Accounts); the account name
+Any account can mark, agents too (see Accounts); the account name
 goes into the statement as its author and into `audit.jsonl`. Without the
 VEX token the list is read-only. holonet's server is the only holder of
 vulnwatch's tokens: the page never sees them.
@@ -214,7 +230,7 @@ H=(-H "Origin: $U" -H "X-Holonet-Write: 1" -H "Content-Type: application/json")
 jq -n --arg p "$(cat ~/.config/holonet/agent.password)" '{user:"agent",password:$p}' |
   curl -s -c "$J" "${H[@]}" --data-binary @- "$U/api/login"
 # what a container has
-curl -s "$U/api/vulns?host=server1&container=webapp" | jq '.findings[:5], .assessed'
+curl -s -b "$J" "$U/api/vulns?host=server1&container=webapp" | jq '.findings[:5], .assessed'
 # mark one (package and vulnerability exactly as listed; scope image|package)
 curl -s -b "$J" "${H[@]}" -X POST "$U/api/vex" -d '{
   "vulnerability": "CVE-2026-12345", "host": "server1", "container": "webapp",
@@ -241,13 +257,16 @@ deploy/   docker-compose, env example and deploy script
 
 API:
 
-- open: `GET /api/state` (JSON, gzip), `GET /api/stream` (server-sent
+- open: `GET /api/me` (who is logged in) and `GET /healthz`;
+- with a login (401 without it): `GET /api/state` (JSON, gzip), `GET /api/stream` (server-sent
   events), `GET /api/settings`, `GET /api/vulns?host=&container=` (CVEs of a
   container from vulnwatch), `GET /api/trends` (last 24 h and disk forecasts),
-  `GET /api/digest?since=<ms>` (what happened since then), `GET /api/me` (who is logged in), `GET /healthz`;
+  `GET /api/digest?since=<ms>` (what happened since then), `GET /api/account` (own devices and passkeys);
 - from holonet's own page (`Origin` + `X-Holonet-Write: 1` + JSON):
-  `POST /api/login`, `POST /api/logout`, and with a login `PUT /api/settings`
-  and `POST`/`DELETE /api/vex` (mark / undo "not applicable");
+  `POST /api/login`, `/api/logout`, `/api/passkey/login/options` and
+  `/api/passkey/login`; with a login `POST`/`DELETE /api/vex` (mark / undo "not
+  applicable"), `POST /api/passkey/add/options`, `/api/passkey/add` and
+  `/api/account/forget`; owners only, `PUT /api/settings`;
 - `POST /api/hook` with the hooks' Bearer token.
 
 The stream sends the whole state once, then a `patch` event with only what
@@ -319,7 +338,8 @@ State on disk (`HOLONET_DATA_DIR`) is append-only JSON lines: `events.jsonl`
 `hook-sessions.jsonl` (each change of a remote session, last line per key
 wins, tombstones for forgotten ones; compacted at 1 MB) and `lan.jsonl`. The
 settings are `settings.json`, rewritten only when you save. Accounts are
-`users.json` (scrypt hashes, mode 600) and every login, failure, save and mark
+`users.json` (scrypt hashes and passkeys, mode 600), open sessions
+`sessions.json` (hashes, mode 600), and every login, failure, save and mark
 is appended to `audit.jsonl`. Back up the data folder: it is all there.
 
 Secrets are files mounted read-only: the Grafana token
@@ -329,7 +349,7 @@ tokens (`HOLONET_VULNWATCH_TOKEN_HOST_FILE`,
 which turns the CVE list off or read-only), and a GitHub token
 (`HOLONET_GITHUB_TOKEN_HOST_FILE`), which only ever goes to api.github.com. holonet sends the others to the
 Grafana and vulnwatch URLs in the settings, which is one more reason settings
-saves need a login. Compaction goes
+saves need an owner. Compaction goes
 through a temporary file and a rename. The old `events.json` and
 `hook-sessions.json` are imported once and renamed `*.migrated`.
 

@@ -1,0 +1,152 @@
+// The login over HTTP, against a real server: what is closed without it, what
+// each role may do, and passkeys made by a small software authenticator.
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+
+const dir = mkdtempSync(join(tmpdir(), "holonet-login-"));
+const port = 20000 + Math.floor(Math.random() * 20000);
+const base = `http://localhost:${port}`;
+const env = { PATH: process.env.PATH, HOME: dir, HOLONET_DATA_DIR: dir, HOLONET_PORT: String(port), HOLONET_LISTEN_HOST: "127.0.0.1", HOLONET_HOOK_TOKEN: "hook", HOLONET_WEB_DIR: dir };
+const cli = (args: string[], input = "") => execFileSync(process.execPath, ["server/auth.ts", ...args], { input, env, encoding: "utf8" });
+const server = spawn(process.execPath, ["server/main.ts"], { env, stdio: "ignore" });
+
+const call = (method: string, path: string, o: { cookie?: string; body?: unknown; origin?: string } = {}) =>
+  fetch(base + path, {
+    method,
+    headers: { ...(o.cookie ? { Cookie: o.cookie } : {}), ...(method === "GET" ? {} : { "Content-Type": "application/json", "X-Holonet-Write": "1", Origin: o.origin ?? base }) },
+    ...(method === "GET" ? {} : { body: JSON.stringify(o.body ?? {}) }),
+  });
+const cookieOf = (res: Response) => res.headers.get("set-cookie")!.split(";")[0];
+
+let owner = "";
+let agent = "";
+before(async () => {
+  cli(["set-password", "rafa"], "correct horse battery\n");
+  cli(["set-password", "bot"], "a password for the bot\n");
+  for (let i = 0; ; i++) {
+    if (await fetch(`${base}/healthz`).then((r) => r.ok, () => false)) break;
+    if (i > 100) throw new Error("the server did not start");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  owner = cookieOf(await call("POST", "/api/login", { body: { user: "rafa", password: "correct horse battery" } }));
+  agent = cookieOf(await call("POST", "/api/login", { body: { user: "bot", password: "a password for the bot" } }));
+});
+after(() => server.kill());
+
+test("nothing can be read or changed without a login", async () => {
+  for (const path of ["/api/state", "/api/stream", "/api/trends", "/api/digest?since=1", "/api/settings", "/api/vulns?host=a&container=b", "/api/account", "/api/whatever"]) {
+    assert.equal((await call("GET", path)).status, 401, path);
+    assert.equal((await call("GET", path, { cookie: "holonet_session=forged" })).status, 401, path);
+  }
+  for (const [method, path] of [["PUT", "/api/settings"], ["POST", "/api/vex"], ["DELETE", "/api/vex"], ["POST", "/api/passkey/add/options"], ["POST", "/api/passkey/add"], ["POST", "/api/account/forget"], ["POST", "/api/hook"]]) {
+    assert.equal((await call(method, path)).status, 401, path);
+  }
+  assert.deepEqual(await (await call("GET", "/api/me")).json(), { user: null, role: null, accounts: true });
+});
+
+test("an agent looks but does not touch the settings; an owner does", async () => {
+  assert.equal((await call("GET", "/api/state", { cookie: agent })).status, 200);
+  const settings = await (await call("GET", "/api/settings", { cookie: agent })).json();
+  assert.equal((await call("PUT", "/api/settings", { cookie: agent, body: settings })).status, 403);
+  assert.equal((await call("PUT", "/api/settings", { cookie: owner, body: settings })).status, 200);
+  assert.equal((await call("PUT", "/api/settings", { cookie: owner, body: settings, origin: "https://evil.example" })).status, 403);
+});
+
+// --- a software authenticator -------------------------------------------------------
+
+const b64 = (b: Buffer) => b.toString("base64url");
+const sha = (d: string | Buffer) => createHash("sha256").update(d).digest();
+interface Key { id: Buffer; pair: { publicKey: KeyObject; privateKey: KeyObject } }
+const newKey = (): Key => ({ id: randomBytes(32), pair: generateKeyPairSync("ec", { namedCurve: "P-256" }) });
+
+function authData(rpId: string, flags: number, counter: number, id?: Buffer): Buffer {
+  const head = Buffer.alloc(37);
+  sha(rpId).copy(head);
+  head[32] = flags;
+  head.writeUInt32BE(counter, 33);
+  if (!id) return head;
+  const len = Buffer.alloc(2);
+  len.writeUInt16BE(id.length);
+  return Buffer.concat([head, Buffer.alloc(16), len, id]);
+}
+const clientData = (type: string, challenge: string, origin = base) => Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
+
+function created(key: Key, challenge: string, o: { flags?: number; origin?: string } = {}) {
+  return { id: b64(key.id), clientData: b64(clientData("webauthn.create", challenge, o.origin)), authData: b64(authData("localhost", o.flags ?? 0x45, 0, key.id)), publicKey: b64(key.pair.publicKey.export({ format: "der", type: "spki" })) };
+}
+function used(key: Key, challenge: string, o: { flags?: number; origin?: string; rpId?: string; counter?: number; type?: string; signer?: Key } = {}) {
+  const cd = clientData(o.type ?? "webauthn.get", challenge, o.origin);
+  const ad = authData(o.rpId ?? "localhost", o.flags ?? 0x05, o.counter ?? 0);
+  return { id: b64(key.id), clientData: b64(cd), authData: b64(ad), signature: b64(sign("sha256", Buffer.concat([ad, sha(cd)]), (o.signer ?? key).pair.privateKey)) };
+}
+const loginChallenge = async () => ((await (await call("POST", "/api/passkey/login/options")).json()) as { challenge: string }).challenge;
+const passkeyLogin = (body: unknown) => call("POST", "/api/passkey/login", { body });
+
+const phone = newKey();
+
+test("adding a passkey takes a login and a code from the server's machine", async () => {
+  const options = (code: string) => call("POST", "/api/passkey/add/options", { cookie: owner, body: { code } });
+  assert.equal((await options("AAAAA-AAAAA")).status, 403, "no code was made");
+  const code = /: (\w{5}-\w{5})/.exec(cli(["invite", "rafa"]))![1];
+  assert.equal((await options("AAAAA-AAAAA")).status, 403);
+  assert.equal((await call("POST", "/api/passkey/add/options", { cookie: agent, body: { code } })).status, 403, "somebody else's code");
+  const ask = async () => ((await (await options(code.toLowerCase())).json()) as { challenge: string }).challenge;
+  const add = (body: object, withCode = code) => call("POST", "/api/passkey/add", { cookie: owner, body: { ...body, code: withCode } });
+  assert.equal((await add(created(phone, await ask(), { flags: 0x41 }))).status, 400, "nobody was verified");
+  assert.equal((await add(created(phone, await ask(), { origin: "https://evil.example" }))).status, 400);
+  assert.equal((await add(created(phone, await loginChallenge()))).status, 400, "a challenge for something else");
+  assert.equal((await add(created(phone, await ask()), "AAAAA-AAAAA")).status, 400);
+  const res = await add(created(phone, await ask()));
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { passkeys: unknown[] }).passkeys.length, 1);
+  assert.equal((await options(code)).status, 403, "the code works once");
+});
+
+test("five wrong codes void the invitation", async () => {
+  const code = /: (\w{5}-\w{5})/.exec(cli(["invite", "bot"]))![1];
+  const options = (c: string) => call("POST", "/api/passkey/add/options", { cookie: agent, body: { code: c } });
+  for (let i = 0; i < 5; i++) await options("AAAAA-AAAAA");
+  assert.equal((await options(code)).status, 403);
+});
+
+test("a passkey logs in once per challenge, and only when everything matches", async () => {
+  const ch = await loginChallenge();
+  const good = used(phone, ch, { counter: 1 });
+  const res = await passkeyLogin(good);
+  assert.equal(res.status, 200);
+  const cookie = cookieOf(res);
+  assert.equal((await call("GET", "/api/state", { cookie })).status, 200);
+  assert.equal((await passkeyLogin(good)).status, 401, "replayed");
+  const bad: [string, Parameters<typeof used>[2]][] = [
+    ["another page", { origin: "https://evil.example", counter: 9 }],
+    ["another site's key", { rpId: "evil.example", counter: 9 }],
+    ["nobody verified", { flags: 0x01, counter: 9 }],
+    ["not a login", { type: "webauthn.create", counter: 9 }],
+    ["signed by another key", { signer: newKey(), counter: 9 }],
+    ["a counter that goes back", { counter: 1 }],
+  ];
+  for (const [why, o] of bad) assert.equal((await passkeyLogin(used(phone, await loginChallenge(), o))).status, 401, why);
+  assert.equal((await passkeyLogin(used(newKey(), await loginChallenge()))).status, 401, "unknown passkey");
+  assert.equal((await passkeyLogin(used(phone, b64(randomBytes(32)), { counter: 9 }))).status, 401, "a challenge we never gave");
+  // still good after all that, until it is removed
+  assert.equal((await passkeyLogin(used(phone, await loginChallenge(), { counter: 2 }))).status, 200);
+  const id = ((await (await call("GET", "/api/account", { cookie })).json()) as { passkeys: { id: string }[] }).passkeys[0].id;
+  await call("POST", "/api/account/forget", { cookie, body: { passkey: id } });
+  assert.equal((await passkeyLogin(used(phone, await loginChallenge(), { counter: 3 }))).status, 401);
+});
+
+test("an open stream ends when its session is closed elsewhere", { timeout: 40_000 }, async () => {
+  const cookie = cookieOf(await call("POST", "/api/login", { body: { user: "rafa", password: "correct horse battery" } }));
+  const stream = await call("GET", "/api/stream", { cookie });
+  assert.equal(stream.status, 200);
+  await call("POST", "/api/account/forget", { cookie: owner, body: { others: true } });
+  const reader = stream.body!.getReader();
+  while (!(await reader.read()).done);
+  assert.equal((await call("GET", "/api/stream", { cookie })).status, 401);
+});

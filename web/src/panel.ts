@@ -17,7 +17,8 @@ import { Search } from "./search.ts";
 import { sparkline, trendOf } from "./trends.ts";
 import { alertTask, containerTask, updatesTask } from "./tasks.ts";
 import { VulnView } from "./vulnview.ts";
-import { askLogin, currentUser, logout, onUserChange, refreshUser } from "./auth.ts";
+import { AccountView } from "./accountview.ts";
+import { canEdit } from "./auth.ts";
 
 export type Tab = "fleet" | "systems" | "threats" | "routes" | "lan" | "log";
 type LogFilter = "all" | "sessions" | "droids" | "web";
@@ -106,6 +107,7 @@ export class Panel {
   private digest: DigestView;
   private search: Search;
   private nav: Nav;
+  private accountView: AccountView;
 
   constructor(root: HTMLElement, nav: Nav, cb: PanelCallbacks) {
     this.cb = cb;
@@ -197,8 +199,6 @@ export class Panel {
     const dlg = q(".settings-dlg");
     dlg.addEventListener("click", (e) => {
       const target = e.target as HTMLElement;
-      if (target.closest("[data-logout]")) return void logout();
-      if (target.closest("[data-login]")) return void askLogin();
       if (target.closest("[data-lang]")) return q<HTMLButtonElement>(".lang").click();
       if (target.closest("[data-legend]")) {
         if (isPocket()) return nav.replace("legend");
@@ -207,13 +207,7 @@ export class Panel {
       }
       if (e.target === dlg || target.closest(".settings-dlg > .legend-card > .close")) this.openSettings(false);
     });
-    onUserChange(() => {
-      // only the session line: a save waiting on the login keeps its form
-      const line = document.querySelector(".settings-dlg .session-line");
-      if (line) line.outerHTML = this.sessionLine();
-      if (!this.settingsOpen) this.renderDetail();
-    });
-    void refreshUser();
+    this.accountView = new AccountView(root);
     this.bindEditor(root);
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
@@ -744,6 +738,7 @@ export class Panel {
   private editBlock(p: Pick, form: () => string): string {
     const key = pickKey(p);
     if (this.editKey === key && this.draft) return form();
+    if (!canEdit()) return "";
     return `<div class="f-open"><button class="btn" data-edit="${esc(key)}">✎ ${esc(t("edit"))}</button></div>`;
   }
 
@@ -775,6 +770,7 @@ export class Panel {
       this.lastFocus = document.activeElement as HTMLElement | null;
       this.draft = structuredClone(this.state.settings);
       this.renderSettings();
+      void this.accountView.load();
       dlg.querySelector<HTMLElement>(".close")?.focus();
     } else {
       if (!this.editKey) this.draft = null;
@@ -791,16 +787,9 @@ export class Panel {
     const top = card.scrollTop;
     // keep the machines that were open, open
     const openHosts = new Set([...body.querySelectorAll<HTMLDetailsElement>("details.f-host[open] summary b")].map((b) => b.textContent ?? ""));
-    body.innerHTML = `<p class="phone-only"><button class="btn" data-lang>${esc(t("lang"))}</button> <button class="btn" data-legend>? ${esc(t("legend"))}</button></p>${this.sessionLine()}${settingsHtml(this.draft)}`;
+    body.innerHTML = `<p class="phone-only"><button class="btn" data-lang>${esc(t("lang"))}</button> <button class="btn" data-legend>? ${esc(t("legend"))}</button></p>${this.accountView.html()}${canEdit() ? settingsHtml(this.draft) : ""}`;
     for (const d of body.querySelectorAll<HTMLDetailsElement>("details.f-host")) if (openHosts.has(d.querySelector("summary b")?.textContent ?? "")) d.open = true;
     card.scrollTop = top;
-  }
-
-  private sessionLine(): string {
-    const user = currentUser();
-    return `<p class="session-line">${user
-      ? `${esc(t("sessionAs"))} <b>${esc(user)}</b> <button class="btn small" data-logout>${esc(t("logoutBtn"))}</button>`
-      : `${esc(t("sessionNone"))} <button class="btn small" data-login>${esc(t("loginBtn"))}</button>`}</p>`;
   }
 
   /** Where the draft is shown: the settings window, or the card being edited. */

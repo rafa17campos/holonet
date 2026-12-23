@@ -14,7 +14,8 @@ import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refre
 import { refreshPrs } from "./github.ts";
 import { refreshTrends, trends } from "./trends.ts";
 import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
-import { accountsExist, audit, login, logout, sessionUser } from "./auth.ts";
+import { account, accountsExist, addChallenge, addPasskey, audit, deviceName, forget, loadSessions, login, loginChallenge, logout, passkeyLogin, renewCookie, whoIs, type Who } from "./auth.ts";
+import type { Site } from "./passkeys.ts";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -31,7 +32,7 @@ const COMPRESSIBLE = new Set([".html", ".js", ".css", ".svg", ".json"]);
 const TICK_MS = 15_000;
 
 const webRoot = resolve(CONFIG.webDir);
-const streams = new Set<ServerResponse>();
+const streams = new Map<ServerResponse, IncomingMessage>();
 /** What every open stream has been told so far. */
 let sent: HoloState | null = null;
 let sentKey = "";
@@ -60,14 +61,19 @@ function push(): void {
   sent = next;
   sentKey = key;
   const message = `event: patch\ndata: ${JSON.stringify(patch)}\n\n`;
-  for (const res of streams) res.write(message);
+  for (const res of streams.keys()) res.write(message);
 }
 
 function tick(): void {
+  // a session closed elsewhere takes its open pages with it
+  for (const [res, req] of streams) if (!whoIs(req)) {
+    streams.delete(res);
+    res.end();
+  }
   if (!streams.size) return;
   const { generatedAt, sources } = snapshot();
   const message = `event: tick\ndata: ${JSON.stringify({ generatedAt, sources })}\n\n`;
-  for (const res of streams) res.write(message);
+  for (const res of streams.keys()) res.write(message);
 }
 
 function openStream(req: IncomingMessage, res: ServerResponse): void {
@@ -78,7 +84,7 @@ function openStream(req: IncomingMessage, res: ServerResponse): void {
     sentKey = stableKey(sent);
   }
   res.write(`retry: 3000\ndata: ${JSON.stringify(sent)}\n\n`);
-  streams.add(res);
+  streams.set(res, req);
   req.on("close", () => streams.delete(res));
 }
 
@@ -123,23 +129,64 @@ function writeAllowed(req: IncomingMessage): boolean {
   }
 }
 
+/** The logged-in user, or null after answering 401: nothing is shown without one. */
+function reader(req: IncomingMessage, res: ServerResponse): Who | null {
+  const who = whoIs(req);
+  if (!who) json(req, res, 401, { error: "log in first", login: true });
+  return who;
+}
+
 /**
- * Changes need holonet's own page (writeAllowed) and a logged-in user. Answers
- * the request and returns null when either is missing.
+ * Changes also need holonet's own page (writeAllowed), and the settings an
+ * owner. Answers the request and returns null when something is missing.
  */
-function writer(req: IncomingMessage, res: ServerResponse): string | null {
+function writer(req: IncomingMessage, res: ServerResponse, ownerOnly = false): Who | null {
   if (!writeAllowed(req)) {
     json(req, res, 403, { error: "only accepted from holonet's own page" });
     return null;
   }
-  const user = sessionUser(req);
-  if (!user) {
-    json(req, res, 401, accountsExist()
-      ? { error: "log in to change anything", login: true }
-      : { error: "no accounts yet: create one on the server with node server/auth.ts set-password <user>", login: true, noAccounts: true });
+  const who = reader(req, res);
+  if (who && ownerOnly && who.role !== "owner") {
+    json(req, res, 403, { error: "this account cannot change the settings" });
     return null;
   }
-  return user;
+  return who;
+}
+
+/** The page asking, for passkeys: writeAllowed has checked its Origin against the Host. */
+const siteOf = (req: IncomingMessage): Site => ({ origin: String(req.headers.origin), rpId: hostName(req) });
+
+/** Passkeys, sessions: everything about your own account except the password. */
+async function handleAccount(req: IncomingMessage, res: ServerResponse, url: string): Promise<void> {
+  if (!writeAllowed(req)) return json(req, res, 403, { error: "only accepted from holonet's own page" });
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(await readBody(req, 16 * 1024));
+    if (typeof body !== "object" || body === null) throw new Error("not an object");
+  } catch {
+    return json(req, res, 400, { error: "bad json" });
+  }
+  const site = siteOf(req);
+  if (url === "/api/passkey/login/options") return json(req, res, 200, loginChallenge(site));
+  if (url === "/api/passkey/login") {
+    const user = passkeyLogin(body, site, req, res);
+    return user ? json(req, res, 200, { user }) : json(req, res, 401, { error: "passkey not accepted" });
+  }
+  const who = reader(req, res);
+  if (!who) return;
+  if (url === "/api/passkey/add/options") {
+    const options = addChallenge(who.user, body.code, site);
+    return options ? json(req, res, 200, options) : json(req, res, 403, { error: "wrong or expired code" });
+  }
+  if (url === "/api/passkey/add") {
+    const ok = addPasskey(who.user, body, site, deviceName(String(req.headers["user-agent"] ?? "")));
+    return ok ? json(req, res, 200, account(who)) : json(req, res, 400, { error: "passkey not accepted" });
+  }
+  if (url === "/api/account/forget") {
+    forget(who, body);
+    return json(req, res, 200, account(who));
+  }
+  json(req, res, 404, { error: "not found" });
 }
 
 async function handleLogin(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -150,14 +197,14 @@ async function handleLogin(req: IncomingMessage, res: ServerResponse): Promise<v
   } catch {
     return json(req, res, 400, { error: "bad json" });
   }
-  const result = await login(String(body.user ?? ""), String(body.password ?? ""), res);
+  const result = await login(String(body.user ?? ""), String(body.password ?? ""), req, res);
   if (result.ok) return json(req, res, 200, { user: result.user });
   if (result.retryAfter) res.setHeader("Retry-After", String(result.retryAfter));
   json(req, res, result.status, { error: result.error, retryAfter: result.retryAfter });
 }
 
 async function handleSettings(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const user = writer(req, res);
+  const user = writer(req, res, true)?.user;
   if (!user) return;
   let body: unknown;
   try {
@@ -230,7 +277,7 @@ async function handleVulns(req: IncomingMessage, res: ServerResponse, url: URL):
 
 /** "Not applicable" marks: same protection as settings saves (holonet's own page only). */
 async function handleVex(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const user = writer(req, res);
+  const user = writer(req, res)?.user;
   if (!user) return;
   let body: Record<string, unknown>;
   try {
@@ -297,6 +344,16 @@ function route(req: IncomingMessage, res: ServerResponse): void {
     res.writeHead(421, { "Content-Type": "text/plain" }).end("unknown host");
     return;
   }
+  if (req.method === "GET" && url === "/api/me") {
+    const who = whoIs(req);
+    if (who) renewCookie(req, res, who);
+    return json(req, res, 200, { user: who?.user ?? null, role: who?.role ?? null, accounts: accountsExist() });
+  }
+  // from here on, reading anything takes a login; static files hold no data
+  const reading = (req.method === "GET" || req.method === "HEAD") && url.startsWith("/api/");
+  const who = reading ? reader(req, res) : null;
+  if (reading && !who) return;
+  if (who && url === "/api/account") return json(req, res, 200, account(who));
   if (req.method === "GET" && url === "/api/state") return json(req, res, 200, snapshot());
   if (req.method === "GET" && url === "/api/stream") return openStream(req, res);
   if (req.method === "GET" && url === "/api/trends") return json(req, res, 200, trends());
@@ -306,10 +363,16 @@ function route(req: IncomingMessage, res: ServerResponse): void {
     return json(req, res, 200, digestSince(Math.max(since, Date.now() - 14 * 86400_000)));
   }
   if (req.method === "GET" && url === "/api/settings") return json(req, res, 200, settings());
-  if (req.method === "GET" && url === "/api/me") return json(req, res, 200, { user: sessionUser(req), accounts: accountsExist() });
   if (req.method === "POST" && url === "/api/login") {
     handleLogin(req, res).catch((err) => {
       console.error("login failed:", err);
+      if (!res.headersSent) json(req, res, 500, { error: "internal" });
+    });
+    return;
+  }
+  if (req.method === "POST" && (url.startsWith("/api/passkey/") || url.startsWith("/api/account/"))) {
+    handleAccount(req, res, url).catch((err) => {
+      console.error("account request failed:", err);
       if (!res.headersSent) json(req, res, 500, { error: "internal" });
     });
     return;
@@ -341,6 +404,7 @@ function route(req: IncomingMessage, res: ServerResponse): void {
     });
     return;
   }
+  if (reading) return json(req, res, 404, { error: "not found" });
   if (req.method === "GET" || req.method === "HEAD") return serveStatic(req, res);
   res.writeHead(405).end();
 }
@@ -374,7 +438,7 @@ function loop(fn: () => Promise<void> | void, everyMs: number, firstAfterMs = 0)
 function shutdown(signal: string): void {
   // everything is already on disk: every change is appended as it happens
   console.log(`${signal}: closing`);
-  for (const res of streams) res.end();
+  for (const res of streams.keys()) res.end();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
 }
@@ -383,6 +447,7 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
 loadSettings();
+loadSessions();
 loadEvents();
 loadHookSessions();
 loop(refreshSessions, 3_000);

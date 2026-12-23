@@ -7,9 +7,12 @@ import { PocketView } from "./pocket.ts";
 import { Scene } from "./scene.ts";
 import { startTrends, onTrends } from "./trends.ts";
 import { TextView } from "./textview.ts";
+import { checkSession, signedIn } from "./auth.ts";
 import "./style.css";
 
 setLang(getLang());
+// nothing is asked for or drawn without a session
+await signedIn();
 
 const canvas = document.querySelector<HTMLCanvasElement>("#map")!;
 const hud = document.querySelector<HTMLElement>("#hud")!;
@@ -157,7 +160,9 @@ function connect(): void {
     }
   });
   source.onerror = () => {
-    if (source.readyState === EventSource.CLOSED) scheduleReconnect();
+    if (source.readyState !== EventSource.CLOSED) return;
+    scheduleReconnect();
+    void checkSession();
   };
 }
 

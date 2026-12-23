@@ -3,7 +3,7 @@
 
 import type { Container, VexJustification, VulnDetails, VulnFinding } from "../../shared/types.ts";
 import { VEX_JUSTIFICATIONS } from "../../shared/types.ts";
-import { currentUser, writeFetch } from "./auth.ts";
+import { writeFetch } from "./auth.ts";
 import { ago, t, tJustification, tJustificationHelp } from "./i18n.ts";
 
 const esc = (s: unknown) =>
@@ -28,7 +28,6 @@ async function send(method: "POST" | "DELETE", body: unknown): Promise<VulnDetai
     body: JSON.stringify(body),
   });
   const out = (await res.json().catch(() => ({}))) as VulnDetails & { error?: string };
-  if (res.status === 401) throw new Error(t("vulnLoginHint"));
   if (!res.ok) throw new Error(out.error ?? `HTTP ${res.status}`);
   return out;
 }
@@ -98,7 +97,7 @@ export class VulnView {
       ${crit.length ? `<h4 class="vh c">${esc(t("vulnCritical"))} · ${crit.length}</h4><ul class="list vulns">${rows(crit)}</ul>` : ""}
       ${high.length ? `<details class="vh-more" data-vex-high="${esc(key)}" ${this.highOpen.has(key) || high.some((f) => this.isOpen(key, f)) ? "open" : ""}><summary><h4 class="vh h">${esc(t("vulnHigh"))} · ${high.length}</h4></summary><ul class="list vulns">${rows(high)}</ul></details>` : ""}
       ${d.assessed.length ? `<h4 class="vh na">${esc(t("vulnAssessed"))} · ${d.assessed.length}</h4><ul class="list vulns">${d.assessed.map((f) => this.assessedRow(f, d.canMark)).join("")}</ul>` : ""}
-      <p class="dim small">${esc(d.canMark ? t("vulnStandard") : t("vulnReadOnly"))}${d.canMark && !currentUser() ? ` ${esc(t("vulnLoginHint"))}` : ""}</p>`;
+      <p class="dim small">${esc(d.canMark ? t("vulnStandard") : t("vulnReadOnly"))}</p>`;
   }
 
   private isOpen(container: string, f: VulnFinding): boolean {
