@@ -10,9 +10,10 @@ import { CONFIG } from "./config.ts";
 import { makePatch, stableKey } from "./patch.ts";
 import { applyHook, loadHookSessions } from "./sessions.ts";
 import { loadSettings, saveSettings, settings } from "./settings.ts";
-import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, refreshLan, refreshRoutes, refreshSessions, snapshot } from "./state.ts";
+import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, refreshLan, refreshRoutes, refreshSessions, snapshot, snoozeNow } from "./state.ts";
 import { refreshPrs } from "./github.ts";
 import { JobError, closeJob, jobs, launch, launcherReady, settleJobs } from "./jobs.ts";
+import { wake } from "./snooze.ts";
 import { refreshTrends, trends } from "./trends.ts";
 import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
 import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, login, loginChallenge, logout, passkeyLogin, removePasskey, renewCookie, whoIs, type Who } from "./auth.ts";
@@ -336,6 +337,29 @@ async function handleVex(req: IncomingMessage, res: ServerResponse): Promise<voi
   json(req, res, 200, details);
 }
 
+/** Putting off an alert or an update, and taking it back: for owners. */
+async function handleSnooze(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const user = writer(req, res, true)?.user;
+  if (!user) return;
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(await readBody(req, 8 * 1024));
+    if (typeof body !== "object" || body === null) throw new Error("not an object");
+  } catch {
+    return json(req, res, 400, { error: "bad json" });
+  }
+  if (req.method === "DELETE") {
+    if (!wake(String(body.key ?? ""))) return json(req, res, 404, { error: "that is not put off" });
+    audit(user, "unsnoozed", { key: String(body.key) });
+  } else {
+    const done = snoozeNow(body, user);
+    if (typeof done === "string") return json(req, res, 400, { error: done });
+    audit(user, "snoozed", { key: done.key, until: done.until, version: done.version ?? undefined, reason: done.reason || undefined });
+  }
+  push();
+  json(req, res, 200, { ok: true });
+}
+
 function serveStatic(req: IncomingMessage, res: ServerResponse): void {
   let path: string;
   try {
@@ -440,6 +464,13 @@ function route(req: IncomingMessage, res: ServerResponse): void {
   }
   if ((req.method === "POST" || req.method === "DELETE") && url === "/api/vex") {
     handleVex(req, res).catch((err) => vulnFailure(req, res, err));
+    return;
+  }
+  if ((req.method === "POST" || req.method === "DELETE") && url === "/api/snooze") {
+    handleSnooze(req, res).catch((err) => {
+      console.error("snooze failed:", err);
+      if (!res.headersSent) json(req, res, 500, { error: "internal" });
+    });
     return;
   }
   if (req.method === "POST" && url === "/api/hook") {

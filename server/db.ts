@@ -1,5 +1,6 @@
 // holonet.db (SQLite, built into Node): accounts, passkeys, sessions, the
-// audit log and the tasks given to Claude. What must not be lost half-written
+// audit log, the tasks given to Claude, the image each container last ran and
+// what was put off. What must not be lost half-written
 // and is worth asking about lives here; metrics stay in Prometheus and the
 // settings in settings.json, which is meant to be read and edited by hand.
 //
@@ -32,6 +33,13 @@ const MIGRATIONS = [
      id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, user TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL,
      facts TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('starting', 'open', 'failed', 'closed')),
      session TEXT, error TEXT, closed_at INTEGER
+   ) STRICT;`,
+  // the image each container ran when last seen (images.ts); what was put off (snooze.ts)
+  `CREATE TABLE images (
+     host TEXT NOT NULL, name TEXT NOT NULL, tag TEXT NOT NULL, image TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (host, name)
+   ) STRICT;
+   CREATE TABLE snoozes (
+     key TEXT PRIMARY KEY, until INTEGER, version TEXT, reason TEXT NOT NULL, user TEXT NOT NULL, at INTEGER NOT NULL
    ) STRICT;`,
 ];
 

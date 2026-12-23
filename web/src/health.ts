@@ -1,6 +1,6 @@
 // Words for the slow things: backups, disks, keys, certificates.
 
-import type { HealthItem, HoloState } from "../../shared/types.ts";
+import type { HealthItem, HoloState, HostState } from "../../shared/types.ts";
 import { ago, t } from "./i18n.ts";
 import { trendOf } from "./trends.ts";
 
@@ -26,6 +26,12 @@ export function healthText(i: HealthItem): string {
     return days < 0 ? t("hExpired") : t("hExpires").replace("{d}", String(days));
   }
   return `${i.level === "bad" && i.kind !== "backup" ? `${t("hFailed")} · ` : ""}${t("hLast")} ${ago(i.at)}`;
+}
+
+/** "containers: no data for 2 h", when a machine's WUD went quiet. */
+export function staleText(h: HostState): string | null {
+  if (h.containersStale === null) return null;
+  return h.containersStale ? `${t("noContainerData")} · ${t("dataFrom")} ${ago(h.containersStale)}` : t("noContainerData");
 }
 
 /** Machines whose disk fills up within DISK_SOON_DAYS. */

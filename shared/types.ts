@@ -34,6 +34,8 @@ export interface Container {
   /** A host process checked over HTTP rather than a Docker container. */
   process?: boolean;
   busy?: boolean;
+  /** Start of the image's id: tells two builds under the same tag apart. */
+  imageId?: string;
 }
 
 /** How bad an alert is, from its `severity` label. */
@@ -62,6 +64,8 @@ export interface HostState {
   gpu: { load: number | null; tempC: number | null } | null;
   tunnelConnections: number | null;
   containers: Container[];
+  /** Its WUD stopped reporting: when `containers` was last known to be true (0 = not since holonet started); null = up to date. */
+  containersStale: number | null;
   alerts: Alert[];
 }
 
@@ -119,6 +123,7 @@ export type EventKind =
   | "container_down"
   | "container_up"
   | "container_new"
+  | "container_updated"
   | "container_gone"
   | "update_available"
   | "vulns_up"
@@ -392,7 +397,7 @@ export interface VexStatement {
   timestamp: string | null;
   /** "image": this image at any version; "package": that package in every image. */
   scope: "image" | "package";
-  /** Who made it, e.g. "rafa (holonet)". */
+  /** Who made it, e.g. "alice (holonet)". */
   author: string | null;
 }
 
@@ -436,6 +441,25 @@ export interface Job {
   error: string | null;
 }
 
+/** How long something can be put off, in days. */
+export const SNOOZE_DAYS = { "1d": 1, "1w": 7, "1m": 30, "3m": 90 } as const;
+/** "version": until the next one (updates); "resolved": while it keeps firing (alerts). */
+export type SnoozeFor = keyof typeof SNOOZE_DAYS | "version" | "resolved";
+
+/** An alert or an update put off: it is only listed here, not in the rest of the state. */
+export interface Snoozed {
+  key: string;
+  kind: "alert" | "update";
+  host: HostId | null;
+  subject: string;
+  /** The alert's summary, or the version on offer. */
+  detail: string;
+  until: number | null;
+  reason: string;
+  user: string;
+  at: number;
+}
+
 export interface SourceStatus {
   ok: boolean;
   error: string | null;
@@ -455,6 +479,7 @@ export interface HoloState {
   settings: Settings;
   /** Backups, disks, keys and certificates, worst first. */
   health: HealthItem[];
+  snoozed: Snoozed[];
   sources: Record<"prometheus" | "grafana" | "sessions" | "routes" | "lan", SourceStatus>;
 }
 
@@ -476,6 +501,7 @@ export interface HoloPatch {
   lan?: LanDevice[];
   settings?: Settings;
   health?: HealthItem[];
+  snoozed?: Snoozed[];
   newEvents?: HoloEvent[];
   /** Sent instead of newEvents when the log cannot be patched (e.g. after a restart). */
   events?: HoloEvent[];

@@ -87,7 +87,7 @@ test("diffSessions: forgetting an offline session is not an ending", () => {
   assert.equal(diffSessions([session("a", "busy")], [session("a", "idle")])[0]?.kind, "session_done");
 });
 
-const host = (id: string, up: boolean | null): HostState => ({ id, up, cpu: null, mem: null, disk: null, uptimeS: null, gpu: null, tunnelConnections: null, containers: [], alerts: [] });
+const host = (id: string, up: boolean | null): HostState => ({ id, up, cpu: null, mem: null, disk: null, uptimeS: null, gpu: null, tunnelConnections: null, containers: [], containersStale: null, alerts: [] });
 
 test("debounceDown needs two bad readings in a row", () => {
   const streak = new Map<string, number>();
@@ -119,6 +119,7 @@ const state = (over: Partial<HoloState> = {}): HoloState => ({
   lan: [],
   settings: emptySettings(),
   health: [],
+  snoozed: [],
   sources: {
     prometheus: { ok: true, error: null, at: 1 },
     grafana: { ok: true, error: null, at: 1 },

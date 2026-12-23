@@ -4,6 +4,7 @@
 import type { Alert, Container, Faction, HoloState, HostState, LanDevice, Place, Route, Session } from "../../shared/types.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { NEBULA, nebulaArt, roomArt, windowArt, type RoomTheme } from "./rooms.ts";
+import { staleText } from "./health.ts";
 import { trendOf } from "./trends.ts";
 import { CELL, FALCON, LAN_ICON, TABLE, eyeArt, falconArt, gateArt, lampArt, lanIconArt, podArt, podGlowArt, tableArt } from "./art.ts";
 import { ago, count, t, tFactionShort, tSessionState, tWhatShort } from "./i18n.ts";
@@ -243,7 +244,7 @@ export class Scene {
   private launch(state: HoloState): void {
     const newest = state.events[0]?.at ?? 0;
     if (this.lastEventAt && !this.reduced && !this.paused) {
-      const hosts = new Set(state.events.filter((e) => e.at > this.lastEventAt && (e.kind === "container_new" || e.kind === "container_up" || e.kind === "host_up")).map((e) => e.host));
+      const hosts = new Set(state.events.filter((e) => e.at > this.lastEventAt && (e.kind === "container_new" || e.kind === "container_updated" || e.kind === "container_up" || e.kind === "host_up")).map((e) => e.host));
       let wait = 0;
       for (const id of hosts) {
         const place = id ? this.placeOf(id) : null;
@@ -835,7 +836,7 @@ export class Scene {
         this.snapRect(rx + 3, y + 5 + i * 7, 18, 4);
         const c = units[r * 12 + i];
         if (!c) continue;
-        const on = h?.up !== false && c.status === "running";
+        const on = h?.up !== false && h?.containersStale === null && c.status === "running";
         ctx.fillStyle = !on ? "#ef3b30" : this.reduced || Math.floor(time * 2.5 + i * 1.9 + r) % 4 ? "#5cff8a" : "#2b7a45";
         this.snapRect(rx + 5, y + 6 + i * 7, 3, 2);
       }
@@ -1033,7 +1034,7 @@ export class Scene {
         this.label(t("placeFree"), p.x - p.r - 14, p.y - p.r + 6, "rgba(230,232,236,0.45)", 13, "right", 600);
         continue;
       }
-      if (h?.containers.length) this.holoFrame(place === "planet1" ? L.nabooRoster : L.tatooineRoster);
+      if (h && (h.containers.length || h.containersStale !== null)) this.holoFrame(place === "planet1" ? L.nabooRoster : L.tatooineRoster);
       this.hit({ x: p.x - p.r, y: p.y - p.r, w: p.r * 2, h: p.r * 2 }, { type: "host", id });
       this.label(id, p.x - p.r - 14, p.y - p.r + 6, down ? "#ff8a80" : "#e6e8ec", 15, "right", 800);
       this.badge(h, p.x - p.r - 96 * this.ts + 10, p.y - p.r + 16);
@@ -1169,10 +1170,16 @@ export class Scene {
    * always with their names.
    */
   private drawRoster(h: HostState | undefined, box: Box, time: number): void {
-    const units = h?.containers ?? [];
-    if (!h || !units.length) return;
+    if (!h) return;
+    const units = h.containers;
     const { ctx } = this;
     const k = this.ts;
+    const stale = h.up === false ? null : staleText(h);
+    if (stale) {
+      this.fitText(stale, box.x, box.y + 9 * k, box.w, "#ffb02e", 9);
+      box = { ...box, y: box.y + 16 * k, h: box.h - 16 * k };
+    }
+    if (!units.length) return;
     const look = units.filter(needsLook).sort((a, b) => lookRank(a) - lookRank(b));
     const calm = units.filter((c) => !needsLook(c));
     const groups = FACTION_ORDER.map((f) => ({ f, list: calm.filter((c) => c.faction === f) })).filter((g) => g.list.length);
@@ -1213,7 +1220,7 @@ export class Scene {
     const { cardH, rowH, font, spots, heads } = p!;
     const limit = box.y + box.h + 6;
 
-    const down = h.up === false;
+    const down = h.up === false || stale !== null;
     if (down) ctx.globalAlpha = 0.45;
     look.forEach((c, i) => {
       const y = box.y + Math.floor(i / cols) * (cardH + 4 * k);

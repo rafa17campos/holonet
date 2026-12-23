@@ -3,11 +3,12 @@
 
 import type { Alert, Container, HoloEvent, HoloState, LanDevice, Session } from "../../shared/types.ts";
 import { ago, duration, getLang, severityText, t, tEvent, tHostRole, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
-import { fillingUp, healthKind, healthText } from "./health.ts";
+import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { trendOf } from "./trends.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { esc, type Tab } from "./panel.ts";
+import { snoozeAlert, snoozedHtml } from "./snoozeview.ts";
 import { statusKey } from "./scene.ts";
 
 type Section = "now" | "sessions" | "machines" | "sites" | "updates" | "vulns" | "health" | "lan" | "log";
@@ -129,10 +130,11 @@ export class TextView {
     for (const a of alerts.filter((x) => x.level !== "info")) {
       item(
         a.level === "critical" ? "bad" : "warn",
-        `<span class="tv-lvl tv-lvl-${a.level}">${esc(tLevel(a.level))}</span> <b>${esc(a.name)}</b>${a.host ? ` · ${esc(a.host)}` : ""}${a.since ? ` <span class="tv-dim">${esc(ago(Date.parse(a.since)))}</span>` : ""}${a.summary ? `<div class="tv-quote">${esc(a.summary)}</div>` : ""}`,
+        `<span class="tv-lvl tv-lvl-${a.level}">${esc(tLevel(a.level))}</span> <b>${esc(a.name)}</b>${a.host ? ` · ${esc(a.host)}` : ""}${a.since ? ` <span class="tv-dim">${esc(ago(Date.parse(a.since)))}</span>` : ""}${a.summary ? `<div class="tv-quote">${esc(a.summary)}</div>` : ""}${snoozeAlert(a)}`,
       );
     }
     for (const h of st.hosts.filter((x) => x.tunnelConnections === 0)) item("bad", `<b>${esc(t("tunnel"))} ${esc(h.id)}</b> ×0`);
+    for (const h of st.hosts.filter((x) => x.up !== false && x.containersStale !== null)) item("warn", `<b>${esc(h.id)}</b>: ${esc(staleText(h))}`);
     const down = new Set(st.hosts.filter((h) => h.up === false).map((h) => h.id));
     const stopped = st.hosts.flatMap((h) => h.containers).filter((c) => c.status !== "running" && !down.has(c.host));
     if (stopped.length) {
@@ -156,7 +158,7 @@ export class TextView {
       if (!v.ok && v.error !== "not yet") item("warn", `<b>${esc(k)}</b> <span class="tv-dim">${esc(v.error ?? "")}${v.at ? ` · ${esc(t("dataFrom"))} ${esc(ago(v.at))}` : ""}</span>`);
     }
     if (!st.settings.hosts.length) item("warn", esc(t("noHostsYet")));
-    return items.length ? `<ul class="tv-now">${items.join("")}</ul>` : `<p class="tv-ok">✓ ${esc(t("nothingPending"))}</p>`;
+    return `${items.length ? `<ul class="tv-now">${items.join("")}</ul>` : `<p class="tv-ok">✓ ${esc(t("nothingPending"))}</p>`}${snoozedHtml(st.snoozed)}`;
   }
 
   // --- areas ---------------------------------------------------------------------------------
@@ -205,7 +207,7 @@ export class TextView {
         `<b>${esc(h.id)}</b><div class="tv-dim tv-small">${esc(tHostRole(h.id))}</div>`,
         h.up === false ? `<span class="tv-bad">${esc(t("down"))}</span>` : h.up ? `<span class="tv-good">${esc(t("up"))}</span>` : `<span class="tv-dim">${esc(t("unknown"))}</span>`,
         gauges,
-        h.containers.length ? `${running}/${h.containers.length} ${esc(t("running"))}` : "",
+        h.containersStale !== null ? `<span class="tv-warn">${esc(t("unknown"))}</span>` : h.containers.length ? `${running}/${h.containers.length} ${esc(t("running"))}` : "",
         notes.join(" · "),
       ];
     });

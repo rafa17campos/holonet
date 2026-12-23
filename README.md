@@ -41,7 +41,9 @@ and in text mode, and its pilots stand next to the pod.
 
 Containers with something to look at (stopped, unhealthy, a fixable critical
 CVE, an update) get a card that says what it is; the healthy ones stand
-below in formation, one row per kind, always with their names.
+below in formation, one row per kind, always with their names. When a
+machine's WUD stops reporting, its last known containers stay, greyed out,
+with how old the data is.
 
 What moves means something: a shuttle flies from the gate to a machine when a
 container is deployed or comes back, smoke rises from a machine above 90 %
@@ -73,6 +75,11 @@ Remote Control is on, and its pull request.
 - **Search** (`/` or Ctrl+K): machines, containers, sessions, sites, devices.
 - **Copy task for Claude**, on containers with a problem and on alerts: copies a
   prompt with the context, to paste in a session.
+- **Put off** (☾) an alert or an update until a date, until the next version or
+  until the alert resolves, with a reason: it leaves every view and count and
+  waits in a folded list, from where it can be brought back. Only owners can,
+  it is written to the audit log, and it changes nothing outside holonet:
+  Grafana, Telegram and WUD go on as they were.
 - **Hand to Claude** (optional, see below): opens that session on the server,
   confirmed with a passkey. holonet itself never updates or restarts anything.
 
@@ -91,8 +98,9 @@ All read-only.
 - **Grafana** alert API: firing and pending alerts.
 - **Local session registries** (`~/.claude/sessions`, `~/.claude-rc/sessions`
   of the machine holonet runs on): every live session there, with or without
-  Remote Control, plus its transcript for the first prompt, last prompt and
-  last PR.
+  Remote Control, plus its transcript for the first prompt, last prompt,
+  last PR and, while it waits for you, the command or question it is about
+  (shown, but only the tool's name goes to the event log).
 - **GitHub** (optional, a read-only token): whether the pull request of a session
   is open, merged or closed, and its checks. Without a token the cards just
   link to it.
@@ -317,7 +325,7 @@ API:
   `/api/passkey/login`; with a login `POST`/`DELETE /api/vex` (mark / undo "not
   applicable"), `POST /api/passkey/add/options`, `/api/passkey/add`,
   `/api/passkey/confirm/options`, `/api/passkey/invite`, `/api/passkey/remove`
-  and `/api/account/forget`; owners only, `PUT /api/settings`, `GET`/`POST
+  and `/api/account/forget`; owners only, `PUT /api/settings`, `POST`/`DELETE /api/snooze` (put off / bring back), `GET`/`POST
   /api/jobs` and `POST /api/jobs/close` (tasks for Claude);
 - `POST /api/hook` with the hooks' Bearer token.
 
@@ -391,7 +399,9 @@ State on disk (`HOLONET_DATA_DIR`) is append-only JSON lines: `events.jsonl`
 wins, tombstones for forgotten ones; compacted at 1 MB) and `lan.jsonl`. The
 settings are `settings.json`, rewritten only when you save. Accounts,
 passkeys, open sessions, the audit log (every login, failure, save, mark and
-task) and the tasks for Claude are in `holonet.db` (SQLite, mode 600);
+task), the tasks for Claude, what was put off and the image each container last
+ran (an update is a change of image id, so rebuilds of the same tag and updates
+made while holonet was off are logged too) are in `holonet.db` (SQLite, mode 600);
 `users.json`, `sessions.json` and `audit.jsonl` of older versions are taken in
 once and renamed `*.migrated`. `holonet.backup.db` is a whole copy made at start
 and every day: restore that one if the live file was copied mid-change. Back up the data folder: it is all there.
@@ -456,3 +466,5 @@ your input") count as idle, not as a question. The server shows a session as
 "no signal" after 6 hours without events and forgets it after 24.
 
 All pixel art is drawn in code for this project; there are no external assets.
+This is a fan project: Star Wars and its names belong to Lucasfilm and Disney,
+who have nothing to do with it.

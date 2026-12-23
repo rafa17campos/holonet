@@ -158,6 +158,7 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
         ? { tag: candidate && candidate !== current ? candidate : "digest", kind: undef(m.update_kind_semver_diff) ?? undef(m.update_kind_kind) ?? "unknown" }
         : null,
       vulns: vulnIndex.get(`${host}/${name}`) ?? null,
+      ...(undef(m.image_id) ? { imageId: m.image_id.replace(/^sha256:/, "").slice(0, 16) } : {}),
     };
     const list = containersByHost.get(host) ?? [];
     list.push(c);
@@ -171,6 +172,8 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
   }
 
   const now = Date.now() / 1000;
+  // WUD runs in a container itself, so a machine with none is a WUD that does not answer
+  if (!lost("wud")) for (const s of wud) if (s.metric.watcher) reportedAt.set(s.metric.watcher, Date.now());
   const hosts = settings().hosts.map((h): HostState => {
     const old = prev.find((x) => x.id === h.id);
     let isUp: boolean | null = null;
@@ -206,8 +209,9 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
     }
     let containers = [...(containersByHost.get(h.wudWatcher ?? "") ?? []), ...(h.wudWatcher ? [] : containersByHost.get(h.id) ?? [])]
       .sort((a, b) => a.name.localeCompare(b.name));
+    const silent = Boolean(h.wudWatcher) && !lost("wud") && !containers.some((c) => !c.process);
     if (old) {
-      if (lost("wud")) {
+      if (lost("wud") || silent) {
         // Keep the old Docker containers, with the fresh host processes.
         const fresh = containers.filter((c) => c.process);
         containers = [...old.containers.filter((c) => !c.process), ...fresh].sort((a, b) => a.name.localeCompare(b.name));
@@ -235,11 +239,18 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
       gpu: gpu ? { load: pctOf(gpu.load), tempC: gpu.tempC === null ? null : Math.round(gpu.tempC) } : null,
       tunnelConnections: lost("tunnels") ? (old?.tunnelConnections ?? null) : (tunnelByHost.get(h.id) ?? null),
       containers,
+      containersStale: lost("wud") ? (old?.containersStale ?? null) : silent ? staleSince(reportedAt.get(h.wudWatcher!), Date.now()) : null,
       alerts: [],
     };
   });
   return { hosts, failed };
 }
+
+/** When each WUD watcher last reported its containers. */
+const reportedAt = new Map<string, number>();
+/** One missed scrape is not worth a word. */
+const SILENT_MS = 90_000;
+export const staleSince = (last: number | undefined, now: number): number | null => (last === undefined ? 0 : now - last > SILENT_MS ? last : null);
 
 const unitMisses = new Map<string, number>();
 

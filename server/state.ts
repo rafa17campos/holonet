@@ -16,6 +16,8 @@ import { settings } from "./settings.ts";
 import { collectHealth } from "./health.ts";
 import { withPrStates } from "./github.ts";
 import { digest } from "../shared/digest.ts";
+import { noteImages } from "./images.ts";
+import { dropSpent, snooze, snoozes, withSnoozes } from "./snooze.ts";
 import { collectRoutes } from "./routes.ts";
 import { collectHookSessions, collectRegistrySessions } from "./sessions.ts";
 
@@ -126,6 +128,9 @@ export function diffAlerts(prev: HostState["alerts"], next: HostState["alerts"])
   return out;
 }
 
+/** For the log: a local session's message carries the command it wants to run, which is not kept. */
+const waitingDetail = (s: Session) => (s.source === "registry" ? s.message?.split(": ")[0] : s.message) ?? undefined;
+
 export function diffSessions(prev: Session[], next: Session[]): HoloEvent[] {
   const at = Date.now();
   const out: HoloEvent[] = [];
@@ -136,7 +141,7 @@ export function diffSessions(prev: Session[], next: Session[]): HoloEvent[] {
       continue;
     }
     if (p.state === "busy" && s.state === "idle") out.push({ at, kind: "session_done", host: s.host, subject: s.name, detail: s.project });
-    if (p.state !== "waiting" && s.state === "waiting") out.push({ at, kind: "session_waiting", host: s.host, subject: s.name, detail: s.message ?? undefined });
+    if (p.state !== "waiting" && s.state === "waiting") out.push({ at, kind: "session_waiting", host: s.host, subject: s.name, detail: waitingDetail(s) });
     if (p.state !== "ended" && s.state === "ended") out.push({ at, kind: "session_ended", host: s.host, subject: s.name });
   }
   for (const p of prev) {
@@ -183,15 +188,20 @@ export async function refreshInfra(): Promise<void> {
   try {
     const { hosts: collected, failed } = await collectInfra(hosts);
     const next = debounceDown(hosts, collected, downStreak);
-    if (primed.infra) emit(diffInfra(hosts, next));
+    const updated = noteImages(next.flatMap((h) => h.containers));
+    // recreated with another image: that is an update, not a new container
+    const isUpdate = (e: HoloEvent) => e.kind === "container_new" && updated.some((u) => u.host === e.host && u.subject === e.subject);
+    emit([...(primed.infra ? diffInfra(hosts, next).filter((e) => !isUpdate(e)) : []), ...updated]);
     hosts = next;
     primed.infra = true;
     sources.prometheus = failed.length ? partial(`${failed.length} queries failed: ${failed.join(", ")}`) : ok();
   } catch (err) {
     sources.prometheus = fail(err, sources.prometheus);
   }
+  let answered = false;
   try {
     const next = await collectAlerts();
+    answered = true;
     if (primed.alerts) emit(diffAlerts(alerts, next));
     alerts = next;
     primed.alerts = true;
@@ -199,6 +209,7 @@ export async function refreshInfra(): Promise<void> {
   } catch (err) {
     sources.grafana = fail(err, sources.grafana);
   }
+  dropSpent(hosts, answered ? alerts : null);
 }
 
 export async function refreshHealth(): Promise<void> {
@@ -303,17 +314,22 @@ export async function refreshLan(): Promise<void> {
   }
 }
 
+/** Puts off an alert or an update that is there now; an error string when it cannot be. */
+export const snoozeNow = (body: Record<string, unknown>, user: string) => snooze(body, hosts, alerts, user);
+
 export function snapshot(): HoloState {
+  const awake = withSnoozes(hosts.map((h) => ({ ...h, alerts: alerts.filter((a) => a.host === h.id) })), alerts.filter((a) => a.host === null), snoozes());
   return {
     generatedAt: Date.now(),
-    hosts: hosts.map((h) => ({ ...h, alerts: alerts.filter((a) => a.host === h.id) })),
+    hosts: awake.hosts,
     sessions: withPrStates(sessions),
     routes,
     events,
-    strayAlerts: alerts.filter((a) => a.host === null),
+    strayAlerts: awake.strayAlerts,
     lan: lan.map((d) => ({ ...applyLanSettings(d, settings()), presence: presenceOf(presence[d.mac]) })),
     settings: settings(),
     health,
+    snoozed: awake.snoozed,
     sources,
   };
 }

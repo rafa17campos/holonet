@@ -5,7 +5,7 @@
 import type { Alert, HoloState, Session } from "../../shared/types.ts";
 import type { Digest } from "../../shared/digest.ts";
 import { esc } from "./editor.ts";
-import { fillingUp, healthKind, healthText } from "./health.ts";
+import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
 import { ago, count, severityText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
 import { hostIssues } from "./issues.ts";
 import { newLanDevices } from "./landevices.ts";
@@ -13,6 +13,7 @@ import type { Nav } from "./nav.ts";
 import type { Panel } from "./panel.ts";
 import { portraitUrl, spriteUrl } from "./portraits.ts";
 import { statusKey } from "./scene.ts";
+import { snoozedHtml } from "./snoozeview.ts";
 import { updatesTask } from "./tasks.ts";
 import { barsPath, trendOf } from "./trends.ts";
 
@@ -125,6 +126,7 @@ export class PocketView {
       ...u.critical.map((a) => alertCard("bad", a)),
       ...u.tunnels.map((h) => card("bad", `h:${h.id}`, `${t("tunnel")} ${h.id} ×0`, "")),
       ...u.warnings.map((a) => alertCard("warn", a)),
+      ...u.silent.map((h) => card("warn", `h:${h.id}`, h.id, staleText(h)!)),
       ...u.stopped.map((c) => card("warn", `c:${c.host}/${c.name}`, `${c.name} · ${t(statusKey(c.status))}`, c.host)),
       ...u.ailing.map((i) => card(i.level === "bad" ? "bad" : "warn", i.host ? `h:${i.host}` : null, `${healthKind(i)}: ${i.subject}`, healthText(i))),
       ...u.filling.map((f) => card("warn", `h:${f.host}`, `${f.host}: ${t("diskSoon").replace("{d}", String(f.days))}`, f.mount)),
@@ -212,6 +214,7 @@ export class PocketView {
       ${section(t("infoAlertsTitle"), "", pending.map((a) => p.alertRow(a)))}
       ${section(t("stopped"), "warn-text", u.stopped.map((c) => row(`c:${c.host}/${c.name}`, "high", c.name, `${c.host} · ${t(statusKey(c.status))}`)))}
       ${section(t("disk"), "warn-text", u.filling.map((f) => row(`h:${f.host}`, "high", f.host, `${t("diskSoon").replace("{d}", String(f.days))} · ${f.mount}`)))}
+      ${snoozedHtml(st.snoozed)}
       ${p.healthHtml(st.health)}
       ${section(t("textVulns"), "bad-text", fixable.map((c) => row(`c:${c.host}/${c.name}`, "crit", c.name, `${c.host} · ${severityText({ ...c.vulns!, high: 0, medium: 0, low: 0 })}`)))}
       ${unfixable ? `<p class="pk-rest" data-page="list:threats" tabindex="0" role="button">${esc(t("pkUnfixable").replace("{n}", String(unfixable)))} ›</p>` : ""}
@@ -228,6 +231,7 @@ function urgent(st: HoloState) {
     waiting: st.sessions.filter((s) => s.state === "waiting"),
     down,
     tunnels: st.hosts.filter((h) => h.tunnelConnections === 0),
+    silent: st.hosts.filter((h) => h.up !== false && h.containersStale !== null),
     sites: st.routes.filter((r) => r.ok === false && !r.blocked),
     critical: alerts.filter((a) => a.level === "critical"),
     warnings: alerts.filter((a) => a.level === "warning"),

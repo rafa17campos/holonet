@@ -21,7 +21,7 @@ export interface Digest {
   done: { subject: string; host: HostId | null; project: string; at: number; times: number }[];
   outages: Outage[];
   alerts: { subject: string; host: HostId | null; level: AlertLevel; at: number; resolved: boolean }[];
-  /** New or re-created containers (a deploy or an update). */
+  /** New, re-created or updated containers; detail is the image, "old → new" or the tag that was rebuilt. */
   deployed: { subject: string; host: HostId | null; detail: string; at: number }[];
   gone: { subject: string; host: HostId | null }[];
   updates: { subject: string; host: HostId | null; detail: string }[];
@@ -79,6 +79,15 @@ export function digest(events: HoloEvent[], from: number): Digest {
         updates.delete(key);
         deployed.set(key, { subject: e.subject, host: e.host, detail: e.detail ?? "", at: e.at });
         break;
+      case "container_updated": {
+        gone.delete(key);
+        updates.delete(key);
+        // several in a row: from the first version to the last
+        const [from, to] = (e.detail ?? "").split(" → ");
+        const before = deployed.get(key)?.detail.split(" → ");
+        deployed.set(key, { subject: e.subject, host: e.host, detail: to && before?.length === 2 ? `${before[0]} → ${to}` : to ? `${from} → ${to}` : from, at: e.at });
+        break;
+      }
       case "container_gone":
         deployed.delete(key);
         gone.set(key, { subject: e.subject, host: e.host });

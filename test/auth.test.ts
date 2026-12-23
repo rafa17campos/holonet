@@ -25,10 +25,10 @@ const sessionUser = (req: import("node:http").IncomingMessage) => whoIs(req)?.us
 
 test("accounts come from the command line, stored as scrypt hashes only", () => {
   assert.equal(accountsExist(), false);
-  assert.throws(() => cli(["set-password", "rafa"], "short\n"));
-  cli(["set-password", "Rafa"], "correct horse battery\n");
+  assert.throws(() => cli(["set-password", "alice"], "short\n"));
+  cli(["set-password", "Alice"], "correct horse battery\n");
   const raw = readFileSync(join(dir, "holonet.db"), "latin1");
-  assert.match(raw, /rafa/);
+  assert.match(raw, /alice/);
   assert.match(raw, /scrypt\$32768\$8\$1\$/);
   assert.doesNotMatch(raw, /correct horse/);
   assert.equal(statSync(join(dir, "holonet.db")).mode & 0o777, 0o600);
@@ -37,12 +37,12 @@ test("accounts come from the command line, stored as scrypt hashes only", () => 
 
 test("a login gives a strict session cookie; logout ends it", async () => {
   const res = fakeRes();
-  const r = await login("rafa", "correct horse battery", none, res);
-  assert.deepEqual(r, { ok: true, user: "rafa" });
+  const r = await login("alice", "correct horse battery", none, res);
+  assert.deepEqual(r, { ok: true, user: "alice" });
   const set = res.headers["set-cookie"];
   assert.match(set, /^holonet_session=[\w-]{40,}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000$/);
   const cookie = set.split(";")[0];
-  assert.equal(sessionUser(reqWith(`other=1; ${cookie}`)), "rafa");
+  assert.equal(sessionUser(reqWith(`other=1; ${cookie}`)), "alice");
   assert.equal(sessionUser(reqWith("holonet_session=forged")), null);
   logout(reqWith(cookie), fakeRes());
   assert.equal(sessionUser(reqWith(cookie)), null);
@@ -51,7 +51,7 @@ test("a login gives a strict session cookie; logout ends it", async () => {
 test("sessions survive a restart, can be closed from another device, and end with the password", async () => {
   const open = async () => {
     const res = fakeRes();
-    assert.equal((await login("rafa", "correct horse battery", none, res)).ok, true);
+    assert.equal((await login("alice", "correct horse battery", none, res)).ok, true);
     return res.headers["set-cookie"].split(";")[0];
   };
   const [a, b, c] = [await open(), await open(), await open()];
@@ -63,10 +63,10 @@ test("sessions survive a restart, can be closed from another device, and end wit
   forget(who, { session: other.id });
   assert.equal([b, c].filter((x) => sessionUser(reqWith(x))).length, 1);
   forget(who, { others: true });
-  assert.deepEqual([a, b, c].map((x) => sessionUser(reqWith(x))), ["rafa", null, null]);
-  cli(["set-password", "rafa"], "another long password\n");
+  assert.deepEqual([a, b, c].map((x) => sessionUser(reqWith(x))), ["alice", null, null]);
+  cli(["set-password", "alice"], "another long password\n");
   assert.equal(sessionUser(reqWith(a)), null, "a new password closes what was open");
-  cli(["set-password", "rafa"], "correct horse battery\n");
+  cli(["set-password", "alice"], "correct horse battery\n");
 });
 
 test("later accounts are agents, with short sessions, until made owners", async () => {
@@ -89,21 +89,21 @@ test("deviceName tells your devices apart", () => {
 });
 
 test("wrong passwords and unknown users fail alike, then everyone waits", async () => {
-  for (let i = 0; i < 4; i++) assert.equal((await login(i % 2 ? "rafa" : "nobody", "wrong password!", none, fakeRes())).ok, false);
+  for (let i = 0; i < 4; i++) assert.equal((await login(i % 2 ? "alice" : "nobody", "wrong password!", none, fakeRes())).ok, false);
   assert.equal(loginWait(), 0, "four free tries");
-  await login("rafa", "wrong password!", none, fakeRes());
+  await login("alice", "wrong password!", none, fakeRes());
   assert.ok(loginWait() > 0);
-  const blocked = await login("rafa", "correct horse battery", none, fakeRes());
+  const blocked = await login("alice", "correct horse battery", none, fakeRes());
   assert.equal(blocked.ok, false);
   assert.equal(!blocked.ok && blocked.status, 429, "even the right password waits");
   const log = db().prepare("SELECT action, detail FROM audit").all().map((r) => ({ action: r.action, ...JSON.parse(String(r.detail)) }));
-  assert.ok(log.some((e) => e.action === "account_created" && e.account === "rafa"));
+  assert.ok(log.some((e) => e.action === "account_created" && e.account === "alice"));
   assert.equal(log.filter((e) => e.action === "login_failed").length, 5);
 });
 
 test("removing an account ends its sessions", async () => {
   // a fresh process: the throttle above is per server
-  const out = cli(["remove", "rafa"], "");
-  assert.match(out, /removed rafa/);
+  const out = cli(["remove", "alice"], "");
+  assert.match(out, /removed alice/);
   assert.equal(accountsExist(), false);
 });

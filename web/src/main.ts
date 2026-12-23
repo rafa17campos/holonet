@@ -116,6 +116,7 @@ function patch(p: HoloPatch): void {
   if (p.lan) next.lan = p.lan;
   if (p.settings) next.settings = p.settings;
   if (p.health) next.health = p.health;
+  if (p.snoozed) next.snoozed = p.snoozed;
   if (p.events) next.events = p.events;
   else if (p.newEvents) next.events = trimEvents([...p.newEvents, ...state.events]);
   apply(next);

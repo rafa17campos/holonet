@@ -11,7 +11,7 @@ import { DigestView } from "./digestview.ts";
 import { containerIssues, hostIssues } from "./issues.ts";
 import { isPocket, type Move, type Nav, type Page } from "./nav.ts";
 import { heroUrl, spriteUrl } from "./portraits.ts";
-import { fillingUp, healthKind, healthText } from "./health.ts";
+import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { Search } from "./search.ts";
 import { sparkline, trendOf } from "./trends.ts";
@@ -19,6 +19,7 @@ import { alertTask, containerTask, updatesTask } from "./tasks.ts";
 import { VulnView } from "./vulnview.ts";
 import { AccountView } from "./accountview.ts";
 import { canEdit, canLaunch } from "./auth.ts";
+import { SnoozeView, snoozeAlert, snoozeUpdate, snoozedHtml, snoozedUpdate } from "./snoozeview.ts";
 import { JobsView } from "./jobsview.ts";
 
 export type Tab = "fleet" | "systems" | "threats" | "routes" | "lan" | "log";
@@ -210,6 +211,7 @@ export class Panel {
     });
     this.accountView = new AccountView(root);
     new JobsView(root);
+    new SnoozeView(root);
     this.bindEditor(root);
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
@@ -284,12 +286,13 @@ export class Panel {
         return;
       }
       const el = target.closest<HTMLElement>("[data-pick]");
-      if (el && !target.closest("a")) {
+      if (el && !target.closest("a, [data-snooze], [data-wake]")) {
         if (el.closest(".digest")) this.jump(el.dataset.pick!);
         else this.choose(this.resolve(el.dataset.pick!));
       }
     });
     root.addEventListener("keydown", (e) => {
+      if ((e.target as HTMLElement).closest("[data-snooze], [data-wake]")) return;
       const el = (e.target as HTMLElement).closest<HTMLElement>("[data-pick]");
       if (el && (e.key === "Enter" || e.key === " ")) {
         e.preventDefault();
@@ -651,6 +654,7 @@ export class Panel {
     if (routesDown.length) chips.push(chip("bad", `<b>${routesDown.length}</b> ${esc(t(routesDown.length === 1 ? "sitesDown" : "sitesDownN"))}`, `routes|r:${routesDown[0].url}`));
     if (critAlerts.length) chips.push(chip("bad", `<b>${critAlerts.length}</b> ${esc(t(critAlerts.length === 1 ? "critAlert" : "critAlerts"))}`, critAlerts[0].host ? `threats|a:${critAlerts[0].host}` : "threats|"));
     if (warnAlerts.length) chips.push(chip("warn", `<b>${warnAlerts.length}</b> ${esc(t(warnAlerts.length === 1 ? "warnAlert" : "warnAlerts"))}`, warnAlerts[0].host ? `threats|a:${warnAlerts[0].host}` : "threats|"));
+    for (const h of hosts) if (!isDown(h) && h.containersStale !== null) chips.push(chip("warn", `<b>${esc(h.id)}</b>: ${esc(t("noContainerData"))}`, `systems|h:${h.id}`));
     if (stopped.length) chips.push(chip("warn", `<b>${stopped.length}</b> ${esc(t("stoppedShort"))}`, "systems|"));
     if (fixable.length) chips.push(chip("bad", `<b>${fixable.length}</b> ${esc(t("fixableCves"))}`, "threats|"));
     if (ailing.length) chips.push(chip(ailing[0].level === "bad" ? "bad" : "warn", `<b>${ailing.length}</b> ${esc(t("hChip"))}`, "systems|"));
@@ -987,6 +991,7 @@ export class Panel {
           <div class="card-head"><strong>${esc(h.id)}</strong><span class="pill ${isDown(h) ? "bad" : h.up ? "ok" : "unk"}">${esc(isDown(h) ? t("down") : h.up ? t("up") : t("unknown"))}</span></div>
           <small>${esc(tHostRole(h.id))}</small>
           ${this.bars(h)}${this.forecast(h.id)}
+          ${staleText(h) ? `<small class="warn-text">${esc(staleText(h))}</small>` : ""}
           ${counts.length ? `<div class="chips">${counts.map(([f, n]) => `<span style="--c:${factionColor(f)}">${esc(tFaction(f))} ${n}</span>`).join("")}</div>` : ""}
           <small>${[
             h.uptimeS !== null ? `${esc(t("uptime"))} ${esc(duration(h.uptimeS))}` : "",
@@ -1017,7 +1022,7 @@ export class Panel {
     const dot = a.level === "critical" ? "crit" : a.level === "warning" ? "high" : "info";
     const inner = `<i class="state ${dot}${firing(a) ? "" : " pending"}"></i>
       <div class="grow"><strong>${esc(a.name)}</strong><small>${esc(a.host ?? "?")}${firing(a) ? "" : ` · ${esc(t("pending"))}`}${a.summary ? ` · ${esc(a.summary)}` : ""}${a.since ? ` · ${esc(ago(Date.parse(a.since)))}` : ""}</small></div>
-      <span class="lvl lvl-${a.level}">${esc(tLevel(a.level))}</span>`;
+      <span class="lvl lvl-${a.level}">${esc(tLevel(a.level))}</span>${snoozeAlert(a)}`;
     return a.host ? this.row(`a:${a.host}`, inner) : `<li class="row">${inner}</li>`;
   }
 
@@ -1037,7 +1042,8 @@ export class Panel {
       .filter((c) => (c.vulns?.critical ?? 0) > 0)
       .sort((a, b) => (b.vulns!.fixableCritical - a.vulns!.fixableCritical) || (b.vulns!.critical - a.vulns!.critical) || (b.vulns!.fixableHigh - a.vulns!.fixableHigh));
     const alerts = [...st.hosts.flatMap((h) => h.alerts), ...st.strayAlerts].sort(byUrgency);
-    if (!vuln.length && !alerts.length) return `<p class="empty">${esc(t("noThreats"))}</p>`;
+    const later = snoozedHtml(st.snoozed);
+    if (!vuln.length && !alerts.length) return `<p class="empty">${esc(t("noThreats"))}</p>${later}`;
     const section = (level: Alert["level"], title: string, cls: string) => {
       const list = alerts.filter((a) => a.level === level);
       return list.length ? `<h3 class="${cls}">${esc(title)} · ${list.length}</h3><ul class="list">${list.map((a) => this.alertRow(a)).join("")}</ul>` : "";
@@ -1045,6 +1051,7 @@ export class Panel {
     return `${section("critical", `${t("sithLord")} · ${t("critAlertsTitle")}`, "bad-text")}
       ${section("warning", `${t("sithInquisitor")} · ${t("warnAlertsTitle")}`, "warn-text")}
       ${section("info", t("infoAlertsTitle"), "")}
+      ${later}
       ${vuln.length ? `<h3>${esc(t("sithFighters"))} · ${esc(t("vulns"))}</h3><ul class="list">${vuln.map((c) => this.vulnRow(c)).join("")}</ul>` : ""}`;
   }
 
@@ -1260,6 +1267,7 @@ export class Panel {
             [t("vulns"), v ? esc(severityText(v)) : null],
           ])}
           ${isStopped(c) || c.update || v?.fixableCritical ? this.taskButton(containerTask(c), { kind: "container", host: c.host, name: c.name }) : ""}
+          ${c.update ? `<div class="f-open">${snoozeUpdate(c)}</div>` : snoozedUpdate(st.snoozed, c)}
           ${this.vulns.html(c, Boolean(st.settings.vulnwatchUrl))}`;
       }
       case "host": {
@@ -1277,6 +1285,7 @@ export class Panel {
             [t("tunnel"), h?.tunnelConnections != null ? `×${h.tunnelConnections}` : null],
             [t("containers"), h?.containers.length ? String(h.containers.length) : null],
           ])}
+          ${h && staleText(h) ? `<p class="needs">${esc(staleText(h))}</p>` : ""}
           ${this.charts(p.id)}
           ${this.healthHtml(st.health.filter((i) => i.host === p.id))}
           ${h?.alerts.length ? `<h3>${esc(t("alerts"))}</h3><ul class="list">${[...h.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>` : ""}

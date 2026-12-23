@@ -27,14 +27,14 @@ const cookieOf = (res: Response) => res.headers.get("set-cookie")!.split(";")[0]
 let owner = "";
 let agent = "";
 before(async () => {
-  cli(["set-password", "rafa"], "correct horse battery\n");
+  cli(["set-password", "alice"], "correct horse battery\n");
   cli(["set-password", "bot"], "a password for the bot\n");
   for (let i = 0; ; i++) {
     if (await fetch(`${base}/healthz`).then((r) => r.ok, () => false)) break;
     if (i > 100) throw new Error("the server did not start");
     await new Promise((r) => setTimeout(r, 100));
   }
-  owner = cookieOf(await call("POST", "/api/login", { body: { user: "rafa", password: "correct horse battery" } }));
+  owner = cookieOf(await call("POST", "/api/login", { body: { user: "alice", password: "correct horse battery" } }));
   agent = cookieOf(await call("POST", "/api/login", { body: { user: "bot", password: "a password for the bot" } }));
 });
 after(() => server.kill());
@@ -93,7 +93,7 @@ const phone = newKey();
 test("adding a passkey takes a login and a code from the server's machine", async () => {
   const options = (code: string) => call("POST", "/api/passkey/add/options", { cookie: owner, body: { code } });
   assert.equal((await options("AAAAA-AAAAA")).status, 403, "no code was made");
-  const code = /: (\w{5}-\w{5})/.exec(cli(["invite", "rafa"]))![1];
+  const code = /: (\w{5}-\w{5})/.exec(cli(["invite", "alice"]))![1];
   assert.equal((await options("AAAAA-AAAAA")).status, 403);
   assert.equal((await call("POST", "/api/passkey/add/options", { cookie: agent, body: { code } })).status, 403, "somebody else's code");
   const ask = async () => ((await (await options(code.toLowerCase())).json()) as { challenge: string }).challenge;
@@ -180,7 +180,7 @@ test("with a passkey, others are added and removed from the web; the session alo
 });
 
 test("an open stream ends when its session is closed elsewhere", { timeout: 40_000 }, async () => {
-  const cookie = cookieOf(await call("POST", "/api/login", { body: { user: "rafa", password: "correct horse battery" } }));
+  const cookie = cookieOf(await call("POST", "/api/login", { body: { user: "alice", password: "correct horse battery" } }));
   const stream = await call("GET", "/api/stream", { cookie });
   assert.equal(stream.status, 200);
   await call("POST", "/api/account/forget", { cookie: owner, body: { others: true } });

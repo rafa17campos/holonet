@@ -26,6 +26,8 @@ interface RegistryEntry {
   bridgeSessionId?: string;
   status?: string;
   statusUpdatedAt?: number;
+  /** While status is "waiting": "permission prompt", … */
+  waitingFor?: string;
 }
 
 /** The session's own page on claude.ai, from its Remote Control id. */
@@ -74,6 +76,8 @@ interface Digest {
   mission: string | null;
   lastPrompt: string | null;
   pr: Session["pr"];
+  /** The tool call it has not had an answer for: what a permission prompt is about. */
+  asks: string | null;
 }
 
 const digestCache = new Map<string, Digest>();
@@ -143,6 +147,36 @@ function parseLines(chunk: string): Record<string, unknown>[] {
   return out;
 }
 
+interface ToolUse {
+  type?: string;
+  id?: string;
+  name?: string;
+  tool_use_id?: string;
+  input?: Record<string, unknown>;
+}
+
+/** The first tool call without a result, as "Bash: git push", or the question it asks. */
+export function pendingCall(records: Record<string, unknown>[]): string | null {
+  const open = new Map<string, ToolUse>();
+  for (const r of records) {
+    const content = (r.message as { content?: unknown } | undefined)?.content;
+    if (r.isSidechain || !Array.isArray(content)) continue;
+    // a new order from the person leaves behind whatever was pending
+    if (r.type === "user" && !content.some((p: ToolUse) => p?.type === "tool_result")) open.clear();
+    for (const p of content as ToolUse[]) {
+      if (p?.type === "tool_use" && p.id) open.set(p.id, p);
+      if (p?.type === "tool_result" && p.tool_use_id) open.delete(p.tool_use_id);
+    }
+  }
+  const call = open.values().next().value;
+  if (!call?.name) return null;
+  const input = call.input ?? {};
+  const question = (input.questions as { question?: unknown }[] | undefined)?.[0]?.question;
+  if (typeof question === "string") return question;
+  const about = ["command", "file_path", "notebook_path", "url", "query", "pattern", "description"].map((k) => input[k]).find((v) => typeof v === "string" && v);
+  return about ? `${call.name}: ${about}` : call.name;
+}
+
 function digestTranscript(path: string): Digest {
   const st = statSync(path);
   const key = `${st.size}:${st.mtimeMs}`;
@@ -169,7 +203,7 @@ function digestTranscript(path: string): Digest {
       pr = { number: Number(r.prNumber), url: r.prUrl, repo: String(r.prRepository ?? "") };
     }
   }
-  const digest: Digest = { key, mission: clip(tidyPrompt(mission), 240), lastPrompt: clip(tidyPrompt(lastPrompt), 240), pr };
+  const digest: Digest = { key, mission: clip(tidyPrompt(mission), 240), lastPrompt: clip(tidyPrompt(lastPrompt), 240), pr, asks: clip(pendingCall(tail), 200) };
   digestCache.set(path, digest);
   return digest;
 }
@@ -200,6 +234,7 @@ export function collectRegistrySessions(): Session[] {
       const transcript = findTranscript(configDir, entry.sessionId);
       if (transcript) seenTranscripts.add(transcript);
       const digest = transcript ? digestTranscript(transcript) : null;
+      const state = mapStatus(entry.status);
       const customName = entry.nameSource && entry.nameSource !== "derived" ? entry.name : null;
       sessions.push({
         key: `${localHost()}/${entry.sessionId}`,
@@ -212,12 +247,12 @@ export function collectRegistrySessions(): Session[] {
         entrypoint: entry.entrypoint ?? null,
         rc: Boolean(entry.bridgeSessionId),
         rcUrl: rcUrl(entry.bridgeSessionId),
-        state: mapStatus(entry.status),
+        state,
         stateSince: entry.statusUpdatedAt ?? null,
         startedAt: entry.startedAt ?? null,
         mission: digest?.mission ?? null,
         lastPrompt: digest?.lastPrompt ?? null,
-        message: null,
+        message: state === "waiting" ? (digest?.asks ?? clip(entry.waitingFor, 200)) : null,
         pr: digest?.pr ?? null,
         version: entry.version ?? null,
       });

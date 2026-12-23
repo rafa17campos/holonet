@@ -1,7 +1,7 @@
 // What is wrong with a machine, in a few words and worst first.
 
 import type { Container, HoloState, HostState } from "../../shared/types.ts";
-import { fillingUp, healthKind, healthText } from "./health.ts";
+import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
 import { count, t } from "./i18n.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { statusKey } from "./scene.ts";
@@ -31,6 +31,8 @@ export function hostIssues(h: HostState, st: HoloState): Issue[] {
   for (const [label, v, normal] of [[t("cpu"), h.cpu, null], [t("ram"), h.mem, memNormal(st, h.id)], [t("disk"), h.disk, null]] as const) {
     if (v !== null && gaugeLevel(v, normal) === "crit") add("bad", `${label} ${pct(v)}`);
   }
+  const stale = staleText(h);
+  if (stale) add("warn", stale);
   for (const c of h.containers) if (c.status !== "running") add("warn", `${c.name}: ${t(statusKey(c.status))}`);
   for (const a of firing("warning")) add("warn", a.name);
   for (const i of st.health) if (i.host === h.id && i.level !== "ok") add(i.level, `${healthKind(i)}: ${healthText(i)}`);
