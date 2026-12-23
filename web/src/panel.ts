@@ -545,7 +545,7 @@ export class Panel {
         return r ? { type: "route", route: r } : null;
       }
       case "a":
-        return { type: "alerts", host: rest, alerts: st.hosts.find((h) => h.id === rest)?.alerts ?? [] };
+        return { type: "alerts", host: rest || null, alerts: rest ? st.hosts.find((h) => h.id === rest)?.alerts ?? [] : st.strayAlerts };
       case "g":
         return { type: "gate" };
       case "l": {
@@ -652,8 +652,8 @@ export class Panel {
     }
     if (down.length) chips.push(chip("bad", `<b>${down.length}</b> ${esc(t(down.length === 1 ? "hostsDown" : "hostsDownN"))}`, `systems|h:${down[0].id}`));
     if (routesDown.length) chips.push(chip("bad", `<b>${routesDown.length}</b> ${esc(t(routesDown.length === 1 ? "sitesDown" : "sitesDownN"))}`, `routes|r:${routesDown[0].url}`));
-    if (critAlerts.length) chips.push(chip("bad", `<b>${critAlerts.length}</b> ${esc(t(critAlerts.length === 1 ? "critAlert" : "critAlerts"))}`, critAlerts[0].host ? `threats|a:${critAlerts[0].host}` : "threats|"));
-    if (warnAlerts.length) chips.push(chip("warn", `<b>${warnAlerts.length}</b> ${esc(t(warnAlerts.length === 1 ? "warnAlert" : "warnAlerts"))}`, warnAlerts[0].host ? `threats|a:${warnAlerts[0].host}` : "threats|"));
+    if (critAlerts.length) chips.push(chip("bad", `<b>${critAlerts.length}</b> ${esc(t(critAlerts.length === 1 ? "critAlert" : "critAlerts"))}`, `threats|a:${critAlerts[0].host ?? ""}`));
+    if (warnAlerts.length) chips.push(chip("warn", `<b>${warnAlerts.length}</b> ${esc(t(warnAlerts.length === 1 ? "warnAlert" : "warnAlerts"))}`, `threats|a:${warnAlerts[0].host ?? ""}`));
     for (const h of hosts) if (!isDown(h) && h.containersStale !== null) chips.push(chip("warn", `<b>${esc(h.id)}</b>: ${esc(t("noContainerData"))}`, `systems|h:${h.id}`));
     if (stopped.length) chips.push(chip("warn", `<b>${stopped.length}</b> ${esc(t("stoppedShort"))}`, "systems|"));
     if (fixable.length) chips.push(chip("bad", `<b>${fixable.length}</b> ${esc(t("fixableCves"))}`, "threats|"));
@@ -1021,9 +1021,9 @@ export class Panel {
   alertRow(a: Alert): string {
     const dot = a.level === "critical" ? "crit" : a.level === "warning" ? "high" : "info";
     const inner = `<i class="state ${dot}${firing(a) ? "" : " pending"}"></i>
-      <div class="grow"><strong>${esc(a.name)}</strong><small>${esc(a.host ?? "?")}${firing(a) ? "" : ` · ${esc(t("pending"))}`}${a.summary ? ` · ${esc(a.summary)}` : ""}${a.since ? ` · ${esc(ago(Date.parse(a.since)))}` : ""}</small></div>
+      <div class="grow"><strong>${esc(a.name)}</strong><small>${[a.host, firing(a) ? null : t("pending"), a.summary, a.since ? ago(Date.parse(a.since)) : null].filter(Boolean).map((x) => esc(x!)).join(" · ")}</small></div>
       <span class="lvl lvl-${a.level}">${esc(tLevel(a.level))}</span>${snoozeAlert(a)}`;
-    return a.host ? this.row(`a:${a.host}`, inner) : `<li class="row">${inner}</li>`;
+    return this.row(`a:${a.host ?? ""}`, inner);
   }
 
   private vulnRow(c: Container): string {
@@ -1036,14 +1036,20 @@ export class Panel {
     );
   }
 
+  /** Alerts that belong to no machine, in a group of their own. */
+  strayHtml(st: HoloState): string {
+    const list = [...st.strayAlerts].sort(byUrgency);
+    return list.length ? `<h3>${esc(t("stray"))} · ${list.length}</h3><ul class="list">${list.map((a) => this.alertRow(a)).join("")}</ul>` : "";
+  }
+
   private threatsHtml(st: HoloState): string {
     const vuln = st.hosts
       .flatMap((h) => h.containers)
       .filter((c) => (c.vulns?.critical ?? 0) > 0)
       .sort((a, b) => (b.vulns!.fixableCritical - a.vulns!.fixableCritical) || (b.vulns!.critical - a.vulns!.critical) || (b.vulns!.fixableHigh - a.vulns!.fixableHigh));
-    const alerts = [...st.hosts.flatMap((h) => h.alerts), ...st.strayAlerts].sort(byUrgency);
+    const alerts = st.hosts.flatMap((h) => h.alerts).sort(byUrgency);
     const later = snoozedHtml(st.snoozed);
-    if (!vuln.length && !alerts.length) return `<p class="empty">${esc(t("noThreats"))}</p>${later}`;
+    if (!vuln.length && !alerts.length && !st.strayAlerts.length) return `<p class="empty">${esc(t("noThreats"))}</p>${later}`;
     const section = (level: Alert["level"], title: string, cls: string) => {
       const list = alerts.filter((a) => a.level === level);
       return list.length ? `<h3 class="${cls}">${esc(title)} · ${list.length}</h3><ul class="list">${list.map((a) => this.alertRow(a)).join("")}</ul>` : "";
@@ -1051,6 +1057,7 @@ export class Panel {
     return `${section("critical", `${t("sithLord")} · ${t("critAlertsTitle")}`, "bad-text")}
       ${section("warning", `${t("sithInquisitor")} · ${t("warnAlertsTitle")}`, "warn-text")}
       ${section("info", t("infoAlertsTitle"), "")}
+      ${this.strayHtml(st)}
       ${later}
       ${vuln.length ? `<h3>${esc(t("sithFighters"))} · ${esc(t("vulns"))}</h3><ul class="list">${vuln.map((c) => this.vulnRow(c)).join("")}</ul>` : ""}`;
   }
@@ -1111,7 +1118,7 @@ export class Panel {
       return r ? `r:${r.url}` : null;
     }
     if (e.kind.startsWith("host_") || e.kind.startsWith("tunnel_")) return `h:${e.subject}`;
-    if (e.kind.startsWith("alert_") && e.host) return `a:${e.host}`;
+    if (e.kind.startsWith("alert_") && (e.host || st.strayAlerts.some((a) => a.name === e.subject))) return `a:${e.host ?? ""}`;
     if (e.kind.startsWith("blockade")) return "g";
     if (e.kind === "lan_new") {
       const ip = e.detail?.split("|")[2];
@@ -1308,8 +1315,8 @@ export class Panel {
           ])}${r.blocked ? `<p class="blockade"><small>${esc(t("blockadeHint"))}</small></p>` : ""}`;
       }
       case "alerts":
-        return `<h2>${esc(t("alerts"))} · ${esc(p.host)}</h2>
-          <ul class="list">${[...p.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>${p.alerts.some(firing) ? this.taskButton(alertTask(p.host, p.alerts.filter(firing)), { kind: "alert", host: p.host }) : ""}`;
+        return `<h2>${esc(t("alerts"))} · ${esc(p.host ?? t("stray"))}</h2>
+          <ul class="list">${[...p.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>${p.host && p.alerts.some(firing) ? this.taskButton(alertTask(p.host, p.alerts.filter(firing)), { kind: "alert", host: p.host }) : ""}`;
       case "gate":
         return `<h2>${esc(t("gate"))}</h2>${this.routesHtml(st)}`;
       case "lan":
@@ -1333,7 +1340,7 @@ export class Panel {
         return `<strong>${esc(shortUrl(p.route.url))}</strong><small>${esc(p.route.ok ? t("routeUp") : p.route.blocked ? t("routeBlocked") : t("routeDown"))}</small>`;
       case "alerts": {
         const critical = p.alerts.some((a) => a.level === "critical");
-        return `<strong>${esc(critical ? t("sithLord") : t("sithInquisitor"))} · ${esc(critical ? t("critAlertsTitle") : t("warnAlertsTitle"))}</strong>${p.alerts.map((a) => `<small class="${a.level === "critical" ? "bad-text" : "warn-text"}">${esc(a.name)}</small>`).join("")}`;
+        return `<strong>${esc(p.host === null ? t("stray") : critical ? t("sithLord") : t("sithInquisitor"))} · ${esc(critical ? t("critAlertsTitle") : t("warnAlertsTitle"))}</strong>${p.alerts.map((a) => `<small class="${a.level === "critical" ? "bad-text" : "warn-text"}">${esc(a.name)}</small>`).join("")}`;
       }
       case "gate":
         return `<strong>${esc(t("gate"))}</strong>`;

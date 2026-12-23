@@ -202,16 +202,17 @@ export class PocketView {
     const fixable = all.filter((c) => c.vulns?.fixableCritical).sort((a, b) => b.vulns!.fixableCritical - a.vulns!.fixableCritical);
     const unfixable = all.filter((c) => c.vulns?.critical && !c.vulns.fixableCritical).length;
     const updates = all.filter((c) => c.update);
-    const pending = [...st.hosts.flatMap((h) => h.alerts), ...st.strayAlerts].filter((a) => !firing(a) || a.level === "info");
+    const pending = st.hosts.flatMap((h) => h.alerts).filter((a) => !firing(a) || a.level === "info");
     const section = (title: string, tone: string, rows: string[]) => (rows.length ? `<h3 class="${tone}">${esc(title)} · ${rows.length}</h3><ul class="list">${rows.join("")}</ul>` : "");
     const row = (pick: string, dot: string, title: string, sub: string) => `<li class="row" data-pick="${esc(pick)}" tabindex="0" role="button"><i class="state ${dot}"></i><div class="grow"><strong>${esc(title)}</strong><small>${esc(sub)}</small></div></li>`;
     const calm = !(u.down.length + u.sites.length + u.critical.length + u.warnings.length + u.stopped.length + u.ailing.length + u.filling.length);
     return `${p.digestData ? digestCard(p.digestData) : ""}
       ${calm ? `<p class="pk-calm">✓ ${esc(t("allClear"))}</p>` : ""}
       ${section(t("dgOutages"), "bad-text", [...u.down.map((h) => row(`h:${h.id}`, "crit", h.id, t("down"))), ...u.sites.map((r) => row(`r:${r.url}`, "crit", shortUrl(r.url), t("routeDown")))])}
-      ${section(t("critAlertsTitle"), "bad-text", u.critical.map((a) => p.alertRow(a)))}
-      ${section(t("warnAlertsTitle"), "warn-text", u.warnings.map((a) => p.alertRow(a)))}
+      ${section(t("critAlertsTitle"), "bad-text", u.critical.filter((a) => a.host).map((a) => p.alertRow(a)))}
+      ${section(t("warnAlertsTitle"), "warn-text", u.warnings.filter((a) => a.host).map((a) => p.alertRow(a)))}
       ${section(t("infoAlertsTitle"), "", pending.map((a) => p.alertRow(a)))}
+      ${p.strayHtml(st)}
       ${section(t("stopped"), "warn-text", u.stopped.map((c) => row(`c:${c.host}/${c.name}`, "high", c.name, `${c.host} · ${t(statusKey(c.status))}`)))}
       ${section(t("disk"), "warn-text", u.filling.map((f) => row(`h:${f.host}`, "high", f.host, `${t("diskSoon").replace("{d}", String(f.days))} · ${f.mount}`)))}
       ${snoozedHtml(st.snoozed)}
@@ -244,7 +245,7 @@ function urgent(st: HoloState) {
 
 const card = (tone: string, pick: string | null, title: string, sub: string) =>
   `<article class="pk-card ${tone}"${pick ? ` data-pick="${esc(pick)}" tabindex="0" role="button"` : ""}><strong>${esc(title)}</strong>${sub ? `<p>${esc(sub)}</p>` : ""}</article>`;
-const alertCard = (tone: string, a: Alert) => card(tone, a.host ? `a:${a.host}` : null, `${a.name}${a.host ? ` · ${a.host}` : ""}`, a.summary);
+const alertCard = (tone: string, a: Alert) => card(tone, `a:${a.host ?? ""}`, `${a.name}${a.host ? ` · ${a.host}` : ""}`, a.summary);
 
 function digestCard(d: Digest): string {
   const parts = [

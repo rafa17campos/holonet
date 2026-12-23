@@ -16,7 +16,7 @@ export type Pick =
   | { type: "session"; session: Session }
   | { type: "host"; id: string }
   | { type: "route"; route: Route }
-  | { type: "alerts"; host: string; alerts: Alert[] }
+  | { type: "alerts"; host: string | null; alerts: Alert[] }
   | { type: "gate" }
   | { type: "lan"; device: LanDevice };
 
@@ -96,6 +96,7 @@ const LANDSCAPE = {
   tatooineRoster: { x: 1150, y: 795, w: 440, h: 220 },
   tatooinePilots: { x: 1430, y: 625, w: 165, h: 160 },
   gate: { x: 1084, y: 612, r: 24 },
+  stray: { x: 1078, y: 480 },
   lan: { x: 785, y: 1036, w: 805, h: 180 },
   lanRadar: { x: 842, y: 1133, r: 46 },
   lanRoster: { x: 902, y: 1064, w: 680, h: 146 },
@@ -133,6 +134,7 @@ const PORTRAIT: Layout = {
   tatooineRoster: { x: 20, y: 3520, w: 600, h: 500 },
   tatooinePilots: { x: 335, y: 3330, w: 290, h: 170 },
   gate: { x: 320, y: 2600, r: 24 },
+  stray: { x: 500, y: 2600 },
   lan: { x: 18, y: 4070, w: 604, h: 410 },
   lanRadar: { x: 540, y: 4140, r: 40 },
   lanRoster: { x: 30, y: 4186, w: 582, h: 286 },
@@ -585,6 +587,7 @@ export class Scene {
       this.drawLanRoster(st.lan, time);
       this.drawAllPilots(st.sessions, time);
       this.drawThreats(st.hosts);
+      this.drawStray(st.strayAlerts, time);
       this.drawSmokes(st.hosts, time);
       this.drawFlights();
     } else {
@@ -1583,6 +1586,21 @@ export class Scene {
     }
   }
 
+  /** Alerts that belong to no machine: a Sith ship adrift by the gate, red when one is critical. */
+  private drawStray(alerts: Alert[], time: number): void {
+    const firing = alerts.filter((a) => a.state === "Alerting" && a.level !== "info");
+    if (!firing.length) return;
+    const { ctx } = this;
+    const k = this.ts;
+    const { x, y } = L.stray;
+    const critical = firing.some((a) => a.level === "critical");
+    ctx.fillStyle = critical ? `rgba(239,59,48,${this.blink(time, 1.5) ? 0.22 : 0.12})` : "rgba(255,176,46,0.10)";
+    this.disc(x, y - 10, 30);
+    const box = drawSprite(ctx, "sithFighter", x, y + (this.reduced ? 0 : Math.sin(time * 1.2) * 3), 5);
+    this.label(`${t("stray")} · ${firing.length}`, x, y + 20 * k, critical ? "#ff8a80" : "#ffb02e", 9.5, "center", 800);
+    this.hit({ x: box.x - 8, y: y - 40, w: box.w + 16, h: 40 + 26 * k }, { type: "alerts", host: null, alerts: firing });
+  }
+
   /** The home network: a sensor room with a radar; every device on the LAN is a blip. */
   private drawLanRoom(time: number): void {
     const { ctx } = this;
@@ -1765,7 +1783,7 @@ export function pickKey(p: Pick): string {
     case "session": return `s:${p.session.key}`;
     case "host": return `h:${p.id}`;
     case "route": return `r:${p.route.url}`;
-    case "alerts": return `a:${p.host}`;
+    case "alerts": return `a:${p.host ?? ""}`;
     case "gate": return "g";
     case "lan": return `l:${p.device.mac}`;
   }

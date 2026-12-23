@@ -36,6 +36,7 @@ and in text mode, and its pilots stand next to the pod.
 | Jawa | anything no rule matches (see `FACTION_RULES` in `server/settings.ts`; pick a type for a container from its card) |
 | Sith fighter | a container with a **fixable** critical CVE (parked on its card) |
 | Sith lord | firing Grafana alerts on that host |
+| Sith ship adrift by the gate | firing alerts that belong to no machine (no `host` or `instance` label that names one); they have a group of their own in the panel |
 | Yellow ▲ | an image update is available (WUD) |
 | Imperial blockade | routes failing TLS from home: the LaLiga blocking of Cloudflare IPs, not an outage |
 
