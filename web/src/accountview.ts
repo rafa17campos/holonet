@@ -1,7 +1,7 @@
 // Your account, at the top of the settings: devices logged in and passkeys.
 
 import type { Account } from "../../shared/types.ts";
-import { addPasskey, currentUser, forget, getAccount, inviteDevice, logout, passkeysWork, removePasskey } from "./auth.ts";
+import { addPasskey, canLaunch, currentUser, forget, getAccount, inviteDevice, logout, passkeysWork, removePasskey } from "./auth.ts";
 import { esc } from "./editor.ts";
 import { ago, t } from "./i18n.ts";
 
@@ -75,7 +75,7 @@ export class AccountView {
     const user = d?.user ?? currentUser() ?? "";
     const others = d ? d.sessions.filter((s) => !s.current).length : 0;
     const row = (title: string, sub: string, action: string) => `<li><div class="grow"><strong>${esc(title)}</strong><small>${esc(sub)}</small></div>${action}</li>`;
-    return `<p class="session-line">${esc(t("sessionAs"))} <b>${esc(user)}</b>${d ? ` · ${esc(t(d.role === "owner" ? "roleOwner" : "roleAgent"))}` : ""} <button class="btn small" data-acc="logout">${esc(t("logoutBtn"))}</button></p>
+    return `<p class="session-line">${esc(t("sessionAs"))} <b>${esc(user)}</b>${d ? ` · ${esc(t(d.role === "owner" ? "roleOwner" : "roleAgent"))}` : ""} <button class="btn small" data-acc="logout">${esc(t("logoutBtn"))}</button>${canLaunch() ? ` <button class="btn small" data-job="">${esc(t("jobRecent"))}</button>` : ""}</p>
       ${d ? `<h3>${esc(t("accPasskeys"))}</h3>
       ${d.passkeys.length ? `<ul>${d.passkeys.map((p) => row(p.name, p.lastUsed ? `${t("accUsed")} ${ago(p.lastUsed)}` : `${t("accCreated")} ${ago(p.createdAt)}`, `<button class="btn small" data-acc="passkey" data-id="${esc(p.id)}">${esc(t("accRemove"))}</button>`)).join("")}</ul>` : `<p class="hint">${esc(t("accNoPasskeys"))}</p>`}
       ${this.adding

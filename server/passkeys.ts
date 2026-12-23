@@ -23,8 +23,8 @@ export interface Site {
 
 const TTL_MS = 5 * 60_000;
 const MAX_PENDING = 500;
-/** "invite" and "remove:<passkey>" confirm one action of somebody already logged in. */
-export type Purpose = "login" | "add" | "invite" | `remove:${string}`;
+/** "invite", "remove:<passkey>" and "launch:<task>" confirm one action of somebody already logged in. */
+export type Purpose = "login" | "add" | "invite" | `remove:${string}` | `launch:${string}`;
 const pending = new Map<string, { purpose: Purpose; origin: string; user: string | null; expires: number }>();
 
 /** A one-time challenge, bound to what it is for, to the page and (once logged in) to the user. */

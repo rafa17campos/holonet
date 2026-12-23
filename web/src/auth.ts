@@ -1,8 +1,8 @@
 // Logging in: nothing is shown without a session. With a passkey (fingerprint,
 // face, device PIN) where the browser has them, or user and password.
 
-import type { Account, Role } from "../../shared/types.ts";
-import { t } from "./i18n.ts";
+import type { Account, Job, JobTask, Role } from "../../shared/types.ts";
+import { getLang, t } from "./i18n.ts";
 
 const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -12,6 +12,9 @@ let role: Role | null = null;
 export const currentUser = () => current;
 /** Agents look and mark CVEs; the settings are for owners. The server decides, this only hides buttons. */
 export const canEdit = () => role === "owner";
+let launcher = false;
+/** Is there a launcher on the server, and may we use it? */
+export const canLaunch = () => launcher;
 
 const writeHeaders = { "Content-Type": "application/json", "X-Holonet-Write": "1" };
 const post = (url: string, body: unknown = {}) => fetch(url, { method: "POST", headers: writeHeaders, body: JSON.stringify(body) });
@@ -20,6 +23,7 @@ interface Me {
   user: string | null;
   role: Role | null;
   accounts: boolean;
+  launcher?: boolean;
 }
 
 /** Who the server says we are; null when it does not answer. */
@@ -103,6 +107,37 @@ async function confirmed<T>(action: { for: "invite" } | { for: "remove"; passkey
 export const inviteDevice = () => confirmed<{ code: string; expires: number }>({ for: "invite" }, "api/passkey/invite");
 export const removePasskey = (passkey: string) => confirmed<Account>({ for: "remove", passkey }, "api/passkey/remove");
 
+/** Opens a Claude session for this; `why` is "unconfirmed" or what the server said. */
+export async function launchJob(task: JobTask): Promise<{ ok: true; job: Job } | { ok: false; why: string }> {
+  let proof: unknown = null;
+  try {
+    const asked = await post("api/passkey/confirm/options", { for: "launch", task });
+    if (asked.status === 401) startOver();
+    if (asked.ok) proof = await usePasskey((await asked.json()) as LoginOptions & { allow: string[] });
+  } catch {
+    // closed or timed out
+  }
+  if (!proof) return { ok: false, why: "unconfirmed" };
+  try {
+    const res = await post("api/jobs", { task, lang: getLang(), proof });
+    const body = (await res.json()) as { job?: Job; error?: string };
+    return body.job ? { ok: true, job: body.job } : { ok: false, why: res.status === 403 ? "unconfirmed" : (body.error ?? `HTTP ${res.status}`) };
+  } catch {
+    return { ok: false, why: t("loginOffline") };
+  }
+}
+
+export async function getJobs(): Promise<{ ready: boolean; passkey: boolean; jobs: Job[] } | null> {
+  const res = await fetch("api/jobs").catch(() => null);
+  if (res?.status === 401) startOver();
+  return res?.ok ? res.json() : null;
+}
+
+export async function closeJob(id: number): Promise<Job[] | null> {
+  const res = await post("api/jobs/close", { id }).catch(() => null);
+  return res?.ok ? ((await res.json()) as { jobs: Job[] }).jobs : null;
+}
+
 async function passkeyLogin(): Promise<string | null> {
   const options = await prepare();
   const proof = await usePasskey(options);
@@ -174,6 +209,7 @@ export async function signedIn(): Promise<void> {
     gate.remove();
   } else current = me.user;
   role = me.role;
+  launcher = me.launcher === true;
 }
 
 function askAt(gate: HTMLElement, accounts: boolean): Promise<string> {

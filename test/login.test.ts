@@ -40,14 +40,14 @@ before(async () => {
 after(() => server.kill());
 
 test("nothing can be read or changed without a login", async () => {
-  for (const path of ["/api/state", "/api/stream", "/api/trends", "/api/digest?since=1", "/api/settings", "/api/vulns?host=a&container=b", "/api/account", "/api/whatever"]) {
+  for (const path of ["/api/state", "/api/stream", "/api/trends", "/api/digest?since=1", "/api/settings", "/api/vulns?host=a&container=b", "/api/account", "/api/jobs", "/api/whatever"]) {
     assert.equal((await call("GET", path)).status, 401, path);
     assert.equal((await call("GET", path, { cookie: "holonet_session=forged" })).status, 401, path);
   }
-  for (const [method, path] of [["PUT", "/api/settings"], ["POST", "/api/vex"], ["DELETE", "/api/vex"], ["POST", "/api/passkey/add/options"], ["POST", "/api/passkey/add"], ["POST", "/api/account/forget"], ["POST", "/api/hook"]]) {
+  for (const [method, path] of [["PUT", "/api/settings"], ["POST", "/api/vex"], ["DELETE", "/api/vex"], ["POST", "/api/passkey/add/options"], ["POST", "/api/passkey/add"], ["POST", "/api/account/forget"], ["POST", "/api/jobs"], ["POST", "/api/jobs/close"], ["POST", "/api/hook"]]) {
     assert.equal((await call(method, path)).status, 401, path);
   }
-  assert.deepEqual(await (await call("GET", "/api/me")).json(), { user: null, role: null, accounts: true });
+  assert.deepEqual(await (await call("GET", "/api/me")).json(), { user: null, role: null, accounts: true, launcher: false });
 });
 
 test("an agent looks but does not touch the settings; an owner does", async () => {
@@ -146,7 +146,7 @@ test("with a passkey, others are added and removed from the web; the session alo
   const keys = async () => ((await (await call("GET", "/api/account", { cookie: owner })).json()) as { passkeys: { id: string }[] }).passkeys.map((p) => p.id);
 
   assert.equal((await ask({ for: "invite" }, agent)).status, 403, "no passkey to confirm with");
-  assert.equal((await ask({ for: "launch" })).status, 403, "an action nobody knows");
+  assert.equal((await ask({ for: "launch", task: { kind: "exec" } })).status, 403, "an action nobody knows");
   assert.equal((await invite()).status, 403, "only the session");
   assert.equal((await invite(used(phone, await loginChallenge(), { counter: 10 }))).status, 403, "a login is not a confirmation");
   assert.equal((await passkeyLogin(used(phone, await challengeFor({ for: "invite" }), { counter: 10 }))).status, 401, "nor the other way round");
@@ -158,6 +158,16 @@ test("with a passkey, others are added and removed from the web; the session alo
   const options = (await (await call("POST", "/api/passkey/add/options", { cookie: owner, body: { code } })).json()) as { challenge: string };
   const laptop = newKey();
   assert.equal((await call("POST", "/api/passkey/add", { cookie: owner, body: { ...created(laptop, options.challenge), code } })).status, 200);
+
+  // a launch: owners only, and confirmed for that very task
+  const web = { kind: "container", host: "server1", name: "web" };
+  const start = (task: object, proof?: unknown, cookie = owner) => call("POST", "/api/jobs", { cookie, body: { task, proof, lang: "en" } });
+  assert.equal((await start(web, undefined, agent)).status, 403);
+  assert.equal((await call("GET", "/api/jobs", { cookie: agent })).status, 403);
+  assert.equal((await start(web)).status, 403, "only the session");
+  assert.equal((await start({ kind: "updates" }, used(phone, await challengeFor({ for: "launch", task: web }), { counter: 12 }))).status, 403, "confirmed for another task");
+  assert.equal((await start(web, used(phone, await challengeFor({ for: "launch", task: web }), { counter: 13 }))).status, 503, "confirmed, but no launcher here");
+  assert.deepEqual(((await (await call("GET", "/api/jobs", { cookie: owner })).json()) as { jobs: unknown[] }).jobs, []);
 
   const [first, second] = await keys();
   await call("POST", "/api/account/forget", { cookie: owner, body: { passkey: first } });

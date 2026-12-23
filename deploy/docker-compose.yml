@@ -21,6 +21,7 @@ services:
       HOLONET_VULNWATCH_VEX_TOKEN_FILE: /run/secrets/vulnwatch-vex.token
       HOLONET_GITHUB_TOKEN_FILE: /run/secrets/github.token
       HOLONET_HA_TOKEN_FILE: /run/secrets/homeassistant.token
+      HOLONET_LAUNCHER_SOCKET: /run/launcher/launcher.sock
       HOLONET_TELEGRAM_FILE: /run/secrets/telegram.env
     volumes:
       - ${HOME}/docker/holonet/data:/data
@@ -47,5 +48,8 @@ services:
       # optional Telegram bot (TG_BOT_TOKEN and TG_CHAT_ID lines): notices of
       # passkeys added and removed
       - ${HOLONET_TELEGRAM_HOST_FILE:-/dev/null}:/run/secrets/telegram.env:ro
+      # optional: folder of the launcher's socket (launcher/main.ts), to open
+      # Claude Code sessions on this machine from the page
+      - ${HOLONET_LAUNCHER_HOST_DIR:-/dev/null}:/run/launcher:ro
     cpus: 0.5
     mem_limit: 256m

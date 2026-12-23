@@ -12,6 +12,7 @@ import { applyHook, loadHookSessions } from "./sessions.ts";
 import { loadSettings, saveSettings, settings } from "./settings.ts";
 import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, refreshLan, refreshRoutes, refreshSessions, snapshot } from "./state.ts";
 import { refreshPrs } from "./github.ts";
+import { JobError, closeJob, jobs, launch, launcherReady, settleJobs } from "./jobs.ts";
 import { refreshTrends, trends } from "./trends.ts";
 import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
 import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, login, loginChallenge, logout, passkeyLogin, removePasskey, renewCookie, whoIs, type Who } from "./auth.ts";
@@ -138,7 +139,7 @@ function reader(req: IncomingMessage, res: ServerResponse): Who | null {
 }
 
 /**
- * Changes also need holonet's own page (writeAllowed), and the settings an
+ * Changes also need holonet's own page (writeAllowed), and some an
  * owner. Answers the request and returns null when something is missing.
  */
 function writer(req: IncomingMessage, res: ServerResponse, ownerOnly = false): Who | null {
@@ -148,7 +149,7 @@ function writer(req: IncomingMessage, res: ServerResponse, ownerOnly = false): W
   }
   const who = reader(req, res);
   if (who && ownerOnly && who.role !== "owner") {
-    json(req, res, 403, { error: "this account cannot change the settings" });
+    json(req, res, 403, { error: "only an owner can do that" });
     return null;
   }
   return who;
@@ -199,6 +200,30 @@ async function handleAccount(req: IncomingMessage, res: ServerResponse, url: str
     return json(req, res, 200, account(who));
   }
   json(req, res, 404, { error: "not found" });
+}
+
+/** Tasks for Claude: launching one (with a passkey) and closing its session. */
+async function handleJobs(req: IncomingMessage, res: ServerResponse, url: string): Promise<void> {
+  const who = writer(req, res, true);
+  if (!who) return;
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(await readBody(req, 16 * 1024));
+    if (typeof body !== "object" || body === null) throw new Error("not an object");
+  } catch {
+    return json(req, res, 400, { error: "bad json" });
+  }
+  try {
+    if (url === "/api/jobs") return json(req, res, 200, { job: await launch(who, body, siteOf(req)) });
+    if (url === "/api/jobs/close") {
+      await closeJob(who, body.id);
+      return json(req, res, 200, { jobs: jobs() });
+    }
+    json(req, res, 404, { error: "not found" });
+  } catch (err) {
+    if (!(err instanceof JobError)) throw err;
+    json(req, res, err.status, { error: err.message });
+  }
 }
 
 async function handleLogin(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -359,13 +384,14 @@ function route(req: IncomingMessage, res: ServerResponse): void {
   if (req.method === "GET" && url === "/api/me") {
     const who = whoIs(req);
     if (who) renewCookie(req, res, who);
-    return json(req, res, 200, { user: who?.user ?? null, role: who?.role ?? null, accounts: accountsExist() });
+    return json(req, res, 200, { user: who?.user ?? null, role: who?.role ?? null, accounts: accountsExist(), launcher: who?.role === "owner" && launcherReady() });
   }
   // from here on, reading anything takes a login; static files hold no data
   const reading = (req.method === "GET" || req.method === "HEAD") && url.startsWith("/api/");
   const who = reading ? reader(req, res) : null;
   if (reading && !who) return;
   if (who && url === "/api/account") return json(req, res, 200, account(who));
+  if (who && url === "/api/jobs") return who.role === "owner" ? json(req, res, 200, { ready: launcherReady(), passkey: account(who).passkeys.length > 0, jobs: jobs() }) : json(req, res, 403, { error: "only an owner can do that" });
   if (req.method === "GET" && url === "/api/state") return json(req, res, 200, snapshot());
   if (req.method === "GET" && url === "/api/stream") return openStream(req, res);
   if (req.method === "GET" && url === "/api/trends") return json(req, res, 200, trends());
@@ -385,6 +411,13 @@ function route(req: IncomingMessage, res: ServerResponse): void {
   if (req.method === "POST" && (url.startsWith("/api/passkey/") || url.startsWith("/api/account/"))) {
     handleAccount(req, res, url).catch((err) => {
       console.error("account request failed:", err);
+      if (!res.headersSent) json(req, res, 500, { error: "internal" });
+    });
+    return;
+  }
+  if (req.method === "POST" && (url === "/api/jobs" || url === "/api/jobs/close")) {
+    handleJobs(req, res, url).catch((err) => {
+      console.error("task failed:", err);
       if (!res.headersSent) json(req, res, 500, { error: "internal" });
     });
     return;
@@ -461,6 +494,7 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 loadSettings();
 // opens it, and takes in the files of older versions
 backupDb();
+settleJobs();
 setInterval(() => {
   try {
     backupDb();

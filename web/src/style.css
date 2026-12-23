@@ -380,15 +380,20 @@ h4 { margin: 8px 0 2px; font-size: 11px; color: var(--holo-dim); font-weight: 60
 .gate-card input { font-size: 16px !important; min-height: 44px; }
 .gate-card .f-status { min-height: 3em; }
 .gate-card code, .account code { font-size: 12px; color: var(--holo); overflow-wrap: anywhere; user-select: all; }
+.jobs-dlg { z-index: 40; }
+.jobs-dlg .legend-card { max-width: 520px; width: 100%; max-height: 92vh; }
+.jobs-dlg li { flex-wrap: wrap; justify-content: flex-end; }
+.jobs-dlg li .grow { min-width: 200px !important; }
+.jobs-dlg a.btn { text-decoration: none; display: inline-block; }
 .account { margin-bottom: 14px; }
 .account h3 { margin: 12px 0 4px; }
-.account ul { list-style: none; margin: 0 0 8px; padding: 0; }
-.account li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid rgba(127, 227, 255, 0.08); }
-.account li .grow { flex: 1; min-width: 0; }
-.account li strong { display: block; font-weight: 600; }
+.account ul, .jobs-dlg ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.account li, .jobs-dlg li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid rgba(127, 227, 255, 0.08); }
+.account li .grow, .jobs-dlg li .grow { flex: 1; min-width: 0; }
+.account li strong, .jobs-dlg li strong { display: block; font-weight: 600; }
 .acc-code { margin: 10px 0; text-align: center; }
 .acc-code code { font-size: 24px; letter-spacing: 0.12em; }
-.account li small, .account .hint { color: var(--muted); font-size: 12px; }
+.account li small, .account .hint, .jobs-dlg li small, .jobs-dlg .hint { color: var(--muted); font-size: 12px; }
 .session-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin: 0 0 8px; }
 .session-line b { color: var(--holo); }
 

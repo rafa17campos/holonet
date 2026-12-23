@@ -215,7 +215,7 @@ export class PocketView {
       ${p.healthHtml(st.health)}
       ${section(t("textVulns"), "bad-text", fixable.map((c) => row(`c:${c.host}/${c.name}`, "crit", c.name, `${c.host} · ${severityText({ ...c.vulns!, high: 0, medium: 0, low: 0 })}`)))}
       ${unfixable ? `<p class="pk-rest" data-page="list:threats" tabindex="0" role="button">${esc(t("pkUnfixable").replace("{n}", String(unfixable)))} ›</p>` : ""}
-      ${updates.length ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${p.taskButton(updatesTask(updates))}<ul class="list">${updates.map((c) => row(`c:${c.host}/${c.name}`, "upd", c.name, `${c.host} · ${c.tag} → ${c.update!.tag} · ${updateKind(c.update!.kind)}`)).join("")}</ul>` : ""}`;
+      ${updates.length ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${p.taskButton(updatesTask(updates), { kind: "updates" })}<ul class="list">${updates.map((c) => row(`c:${c.host}/${c.name}`, "upd", c.name, `${c.host} · ${c.tag} → ${c.update!.tag} · ${updateKind(c.update!.kind)}`)).join("")}</ul>` : ""}`;
   }
 }
 

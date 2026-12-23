@@ -1,7 +1,7 @@
 // HTML overlay: header, priority strip, side panel (full-screen pages on
 // phones, see showPage) with tabs and detail cards, tooltip, ticker, map controls and the legend.
 
-import type { Alert, Container, Faction, HealthItem, HoloEvent, HoloState, HostState, LanDevice, Route, Session, Settings } from "../../shared/types.ts";
+import type { Alert, Container, Faction, HealthItem, HoloEvent, HoloState, HostState, JobTask, LanDevice, Route, Session, Settings } from "../../shared/types.ts";
 import { addRow, containerForm, deleteHost, hostForm, lanForm, newHost, putSettings, removeRow, setPath, settingsHtml, settlePlaces } from "./editor.ts";
 import { ago, duration, getLang, setLang, severityText, t, tEvent, tFaction, tFactionRole, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
 import { LAN_KIND_ORDER, lanName, lanTitles, newLanDevices } from "./landevices.ts";
@@ -18,7 +18,8 @@ import { sparkline, trendOf } from "./trends.ts";
 import { alertTask, containerTask, updatesTask } from "./tasks.ts";
 import { VulnView } from "./vulnview.ts";
 import { AccountView } from "./accountview.ts";
-import { canEdit } from "./auth.ts";
+import { canEdit, canLaunch } from "./auth.ts";
+import { JobsView } from "./jobsview.ts";
 
 export type Tab = "fleet" | "systems" | "threats" | "routes" | "lan" | "log";
 type LogFilter = "all" | "sessions" | "droids" | "web";
@@ -208,6 +209,7 @@ export class Panel {
       if (e.target === dlg || target.closest(".settings-dlg > .legend-card > .close")) this.openSettings(false);
     });
     this.accountView = new AccountView(root);
+    new JobsView(root);
     this.bindEditor(root);
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
@@ -955,9 +957,9 @@ export class Panel {
     return `<a href="${esc(p.url)}" target="_blank" rel="noreferrer">#${p.number} ${esc(p.repo)}</a>${state ? ` · <span class="pr-${p.state}">${esc(state)}</span>` : ""}${checks ? ` · <span class="${p.checks === "fail" ? "bad-text" : p.checks === "ok" ? "pr-ok" : ""}">${esc(checks)}</span>` : ""}`;
   }
 
-  taskButton(text: string): string {
+  taskButton(text: string, task: JobTask): string {
     const label = t("copyTask");
-    return `<div class="f-open"><button class="btn" data-copy="${esc(text)}" data-label="${esc(label)}" title="${esc(t("copyTaskHint"))}">${esc(label)}</button></div>`;
+    return `<div class="f-open"><button class="btn" data-copy="${esc(text)}" data-label="${esc(label)}" title="${esc(t("copyTaskHint"))}">${esc(label)}</button>${canLaunch() ? ` <button class="btn primary" data-job="${esc(JSON.stringify(task))}">${esc(t("jobTitle"))}</button>` : ""}</div>`;
   }
 
   private containerRow(c: Container, sub: string, extra = ""): string {
@@ -1001,7 +1003,7 @@ export class Panel {
     for (const c of updates) byHost.set(c.host, [...(byHost.get(c.host) ?? []), c]);
     const kindRank = (k: string) => (k === "major" ? 0 : k === "minor" ? 1 : k === "patch" ? 2 : 3);
     const updatesHtml = updates.length
-      ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${this.taskButton(updatesTask(updates))}${[...byHost]
+      ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${this.taskButton(updatesTask(updates), { kind: "updates" })}${[...byHost]
           .map(([host, list]) => `<h4>${esc(host)}</h4><ul class="list compact">${list
             .sort((a, b) => kindRank(a.update!.kind) - kindRank(b.update!.kind))
             .map((c) => this.containerRow(c, `${esc(c.tag)} → ${esc(c.update!.tag)}`, `<span class="kind k-${esc(c.update!.kind)}">${esc(updateKind(c.update!.kind))}</span>`))
@@ -1257,7 +1259,7 @@ export class Panel {
             [t("update"), c.update ? `<span class="upd">▲ ${esc(c.update.tag)}</span> (${esc(updateKind(c.update.kind))})` : null],
             [t("vulns"), v ? esc(severityText(v)) : null],
           ])}
-          ${isStopped(c) || c.update || v?.fixableCritical ? this.taskButton(containerTask(c)) : ""}
+          ${isStopped(c) || c.update || v?.fixableCritical ? this.taskButton(containerTask(c), { kind: "container", host: c.host, name: c.name }) : ""}
           ${this.vulns.html(c, Boolean(st.settings.vulnwatchUrl))}`;
       }
       case "host": {
@@ -1298,7 +1300,7 @@ export class Panel {
       }
       case "alerts":
         return `<h2>${esc(t("alerts"))} · ${esc(p.host)}</h2>
-          <ul class="list">${[...p.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>${p.alerts.some(firing) ? this.taskButton(alertTask(p.host, p.alerts.filter(firing))) : ""}`;
+          <ul class="list">${[...p.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>${p.alerts.some(firing) ? this.taskButton(alertTask(p.host, p.alerts.filter(firing)), { kind: "alert", host: p.host }) : ""}`;
       case "gate":
         return `<h2>${esc(t("gate"))}</h2>${this.routesHtml(st)}`;
       case "lan":

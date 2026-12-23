@@ -72,8 +72,9 @@ Remote Control is on, and its pull request.
   the last visit is kept per browser.
 - **Search** (`/` or Ctrl+K): machines, containers, sessions, sites, devices.
 - **Copy task for Claude**, on containers with a problem and on alerts: copies a
-  prompt with the context, to paste in a session. holonet itself never
-  updates or restarts anything.
+  prompt with the context, to paste in a session.
+- **Hand to Claude** (optional, see below): opens that session on the server,
+  confirmed with a passkey. holonet itself never updates or restarts anything.
 
 ## Data sources
 
@@ -186,13 +187,52 @@ With `HOLONET_TELEGRAM_HOST_FILE` (a file with `TG_BOT_TOKEN=` and
 `TG_CHAT_ID=` lines, and `TG_TOPIC_ID=` for a topic of a group) every passkey added or removed is told on Telegram.
 
 Passwords need 8 characters or more and are stored as scrypt hashes in
-`users.json` (mode 600) in the data folder, with the public half of the
+`holonet.db` (mode 600) in the data folder, with the public half of the
 passkeys. A login gives an HttpOnly, Secure, SameSite=Strict cookie: owners
 stay in for 30 days since their last visit (180 at most), agents for 12 hours.
-Sessions survive restarts (`sessions.json`, only their hashes); a new password
+Sessions survive restarts (only their hashes are kept); a new password
 closes all of them. After 5 failed passwords every attempt waits 2, 4, 8…
 seconds (up to 15 minutes); passkeys still work. Logins, failures, saves and
-marks are appended to `audit.jsonl`.
+marks go to the audit log.
+
+## Giving tasks to Claude
+
+**Hand to Claude**, next to *Copy task for Claude*, opens a Claude Code session
+on the server about an alert, a container (its status, fixable CVEs and update)
+or all the pending updates. The session investigates and proposes; it has Remote
+Control on, so you follow it on claude.ai or in the app. Off by default: without
+the launcher there is no button.
+
+holonet runs in a container and cannot open sessions, so a small program on the
+host does it, `launcher/main.ts` (Node 26, no dependencies):
+
+```sh
+cp deploy/launcher.env.example ~/.config/holonet/launcher.env      # set LAUNCHER_WORKDIR and PATH
+cp deploy/holonet-launcher.service ~/.config/systemd/user/         # check the paths
+systemctl --user daemon-reload && systemctl --user enable --now holonet-launcher
+loginctl enable-linger                                             # start with the machine
+# then HOLONET_LAUNCHER_HOST_DIR=~/.local/state/holonet-launcher in holonet's .env
+```
+
+What keeps it in bounds:
+
+- only an **owner** can launch, and every launch is confirmed with a **passkey**
+  for that very task: an open browser or a stolen password is not enough;
+- the page names the thing, holonet looks up the facts and the launcher checks
+  their shape and writes the prompt from a template: **no free text** goes in.
+  Alert texts do come from outside, and are marked as data in the prompt;
+- sessions always run with `--permission-mode manual`, whatever the default of
+  the machine. Rules you have *allowed* in Claude Code's own settings still
+  apply, so keep those few;
+- the launcher listens on a Unix socket only you can open, with at most 3
+  sessions at once and 10 launches an hour, and only closes sessions it opened;
+- every launch goes to the audit log and, if configured, to Telegram.
+
+The templates are in `launcher/templates` (`alert`, `container` and `updates`,
+in `es` and `en`). To change them, copy the ones you want to a folder of yours,
+set `LAUNCHER_TEMPLATES` to it, and keep `{{facts}}` where the facts go. What
+Claude should know about your network belongs in the `CLAUDE.md` of
+`LAUNCHER_WORKDIR`.
 
 ## CVEs and "not applicable"
 
@@ -218,7 +258,7 @@ Prometheus scrapes vulnwatch again (a minute or two); the card changes at
 once.
 
 Any account can mark, agents too (see Accounts); the account name
-goes into the statement as its author and into `audit.jsonl`. Without the
+goes into the statement as its author and into the audit log. Without the
 VEX token the list is read-only. holonet's server is the only holder of
 vulnwatch's tokens: the page never sees them.
 
@@ -257,6 +297,7 @@ person to decide.
 server/   Node 26 (type stripping, no runtime dependencies): collectors, state, API
 shared/   types shared by server and web
 web/      Vite + TypeScript canvas client, Spanish and English
+launcher/ optional program for the host: opens the Claude Code sessions asked for
 hooks/    Claude Code hooks for other machines (Python and PowerShell)
 deploy/   docker-compose, env example and deploy script
 ```
@@ -273,7 +314,8 @@ API:
   `/api/passkey/login`; with a login `POST`/`DELETE /api/vex` (mark / undo "not
   applicable"), `POST /api/passkey/add/options`, `/api/passkey/add`,
   `/api/passkey/confirm/options`, `/api/passkey/invite`, `/api/passkey/remove`
-  and `/api/account/forget`; owners only, `PUT /api/settings`;
+  and `/api/account/forget`; owners only, `PUT /api/settings`, `GET`/`POST
+  /api/jobs` and `POST /api/jobs/close` (tasks for Claude);
 - `POST /api/hook` with the hooks' Bearer token.
 
 The stream sends the whole state once, then a `patch` event with only what
@@ -344,10 +386,12 @@ State on disk (`HOLONET_DATA_DIR`) is append-only JSON lines: `events.jsonl`
 (every log event, kept back to the last 10,000 when it passes 4 MB) and
 `hook-sessions.jsonl` (each change of a remote session, last line per key
 wins, tombstones for forgotten ones; compacted at 1 MB) and `lan.jsonl`. The
-settings are `settings.json`, rewritten only when you save. Accounts are
-`users.json` (scrypt hashes and passkeys, mode 600), open sessions
-`sessions.json` (hashes, mode 600), and every login, failure, save and mark
-is appended to `audit.jsonl`. Back up the data folder: it is all there.
+settings are `settings.json`, rewritten only when you save. Accounts,
+passkeys, open sessions, the audit log (every login, failure, save, mark and
+task) and the tasks for Claude are in `holonet.db` (SQLite, mode 600);
+`users.json`, `sessions.json` and `audit.jsonl` of older versions are taken in
+once and renamed `*.migrated`. `holonet.backup.db` is a whole copy made at start
+and every day: restore that one if the live file was copied mid-change. Back up the data folder: it is all there.
 
 Secrets are files mounted read-only: the Grafana token
 (`HOLONET_GRAFANA_TOKEN_HOST_FILE`) and, optionally, vulnwatch's read and VEX

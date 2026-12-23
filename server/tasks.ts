@@ -1,0 +1,14 @@
+// What the page may ask to be done.
+
+import type { JobTask } from "../shared/types.ts";
+
+/** Only the known shapes, always written the same way: the passkey signs this. */
+export function readTask(v: unknown): JobTask | null {
+  const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  const ok = (x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= 200;
+  if (o.kind === "updates") return { kind: "updates" };
+  if (o.kind === "alert" && ok(o.host)) return { kind: "alert", host: o.host };
+  if (o.kind === "container" && ok(o.host) && ok(o.name)) return { kind: "container", host: o.host, name: o.name };
+  return null;
+}
+export const taskKey = (task: JobTask) => JSON.stringify(task);

@@ -23,6 +23,7 @@ import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "nod
 import type { Account, Role } from "../shared/types.ts";
 import { db, transaction } from "./db.ts";
 import { challenge, checkNew, checkUse, type Passkey, type Site, type Purpose } from "./passkeys.ts";
+import { readTask, taskKey } from "./tasks.ts";
 import { notify } from "./telegram.ts";
 
 const COOKIE = "holonet_session";
@@ -327,6 +328,10 @@ export function account(who: Who): Account {
 /** What somebody logged in may confirm with a passkey, from the request. */
 function actionOf(body: Record<string, unknown>): Purpose | null {
   if (body.for === "invite") return "invite";
+  if (body.for === "launch") {
+    const task = readTask(body.task);
+    return task && `launch:${taskKey(task)}`;
+  }
   return body.for === "remove" && typeof body.passkey === "string" && body.passkey.length <= 32 ? `remove:${body.passkey}` : null;
 }
 

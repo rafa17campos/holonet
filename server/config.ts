@@ -22,6 +22,8 @@ export const CONFIG = {
   haTokenFile: env.HOLONET_HA_TOKEN_FILE ?? "",
   /** Optional file with TG_BOT_TOKEN and TG_CHAT_ID: notices about passkeys. */
   telegramFile: env.HOLONET_TELEGRAM_FILE ?? "",
+  /** Socket of the launcher (launcher/main.ts), which opens Claude sessions; without it there is no button. */
+  launcherSocket: env.HOLONET_LAUNCHER_SOCKET ?? "",
   /** Bearer token the hooks on other machines send. */
   hookToken: env.HOLONET_HOOK_TOKEN ?? "",
   /** Claude Code config dirs whose sessions/ registry is read. */

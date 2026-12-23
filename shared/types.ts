@@ -418,6 +418,24 @@ export interface Account {
   passkeys: { id: string; name: string; createdAt: number; lastUsed: number | null }[];
 }
 
+/** Something on the map to hand to Claude. */
+export type JobTask = { kind: "alert"; host: string } | { kind: "container"; host: string; name: string } | { kind: "updates" };
+
+/** A task given to Claude, and how its session is doing. */
+export interface Job {
+  id: number;
+  at: number;
+  user: string;
+  kind: JobTask["kind"];
+  /** "server1/webapp", "server1", or empty for all the updates. */
+  subject: string;
+  status: "starting" | "open" | "failed" | "closed" | "ended";
+  state: SessionState | null;
+  /** The session on claude.ai. */
+  url: string | null;
+  error: string | null;
+}
+
 export interface SourceStatus {
   ok: boolean;
   error: string | null;
