@@ -122,8 +122,11 @@ All read-only.
   last PR and, while it waits for you, the command or question it is about
   (shown, but only the tool's name goes to the event log).
 - **GitHub** (optional, a read-only token): whether the pull request of a session
-  is open, merged or closed, and its checks. Without a token the cards just
-  link to it.
+  is open, merged or closed, and its checks, plus every open pull request in
+  the repositories you own (only the ones the token can see). Without a token
+  the cards just link to it.
+- **Worktrees** (optional, through the launcher): what each Claude session left
+  behind on disk, see "Forgotten worktrees".
 - **Hooks** on other machines post session events to `/api/hook`.
 - **vulnwatch API** (optional, `vulnwatchUrl` in the settings): the CRITICAL
   and HIGH findings of each container with their fixed versions, and the
@@ -264,6 +267,22 @@ in `es` and `en`). To change them, copy the ones you want to a folder of yours,
 set `LAUNCHER_TEMPLATES` to it, and keep `{{facts}}` where the facts go. What
 Claude should know about your network belongs in the `CLAUDE.md` of
 `LAUNCHER_WORKDIR`.
+
+## Forgotten worktrees
+
+Claude Code can give each session a git worktree of its own, and they pile up.
+With the launcher running and `LAUNCHER_REPOS` in `~/.config/holonet/launcher.env`
+(folders with git repositories, `:` between them), the **Systems** tab lists
+them with the session and the pull request each one was for and the space
+deleting it would free (files shared with a cache through hard links do not
+count).
+
+The ones under *Nothing pending* have no session, no lock, nothing
+uncommitted, no commit that is only there (a merged pull request at the same
+commit counts as elsewhere), no open pull request, and nobody has touched them
+in 3 days. Files git ignores, a local `.env` for instance, are not looked at:
+check before deleting. From 5 GB on there is a chip about it. holonet only
+tells; `git worktree remove <folder>` is yours to run.
 
 ## CVEs and "not applicable"
 

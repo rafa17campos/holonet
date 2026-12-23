@@ -8,12 +8,13 @@ import { gaugeLevel, memNormal } from "./levels.ts";
 import { trendOf } from "./trends.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { esc, type Tab } from "./panel.ts";
+import { pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes } from "./repos.ts";
 import { snoozeAlert, snoozedHtml } from "./snoozeview.ts";
 import { statusKey } from "./scene.ts";
 
-type Section = "now" | "sessions" | "machines" | "sites" | "updates" | "vulns" | "health" | "lan" | "log";
+type Section = "now" | "sessions" | "pulls" | "machines" | "sites" | "updates" | "vulns" | "health" | "worktrees" | "lan" | "log";
 
-const SECTIONS: Section[] = ["now", "sessions", "machines", "sites", "updates", "vulns", "health", "lan", "log"];
+const SECTIONS: Section[] = ["now", "sessions", "pulls", "machines", "sites", "updates", "vulns", "health", "worktrees", "lan", "log"];
 const SESSION_ORDER = { waiting: 0, busy: 1, idle: 2, offline: 3, ended: 4 } as const;
 const LEVEL_ORDER = { critical: 0, warning: 1, info: 2 } as const;
 /** Where a chip of the priority strip leads in text mode. */
@@ -76,6 +77,8 @@ export class TextView {
     const titles: Record<Section, string> = {
       now: t("now"),
       sessions: t("textSessions"),
+      pulls: t("pullsTitle"),
+      worktrees: t("wtTitle"),
       machines: t("textMachines"),
       sites: t("textSites"),
       updates: t("textUpdates"),
@@ -87,6 +90,8 @@ export class TextView {
     const bodies: Record<Section, string> = {
       now: this.now(st),
       sessions: this.sessions(st),
+      pulls: this.pulls(st),
+      worktrees: this.worktrees(st),
       machines: this.machines(st),
       sites: this.sites(st),
       updates: this.updates(st),
@@ -258,6 +263,23 @@ export class TextView {
       [t("colName"), t("colWhat"), t("colState")],
       st.health.map((i) => [`<b>${esc(i.subject)}</b>`, esc(healthKind(i)), `<span class="${i.level === "ok" ? "tv-good" : i.level === "bad" ? "tv-bad" : "tv-warn"}">●</span> ${esc(healthText(i))}`]),
     );
+  }
+
+  private pulls(st: HoloState): string {
+    if (!st.pulls.length) return "";
+    return this.table(
+      [t("colName"), "PR", t("colState"), t("colSeen")],
+      st.pulls.map((p) => [`<b>${esc(p.title)}</b>`, pullLink(p, `${p.repo} #${p.number}`), pullNotes(p).join(" · "), `<span class="tv-dim">${esc(ago(p.updatedAt))}</span>`]),
+    );
+  }
+
+  private worktrees(st: HoloState): string {
+    if (!st.worktrees.length) return "";
+    const spare = spareMb(st.worktrees);
+    return `${spare ? `<p class="tv-dim">${esc(t("wtSpare"))}: ${esc(size(spare))}</p>` : ""}${this.table(
+      [t("colName"), t("project"), "", t("colState")],
+      st.worktrees.map((w) => [`<b>${esc(worktreeName(w))}</b><div class="tv-dim tv-small">${esc(w.path)}</div>`, esc(w.repo), `<span class="tv-nowrap">${esc(size(w.mb))}</span>`, `${w.spare ? `<span class="tv-warn">●</span> ` : ""}${worktreeNotes(w).join(" · ")}`]),
+    )}`;
   }
 
   private lan(st: HoloState): string {

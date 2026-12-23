@@ -208,6 +208,34 @@ function digestTranscript(path: string): Digest {
   return digest;
 }
 
+/** The conversation held last with this folder as its own. */
+export function lastSessionIn(cwd: string): { name: string; at: number } | null {
+  let best: { path: string; at: number } | null = null;
+  for (const configDir of CONFIG.claudeDirs) {
+    // the way Claude Code names the folder of a project
+    const dir = join(configDir, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+    try {
+      for (const file of readdirSync(dir)) {
+        const at = file.endsWith(".jsonl") ? statSync(join(dir, file)).mtimeMs : 0;
+        if (at > (best?.at ?? 0)) best = { path: join(dir, file), at };
+      }
+    } catch {
+      // no conversation there
+    }
+  }
+  if (!best) return null;
+  try {
+    const name = clip(digestTranscript(best.path).mission, 80);
+    return name ? { name, at: Math.round(best.at) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The folder each local session works in. */
+const cwds = new Map<string, string>();
+export const cwdOf = (key: string): string | null => cwds.get(key) ?? null;
+
 // --- local registry ----------------------------------------------------------
 
 export function collectRegistrySessions(): Session[] {
@@ -235,6 +263,7 @@ export function collectRegistrySessions(): Session[] {
       if (transcript) seenTranscripts.add(transcript);
       const digest = transcript ? digestTranscript(transcript) : null;
       const state = mapStatus(entry.status);
+      cwds.set(`${localHost()}/${entry.sessionId}`, entry.cwd);
       const customName = entry.nameSource && entry.nameSource !== "derived" ? entry.name : null;
       sessions.push({
         key: `${localHost()}/${entry.sessionId}`,
@@ -258,6 +287,7 @@ export function collectRegistrySessions(): Session[] {
       });
     }
   }
+  for (const key of cwds.keys()) if (!sessions.some((s) => s.key === key)) cwds.delete(key);
   // Forget sessions that are gone, so the caches stay the size of what is live.
   for (const key of transcriptPathCache.keys()) if (!seenKeys.has(key)) transcriptPathCache.delete(key);
   for (const path of digestCache.keys()) if (!seenTranscripts.has(path)) digestCache.delete(path);

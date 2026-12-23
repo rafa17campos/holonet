@@ -437,6 +437,10 @@ body:not(.pocket-view) .panel .row [data-snooze] .lbl { display: none; }
 .snoozed .row small { white-space: normal; overflow: visible; }
 .h-ok.snoozed > summary { color: var(--muted); }
 .h-ok > summary { cursor: pointer; color: var(--ok); font-size: 12px; padding: 4px 0; }
+.wt > summary { cursor: pointer; font-size: 12px; padding: 4px 0; }
+.wt[data-wt="spare"] > summary { color: var(--gold); }
+.wt .row small { white-space: normal; overflow-wrap: anywhere; }
+.wt-size { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .row.plain { cursor: default; }
 .pr-merged { color: #c9a2ff; }
 .pr-open, .pr-ok { color: var(--ok); }

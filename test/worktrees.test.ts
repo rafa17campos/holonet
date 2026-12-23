@@ -1,0 +1,78 @@
+// Forgotten worktrees and open pull requests.
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { parseList, slugOf, worktrees, type FoundWorktree } from "../launcher/worktrees.ts";
+
+process.env.HOLONET_DATA_DIR = mkdtempSync(join(tmpdir(), "holonet-wt-"));
+const { readPulls } = await import("../server/github.ts");
+const { isSpare, worksIn } = await import("../server/worktrees.ts");
+
+test("worktrees: what is only there, what it frees and who is left out", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "holonet-repos-")));
+  const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=a", "-c", "user.email=a@example.org", ...args], { stdio: "pipe" }).toString().trim();
+  const app = join(root, "my app");
+  mkdirSync(app);
+  mkdirSync(join(root, "not-a-repo"));
+  git(app, "init", "-q", "-b", "main");
+  git(app, "commit", "-q", "--allow-empty", "-m", "one");
+  git(app, "remote", "add", "origin", "git@github.com:acme/my-app.git");
+  git(app, "worktree", "add", "-q", "-b", "feat/x", join(root, "x"));
+  git(app, "worktree", "add", "-q", "--detach", join(root, "y"));
+  git(app, "worktree", "lock", join(root, "y"));
+  git(join(root, "x"), "commit", "-q", "--allow-empty", "-m", "two");
+  writeFileSync(join(root, "x", "new file"), Buffer.alloc(3 * 1024 * 1024, 1));
+  writeFileSync(join(root, "cache"), Buffer.alloc(8 * 1024 * 1024, 1));
+  linkSync(join(root, "cache"), join(root, "x", "linked"));
+
+  const [x, y, ...more] = await worktrees([root, "/nonexistent"]);
+  assert.equal(more.length, 0);
+  assert.deepEqual([x.repo, x.slug, x.path, x.branch, x.dirty, x.own, x.locked, x.mb], ["my app", "acme/my-app", join(root, "x"), "feat/x", 2, 1, false, 3]);
+  assert.ok(Math.abs(x.usedAt! - Date.now()) < 60_000);
+  assert.deepEqual([y.branch, y.dirty, y.own, y.locked, y.mb], [null, 0, 0, true, 0]);
+  assert.deepEqual((await worktrees([app])).length, 2, "a repository itself");
+  assert.deepEqual(parseList(""), []);
+  assert.deepEqual(["https://github.com/a/b.c.git", "https://github.com/a/b/", "https://example.org/a/b"].map(slugOf), ["a/b.c", "a/b", null]);
+});
+
+test("a worktree can go only when nothing would be lost with it", () => {
+  const now = 1000 * 86400_000;
+  const old = now - 4 * 86400_000;
+  const found = (over: Partial<FoundWorktree> = {}): FoundWorktree => ({ repo: "app", slug: "acme/app", path: "/w/x", branch: "x", head: "abc", mb: 1, usedAt: old, dirty: 0, own: 0, locked: false, ...over });
+  const pr = (state: "open" | "merged" | "closed", head = "abc") => ({ number: 1, url: "https://github.com/acme/app/pull/1", state, head });
+  const spare = (f: FoundWorktree, p: ReturnType<typeof pr> | null = null, usedAt: number | null = old, live = false) => isSpare({ found: f, pr: p }, usedAt, live, now);
+  assert.ok(spare(found()));
+  assert.ok(spare(found(), pr("closed")));
+  assert.ok(!spare(found(), null, old, true), "somebody is in it");
+  assert.ok(!spare(found(), null, now - 3600_000), "just used");
+  assert.ok(!spare(found({ dirty: 1 })));
+  assert.ok(!spare(found({ locked: true })));
+  assert.ok(!spare(found(), pr("open")));
+  assert.ok(!spare(found({ own: 2 })));
+  assert.ok(spare(found({ own: 2 }), pr("merged")), "squashed: the commits are in the pull request");
+  assert.ok(!spare(found({ own: 2 }), pr("merged", "older")), "commits made after the merge");
+  assert.ok(!spare(found({ own: 2 }), pr("closed")));
+});
+
+test("a session works in a worktree by its folder or because it was told to", () => {
+  const s = (mission: string | null) => ({ mission, lastPrompt: null });
+  assert.ok(worksIn("/w/app", s(null), "/w/app/web"));
+  assert.ok(!worksIn("/w/app", s(null), "/w/app-v2"));
+  assert.ok(worksIn("/w/app", s("You are working in /w/app (branch x)"), "/w"));
+  assert.ok(!worksIn("/w/app", s("look at /w/app-v2"), "/w"));
+  assert.ok(!worksIn("/w/a.p", s("look at /w/app"), null));
+});
+
+test("readPulls: every repository together, the newest first", () => {
+  const node = (number: number, updatedAt: string, over = {}) => ({ number, title: `t${number}`, url: `https://github.com/acme/app/pull/${number}`, state: "OPEN", updatedAt, author: { login: "alice" }, mergeable: "MERGEABLE", ...over });
+  const checks = (state: string) => ({ commits: { nodes: [{ commit: { statusCheckRollup: { state } } }] } });
+  const list = readPulls({ viewer: { repositories: { nodes: [
+    { nameWithOwner: "acme/app", pullRequests: { nodes: [node(1, "2026-01-01T00:00:00Z", { ...checks("FAILURE"), mergeable: "CONFLICTING" })] } },
+    { nameWithOwner: "acme/web", pullRequests: { nodes: [node(2, "2026-01-02T00:00:00Z", { isDraft: true, author: null })] } },
+  ] } } });
+  assert.deepEqual(list.map((p) => [p.repo, p.number, p.checks, p.draft, p.conflict, p.author]), [["acme/web", 2, null, true, false, null], ["acme/app", 1, "fail", false, true, "alice"]]);
+});

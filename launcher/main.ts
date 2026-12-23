@@ -10,6 +10,8 @@
 // - holonet asks for a passkey before each launch; the limits here are for
 //   when something goes wrong there.
 //
+// It also tells which git worktrees were left on this machine, and only tells.
+//
 // Configuration, all in the environment (see deploy/launcher.env.example):
 //   LAUNCHER_WORKDIR    folder the sessions open in (Claude must trust it) [required]
 //   LAUNCHER_DIR        folder of the socket [~/.local/state/holonet-launcher]
@@ -18,6 +20,8 @@
 //   LAUNCHER_MODEL      model of the sessions [Claude Code's default]
 //   LAUNCHER_MAX_OPEN   sessions open at once [3]
 //   LAUNCHER_MAX_HOUR   launches per hour [10]
+//   LAUNCHER_REPOS      folders with git repositories, separated by ":", to list
+//                       their worktrees [none]
 //   CLAUDE_CONFIG_DIR   passed on to Claude Code
 
 import { execFile } from "node:child_process";
@@ -27,12 +31,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { promptFor } from "./prompt.ts";
+import { worktrees } from "./worktrees.ts";
 
 const env = process.env;
 const WORKDIR = env.LAUNCHER_WORKDIR ?? "";
 const DIR = env.LAUNCHER_DIR ?? join(homedir(), ".local/state/holonet-launcher");
 const CLAUDE = env.LAUNCHER_CLAUDE ?? join(homedir(), ".local/bin/claude");
 const TEMPLATES = [...(env.LAUNCHER_TEMPLATES ? [env.LAUNCHER_TEMPLATES] : []), join(import.meta.dirname, "templates")];
+const REPOS = (env.LAUNCHER_REPOS ?? "").split(":").filter(Boolean);
 const MAX_OPEN = Number(env.LAUNCHER_MAX_OPEN ?? 3);
 const MAX_HOUR = Number(env.LAUNCHER_MAX_HOUR ?? 10);
 /** How our sessions are told apart from the ones a person opened. */
@@ -117,6 +123,10 @@ const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
 
 const server = createServer((req, res) => {
   const answer = (status: number, body: unknown) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+  if (req.method === "GET" && req.url === "/worktrees") {
+    // not in turn: it takes a while and has nothing to do with the sessions
+    return void worktrees(REPOS).then((list) => answer(200, { worktrees: list }), (err) => answer(502, { error: (err as Error).message }));
+  }
   const work: ((body: Record<string, unknown>) => Promise<unknown>) | null = req.method === "POST" && req.url === "/launch" ? launch : req.method === "POST" && req.url === "/stop" ? stop : null;
   if (!work) return void answer(404, { error: "not found" });
   read(req)

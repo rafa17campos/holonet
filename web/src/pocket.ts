@@ -8,6 +8,7 @@ import { esc } from "./editor.ts";
 import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
 import { ago, count, severityText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
 import { hostIssues } from "./issues.ts";
+import { pullsHtml, worktreesHtml } from "./repos.ts";
 import { newLanDevices } from "./landevices.ts";
 import type { Nav } from "./nav.ts";
 import type { Panel } from "./panel.ts";
@@ -167,8 +168,8 @@ export class PocketView {
   // --- sessions -----------------------------------------------------------------
 
   private sessions(st: HoloState): string {
-    if (!st.sessions.length) return `<p class="empty">${esc(t("noSessions"))}</p>`;
-    return `<div class="pk-cards">${[...st.sessions].sort(byState).map((s) => this.sessionCard(s, st)).join("")}</div>`;
+    if (!st.sessions.length) return `<p class="empty">${esc(t("noSessions"))}</p>${pullsHtml(st)}${worktreesHtml(st)}`;
+    return `<div class="pk-cards">${[...st.sessions].sort(byState).map((s) => this.sessionCard(s, st)).join("")}</div>${pullsHtml(st)}${worktreesHtml(st)}`;
   }
 
   private sessionCard(s: Session, st: HoloState): string {

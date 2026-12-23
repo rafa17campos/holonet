@@ -15,6 +15,7 @@ import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { Search } from "./search.ts";
 import { sparkline, trendOf } from "./trends.ts";
+import { pullsHtml, worktreesChip, worktreesHtml } from "./repos.ts";
 import { alertTask, containerTask, updatesTask } from "./tasks.ts";
 import { VulnView } from "./vulnview.ts";
 import { AccountView } from "./accountview.ts";
@@ -659,6 +660,8 @@ export class Panel {
     if (fixable.length) chips.push(chip("bad", `<b>${fixable.length}</b> ${esc(t("fixableCves"))}`, "threats|"));
     if (ailing.length) chips.push(chip(ailing[0].level === "bad" ? "bad" : "warn", `<b>${ailing.length}</b> ${esc(t("hChip"))}`, "systems|"));
     for (const f of filling) chips.push(chip("warn", `<b>${esc(f.host)}</b>: ${esc(t("diskSoon").replace("{d}", String(f.days)))}`, `systems|h:${f.host}`));
+    const forgotten = worktreesChip(st);
+    if (forgotten) chips.push(chip("warn", forgotten, "systems|"));
     if (routesBlocked.length) chips.push(chip("warn", `⛔ ${esc(t("sitesBlocked"))}`, "routes|"));
     if (updates.length) chips.push(chip("upd", `<b>${updates.length}</b> ${esc(t("updatesShort"))}`, "systems|"));
     if (lanNew.length) chips.push(chip("warn", `<b>${lanNew.length}</b> ${esc(t(lanNew.length === 1 ? "lanNewChip" : "lanNewChipN"))}`, `lan|l:${lanNew[0].mac}`));
@@ -910,11 +913,11 @@ export class Panel {
   }
 
   private fleetHtml(st: HoloState): string {
-    if (!st.sessions.length) return `<p class="empty">${esc(t("noSessions"))}</p>`;
+    if (!st.sessions.length) return `<p class="empty">${esc(t("noSessions"))}</p>${pullsHtml(st)}`;
     const list = [...st.sessions].sort((a, b) => SESSION_ORDER[a.state] - SESSION_ORDER[b.state] || (b.stateSince ?? 0) - (a.stateSince ?? 0));
     const rc = st.sessions.filter((s) => s.rc).length;
     return `<p class="summary">${st.sessions.length} ${esc(t("rebels").toLowerCase())} · <span class="rc on">RC</span> ${rc} · <span class="rc off">RC</span> ${st.sessions.filter((s) => s.rc === false).length}</p>
-      <ul class="list">${list.map((s) => this.sessionRow(s)).join("")}</ul>`;
+      <ul class="list">${list.map((s) => this.sessionRow(s)).join("")}</ul>${pullsHtml(st)}`;
   }
 
   private bars(h: HostState): string {
@@ -1015,7 +1018,7 @@ export class Panel {
             .join("")}</ul>`)
           .join("")}`
       : "";
-    return stoppedHtml + this.healthHtml(st.health) + cards + updatesHtml;
+    return stoppedHtml + this.healthHtml(st.health) + cards + updatesHtml + worktreesHtml(st);
   }
 
   alertRow(a: Alert): string {

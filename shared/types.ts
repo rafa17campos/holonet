@@ -443,6 +443,41 @@ export interface Job {
   error: string | null;
 }
 
+/** An open pull request in one of your repositories. */
+export interface OpenPull {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  draft: boolean;
+  author: string | null;
+  updatedAt: number;
+  checks: PullRequest["checks"];
+  /** It does not merge cleanly. */
+  conflict: boolean;
+}
+
+/** A git worktree left on the machine holonet runs on. */
+export interface Worktree {
+  repo: string;
+  path: string;
+  branch: string | null;
+  /** The session it was made for, by name, and its key while it is open. */
+  title: string | null;
+  session: string | null;
+  pr: PullRequest | null;
+  /** What deleting it would free. */
+  mb: number;
+  usedAt: number | null;
+  /** Files with changes not committed. */
+  dirty: number;
+  /** Commits that are nowhere else. */
+  own: number;
+  locked: boolean;
+  /** Nothing would be lost without it. */
+  spare: boolean;
+}
+
 /** How long something can be put off, in days. */
 export const SNOOZE_DAYS = { "1d": 1, "1w": 7, "1m": 30, "3m": 90 } as const;
 /** "version": until the next one (updates); "resolved": while it keeps firing (alerts). */
@@ -482,6 +517,9 @@ export interface HoloState {
   /** Backups, disks, keys and certificates, worst first. */
   health: HealthItem[];
   snoozed: Snoozed[];
+  /** Newest first; empty without a GitHub token. */
+  pulls: OpenPull[];
+  worktrees: Worktree[];
   sources: Record<"prometheus" | "grafana" | "sessions" | "routes" | "lan", SourceStatus>;
 }
 
@@ -504,6 +542,8 @@ export interface HoloPatch {
   settings?: Settings;
   health?: HealthItem[];
   snoozed?: Snoozed[];
+  pulls?: OpenPull[];
+  worktrees?: Worktree[];
   newEvents?: HoloEvent[];
   /** Sent instead of newEvents when the log cannot be patched (e.g. after a restart). */
   events?: HoloEvent[];

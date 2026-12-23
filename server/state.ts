@@ -14,12 +14,13 @@ import { countPresence, presenceOf, readPresence, writePresence } from "./presen
 import type { PresenceBook } from "./presence.ts";
 import { settings } from "./settings.ts";
 import { collectHealth } from "./health.ts";
-import { withPrStates } from "./github.ts";
+import { openPulls, withPrStates } from "./github.ts";
 import { digest } from "../shared/digest.ts";
 import { noteImages } from "./images.ts";
 import { dropSpent, snooze, snoozes, withSnoozes } from "./snooze.ts";
 import { collectRoutes } from "./routes.ts";
 import { collectHookSessions, collectRegistrySessions } from "./sessions.ts";
+import { worktreeList } from "./worktrees.ts";
 
 /** Consecutive bad readings before a host counts as down. */
 const DOWN_AFTER = 2;
@@ -330,6 +331,8 @@ export function snapshot(): HoloState {
     settings: settings(),
     health,
     snoozed: awake.snoozed,
+    pulls: openPulls(),
+    worktrees: worktreeList(sessions),
     sources,
   };
 }

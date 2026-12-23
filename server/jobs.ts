@@ -2,27 +2,15 @@
 // launcher (launcher/main.ts, on the host). The page only says which thing;
 // the facts are looked up here, and every launch is confirmed with a passkey.
 
-import { existsSync } from "node:fs";
-import { request } from "node:http";
 import type { Container, HoloState, Job, JobTask, VulnFinding } from "../shared/types.ts";
 import { audit, confirmed, type Who } from "./auth.ts";
-import { CONFIG } from "./config.ts";
 import { db } from "./db.ts";
+import { JobError, ask, launcherReady } from "./launcher.ts";
 import type { Site } from "./passkeys.ts";
 import { snapshot } from "./state.ts";
 import { readTask, taskKey } from "./tasks.ts";
 import { notify } from "./telegram.ts";
 import { vulnDetails } from "./vulns.ts";
-
-export class JobError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
-export const launcherReady = () => CONFIG.launcherSocket !== "" && existsSync(CONFIG.launcherSocket);
 
 const subjectOf = (task: JobTask) => (task.kind === "container" ? `${task.host}/${task.name}` : task.kind === "alert" ? task.host : "");
 
@@ -52,30 +40,6 @@ export async function factsOf(task: JobTask, st: HoloState, cves = vulnDetails):
   // the ones that can be fixed first: they are what an update is for
   const worst = [...byId.values()].sort((a, b) => Number(Boolean(b.kev)) - Number(Boolean(a.kev)) || Number(Boolean(b.fixed)) - Number(Boolean(a.fixed)) || Number(b.severity === "CRITICAL") - Number(a.severity === "CRITICAL"));
   return { ...about(c), stack: c.stack, status: c.status, cves: worst.slice(0, 20).map(({ id, pkgs, installed, fixed, severity, kev }) => ({ id, pkg: pkgs.join(", "), installed, fixed, severity, ...(kev ? { kev: true } : {}) })) };
-}
-
-function ask(path: string, body: unknown): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const req = request({ socketPath: CONFIG.launcherSocket, path, method: "POST", headers: { "Content-Type": "application/json" }, timeout: 100_000 }, (res) => {
-      let text = "";
-      res.setEncoding("utf8");
-      res.on("data", (d) => (text += d));
-      res.on("end", () => {
-        let out: Record<string, unknown> = {};
-        try {
-          out = JSON.parse(text);
-        } catch {
-          // below
-        }
-        if (res.statusCode === 200) resolve(out);
-        else reject(new JobError(res.statusCode === 429 ? 429 : 502, String(out.error ?? `launcher: HTTP ${res.statusCode}`)));
-      });
-      res.on("error", reject);
-    });
-    req.on("timeout", () => req.destroy(new Error("timeout")));
-    req.on("error", (err) => reject(new JobError(502, `the launcher did not answer (${(err as NodeJS.ErrnoException).code ?? err.message})`)));
-    req.end(JSON.stringify(body));
-  });
 }
 
 type Row = Record<string, string | number | null>;

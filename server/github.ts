@@ -2,7 +2,7 @@
 // Optional: without a token file nothing is asked and the cards show the bare link.
 
 import { readFileSync } from "node:fs";
-import type { PullRequest, Session } from "../shared/types.ts";
+import type { OpenPull, PullRequest, Session } from "../shared/types.ts";
 import { CONFIG } from "./config.ts";
 
 type PrState = Pick<PullRequest, "state" | "checks">;
@@ -37,9 +37,21 @@ export function prQuery(prs: PullRequest[]): { query: string; list: PullRequest[
   return { query: `{ ${parts.join(" ")} }`, list };
 }
 
+const tokenNow = () => (CONFIG.githubTokenFile ? readFileSync(CONFIG.githubTokenFile, "utf8").trim() : "");
+
+async function graphql<T>(token: string, query: string): Promise<T | undefined> {
+  const res = await fetch("https://api.github.com/graphql", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "holonet" },
+    body: JSON.stringify({ query }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`github ${res.status}`);
+  return ((await res.json()) as { data?: T }).data;
+}
+
 export async function refreshPrs(sessions: Session[]): Promise<void> {
-  if (!CONFIG.githubTokenFile) return;
-  const token = readFileSync(CONFIG.githubTokenFile, "utf8").trim();
+  const token = tokenNow();
   if (!token) return;
   const wanted = new Map<string, PullRequest>();
   for (const s of sessions) if (s.pr) wanted.set(s.pr.url, s.pr);
@@ -47,20 +59,80 @@ export async function refreshPrs(sessions: Session[]): Promise<void> {
   // a merged one does not change any more
   const { query, list } = prQuery([...wanted.values()].filter((p) => known.get(p.url)?.state !== "merged").slice(0, 50));
   if (!list.length) return;
-  const res = await fetch("https://api.github.com/graphql", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "holonet" },
-    body: JSON.stringify({ query }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`github ${res.status}`);
   // a PR the token cannot see comes back null, next to the ones it can
-  const body = (await res.json()) as { data?: Record<string, { pullRequest?: PrNode | null } | null> };
+  const data = await graphql<Record<string, { pullRequest?: PrNode | null } | null>>(token, query);
   list.forEach((p, i) => {
-    const node = body.data?.[`p${i}`]?.pullRequest;
+    const node = data?.[`p${i}`]?.pullRequest;
     if (node) known.set(p.url, readPr(node));
   });
 }
 
 export const withPrStates = (sessions: Session[]): Session[] =>
   sessions.map((s) => (s.pr && known.has(s.pr.url) ? { ...s, pr: { ...s.pr, ...known.get(s.pr.url) } } : s));
+
+// --- every open pull request ------------------------------------------------------------
+
+interface PullNode extends PrNode {
+  number: number;
+  title: string;
+  url: string;
+  updatedAt: string;
+  mergeable?: string;
+  author?: { login?: string } | null;
+}
+interface OwnRepos {
+  viewer: { repositories: { nodes: { nameWithOwner: string; pullRequests: { nodes: PullNode[] } }[] } };
+}
+
+let pulls: OpenPull[] = [];
+export const openPulls = (): OpenPull[] => pulls;
+
+const PULLS = `{ viewer { repositories(first: 100, ownerAffiliations: [OWNER], isArchived: false, orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { nameWithOwner
+  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable author { login } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } } } }`;
+
+export function readPulls(data: OwnRepos): OpenPull[] {
+  return data.viewer.repositories.nodes
+    .flatMap((r) =>
+      r.pullRequests.nodes.map((n) => {
+        const { state, checks } = readPr(n);
+        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING" };
+      }),
+    )
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** The open pull requests of the repositories the token's user owns. */
+export async function refreshPulls(): Promise<void> {
+  const token = tokenNow();
+  if (!token) return;
+  const data = await graphql<OwnRepos>(token, PULLS);
+  if (data?.viewer) pulls = readPulls(data);
+}
+
+// --- the pull request of a branch -------------------------------------------------------
+
+export interface BranchPr {
+  number: number;
+  url: string;
+  state: NonNullable<PullRequest["state"]>;
+  /** The commit it is at, or was when it was merged. */
+  head: string;
+}
+
+/** The newest pull request of each branch, by "owner/name#branch". */
+export async function branchPrs(branches: { slug: string; branch: string }[]): Promise<Map<string, BranchPr>> {
+  const out = new Map<string, BranchPr>();
+  const token = tokenNow();
+  const list = branches.filter((b) => b.slug.split("/").every((x) => NAME_RE.test(x))).slice(0, 60);
+  if (!token || !list.length) return out;
+  const parts = list.map(({ slug, branch }, i) => {
+    const [owner, name] = slug.split("/");
+    return `b${i}: repository(owner: "${owner}", name: "${name}") { pullRequests(headRefName: ${JSON.stringify(branch)}, first: 1, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { number url state isDraft headRefOid } } }`;
+  });
+  const data = await graphql<Record<string, { pullRequests: { nodes: (PrNode & { number: number; url: string; headRefOid: string })[] } } | null>>(token, `{ ${parts.join(" ")} }`);
+  list.forEach(({ slug, branch }, i) => {
+    const n = data?.[`b${i}`]?.pullRequests.nodes[0];
+    if (n) out.set(`${slug}#${branch}`, { number: n.number, url: n.url, state: readPr(n).state!, head: n.headRefOid });
+  });
+  return out;
+}

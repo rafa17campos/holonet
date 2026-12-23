@@ -11,14 +11,16 @@ import { makePatch, stableKey } from "./patch.ts";
 import { applyHook, loadHookSessions } from "./sessions.ts";
 import { loadSettings, saveSettings, settings } from "./settings.ts";
 import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, refreshLan, refreshRoutes, refreshSessions, snapshot, snoozeNow } from "./state.ts";
-import { refreshPrs } from "./github.ts";
-import { JobError, closeJob, jobs, launch, launcherReady, settleJobs } from "./jobs.ts";
+import { refreshPrs, refreshPulls } from "./github.ts";
+import { closeJob, jobs, launch, settleJobs } from "./jobs.ts";
+import { JobError, launcherReady } from "./launcher.ts";
 import { wake } from "./snooze.ts";
 import { refreshTrends, trends } from "./trends.ts";
 import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
 import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, login, loginChallenge, logout, passkeyLogin, removePasskey, renewCookie, whoIs, type Who } from "./auth.ts";
 import { backupDb } from "./db.ts";
 import type { Site } from "./passkeys.ts";
+import { refreshWorktrees } from "./worktrees.ts";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -541,6 +543,8 @@ loop(refreshRoutes, CONFIG.routeRefreshMs);
 loop(refreshHealth, CONFIG.healthRefreshMs);
 loop(refreshTrends, CONFIG.trendsRefreshMs, 3_000);
 loop(() => refreshPrs(currentSessions()), CONFIG.prRefreshMs, 5_000);
+loop(refreshPulls, CONFIG.pullsRefreshMs, 4_000);
+loop(refreshWorktrees, CONFIG.worktreesRefreshMs, 20_000);
 loadLan();
 // the scan is gentle but not free: let the rest settle first
 loop(refreshLan, CONFIG.lanRefreshMs, 10_000);
