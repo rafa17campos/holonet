@@ -4,17 +4,17 @@ WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY tsconfig.json ./
-COPY shared ./shared
+COPY --chown=1000:1000 shared ./shared
 COPY web ./web
 RUN npx vite build web
 
 FROM node:26.13.0-alpine3.23
 WORKDIR /app
 ENV NODE_ENV=production HOLONET_WEB_DIR=/app/web/dist HOLONET_DATA_DIR=/data
-COPY package.json ./
-COPY shared ./shared
-COPY server ./server
-COPY --from=web /src/web/dist ./web/dist
+COPY --chown=1000:1000 package.json ./
+COPY --chown=1000:1000 shared ./shared
+COPY --chown=1000:1000 server ./server
+COPY --from=web --chown=1000:1000 /src/web/dist ./web/dist
 USER 1000:1000
 EXPOSE 8095
 HEALTHCHECK --interval=60s --timeout=5s CMD wget -qO- "http://${HOLONET_LISTEN_HOST:-127.0.0.1}:${HOLONET_PORT:-8095}/healthz" || exit 1
