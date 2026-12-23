@@ -76,14 +76,13 @@ test("readPulls: every repository together, the newest first", () => {
     { nameWithOwner: "acme/app", pullRequests: { nodes: [node(1, "2026-01-01T00:00:00Z", { ...checks("FAILURE"), mergeable: "CONFLICTING" })] } },
     { nameWithOwner: "acme/web", pullRequests: { nodes: [node(2, "2026-01-02T00:00:00Z", { isDraft: true, author: null })] } },
   ] } } });
-  assert.ok(list.every((p) => !p.bot));
   assert.deepEqual(list.map((p) => [p.repo, p.number, p.checks, p.draft, p.conflict, p.author]), [["acme/web", 2, null, true, false, null], ["acme/app", 1, "fail", false, true, "alice"]]);
 });
 
 test("waitingPulls: only what nobody else is going to move", () => {
-  const pull = (number: number, over: Partial<OpenPull> = {}): OpenPull => ({ repo: "acme/app", number, title: "t", url: `u${number}`, draft: false, author: "alice", bot: false, updatedAt: 0, checks: "ok", conflict: false, ...over });
-  const pulls = [pull(1), pull(2, { checks: "fail" }), pull(3, { conflict: true }), pull(4, { bot: true }), pull(5, { bot: true, checks: "pending" }), pull(6, { bot: true, checks: null }), pull(7, { draft: true, checks: "fail" }), pull(8, { checks: "fail" })];
-  const busy = { state: "busy", pr: { number: 8, repo: "acme/app", url: "u8" } } as Session;
-  assert.deepEqual(waitingPulls({ pulls, sessions: [busy] }).map((p) => p.number), [2, 3, 4]);
-  assert.deepEqual(waitingPulls({ pulls, sessions: [{ ...busy, state: "idle" }] }).map((p) => p.number), [2, 3, 4, 8]);
+  const pull = (number: number, over: Partial<OpenPull> = {}): OpenPull => ({ repo: "acme/app", number, title: "t", url: `u${number}`, draft: false, author: "alice", updatedAt: 0, checks: "ok", conflict: false, ...over });
+  const pulls = [pull(1), pull(2, { checks: "fail" }), pull(3, { conflict: true }), pull(4, { draft: true }), pull(5, { checks: "pending" }), pull(6, { checks: null }), pull(7, { draft: true, checks: "fail" }), pull(8, { checks: "fail" }), pull(9)];
+  const at = (number: number, state: string) => ({ state, pr: { number, repo: "acme/app", url: `u${number}` } }) as Session;
+  assert.deepEqual(waitingPulls({ pulls, sessions: [at(8, "busy"), at(9, "busy")] }).map((p) => p.number), [1, 2, 3]);
+  assert.deepEqual(waitingPulls({ pulls, sessions: [at(8, "idle"), at(9, "idle")] }).map((p) => p.number), [1, 2, 3, 8, 9]);
 });
