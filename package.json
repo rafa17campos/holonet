@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "Galactic map of a homelab: hosts, containers, vulnerabilities and Claude Code sessions",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "AGPL-3.0-only",
   "scripts": {
     "dev:server": "node --watch server/main.ts",
     "dev:web": "vite web",

@@ -83,6 +83,25 @@ Remote Control is on, and its pull request.
 - **Hand to Claude** (optional, see below): opens that session on the server,
   confirmed with a passkey. holonet itself never updates or restarts anything.
 
+## Quick start
+
+You need Docker, a Prometheus that scrapes your machines (node_exporter or
+windows_exporter, and [WUD](https://getwud.github.io/wud/) for the
+containers), a Grafana for the alerts, and a reverse proxy with https in front.
+
+```sh
+mkdir -p ~/docker/holonet/data ~/docker/docker-compose/holonet
+cp deploy/docker-compose.yml ~/docker/docker-compose/holonet/
+cp deploy/env.example ~/docker/docker-compose/holonet/.env   # edit it: listen address, Grafana token, hook token
+chmod 600 ~/docker/docker-compose/holonet/.env
+npm ci && deploy/deploy.sh
+docker exec -it holonet node server/auth.ts set-password <user>
+```
+
+Open it at its https address, log in, and fill in the sources and the
+machines in **Settings (⚙)**. Everything else (CVEs, pull requests, LAN,
+Telegram, the launcher) is optional and stays off until it is set up.
+
 ## Data sources
 
 All read-only.
@@ -468,3 +487,14 @@ your input") count as idle, not as a question. The server shows a session as
 All pixel art is drawn in code for this project; there are no external assets.
 This is a fan project: Star Wars and its names belong to Lucasfilm and Disney,
 who have nothing to do with it.
+
+## License
+
+Copyright (C) 2026 Rafa Campos
+
+holonet is free software: you can redistribute it and/or modify it under the
+terms of the [GNU Affero General Public License](LICENSE) as published by the
+Free Software Foundation, version 3. It is distributed in the hope that it
+will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the license for
+details.
