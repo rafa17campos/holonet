@@ -8,7 +8,7 @@ import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { trendOf } from "./trends.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
-import { esc, type Tab } from "./panel.ts";
+import { esc, type ListSection, type Tab } from "./panel.ts";
 import { pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes } from "./repos.ts";
 import { snoozeAlert, snoozedHtml } from "./snoozeview.ts";
 import { statusKey } from "./scene.ts";
@@ -60,8 +60,8 @@ export class TextView {
     this.render();
   }
 
-  go(tab: Tab): void {
-    this.scrollTo(FROM_TAB[tab]);
+  go(tab: Tab, section: ListSection | null): void {
+    this.scrollTo(section ?? FROM_TAB[tab]);
   }
 
   private scrollTo(section: Section): void {

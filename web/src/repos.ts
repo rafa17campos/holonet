@@ -45,7 +45,7 @@ export function worktreeNotes(w: Worktree): string[] {
 const pullRow = (p: OpenPull) => `<li class="row plain"><i class="state ${p.checks === "fail" || p.conflict ? "crit" : p.checks === "pending" || isReady(p) ? "high" : p.checks === "ok" ? "ok" : "idle"}"></i>
   <div class="grow"><strong>${pullLink(p, p.title)}</strong><small>${[esc(`${p.repo.split("/")[1]} #${p.number}`), ...pullNotes(p), esc(ago(p.updatedAt))].join(" · ")}</small></div></li>`;
 
-export const pullsHtml = (st: HoloState): string => (st.pulls.length ? `<h3>${esc(t("pullsTitle"))} · ${st.pulls.length}</h3><ul class="list compact">${st.pulls.map(pullRow).join("")}</ul>` : "");
+export const pullsHtml = (st: HoloState): string => (st.pulls.length ? `<h3 data-section="pulls">${esc(t("pullsTitle"))} · ${st.pulls.length}</h3><ul class="list compact">${st.pulls.map(pullRow).join("")}</ul>` : "");
 
 const worktreeRow = (w: Worktree) => {
   const inner = `<i class="state ${w.spare ? "high" : "ok"}"></i>
@@ -64,7 +64,7 @@ export function worktreesHtml(st: HoloState): string {
   if (!st.worktrees.length) return "";
   const group = (id: string, title: string, list: Worktree[]) =>
     list.length ? `<details class="wt" data-wt="${id}" ${open.has(id) ? "open" : ""}><summary>${esc(title)} · ${list.length} · ${esc(size(list.reduce((n, w) => n + w.mb, 0)))}</summary><ul class="list compact">${list.map(worktreeRow).join("")}</ul></details>` : "";
-  return `<h3>${esc(t("wtTitle"))}</h3>
+  return `<h3 data-section="worktrees">${esc(t("wtTitle"))}</h3>
     ${group("spare", t("wtSpare"), st.worktrees.filter((w) => w.spare))}
     ${group("rest", t("wtRest"), st.worktrees.filter((w) => !w.spare))}`;
 }

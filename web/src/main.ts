@@ -33,7 +33,7 @@ const panel = new Panel(hud, nav, {
   },
   onPage: () => syncView(),
   onTextMode: () => syncView(),
-  onTextGo: (tab) => text.go(tab),
+  onTextGo: (tab, section) => text.go(tab, section),
   onSettingsSaved: (settings) => {
     if (state) apply({ ...state, settings });
   },

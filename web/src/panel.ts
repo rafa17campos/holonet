@@ -24,6 +24,8 @@ import { SnoozeView, snoozeAlert, snoozeUpdate, snoozedHtml, snoozedUpdate } fro
 import { JobsView } from "./jobsview.ts";
 
 export type Tab = "fleet" | "systems" | "threats" | "routes" | "lan" | "log";
+/** A list inside a tab that a chip can lead to; the text mode has the same ones. */
+export type ListSection = "pulls" | "worktrees" | "updates";
 type LogFilter = "all" | "sessions" | "droids" | "web";
 type SourceKey = keyof HoloState["sources"];
 
@@ -62,7 +64,7 @@ export interface PanelCallbacks {
   /** The Text/Map button. */
   onTextMode: (on: boolean) => void;
   /** A chip of the priority strip was used while in text mode: show that section. */
-  onTextGo: (tab: Tab) => void;
+  onTextGo: (tab: Tab, section: ListSection | null) => void;
   /** The server took new settings: show them without waiting for the stream. */
   onSettingsSaved: (settings: Settings) => void;
 }
@@ -240,13 +242,16 @@ export class Panel {
       if ((e.target as HTMLElement).closest("[data-digest]")) return this.digest.show(true);
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-go]");
       if (!b) return;
-      const [tab, pick] = b.dataset.go!.split("|");
+      const [tab, to] = b.dataset.go!.split("|");
+      const section = to.startsWith("#") ? (to.slice(1) as ListSection) : null;
       if (this.textMode) {
-        this.cb.onTextGo(tab as Tab);
+        this.cb.onTextGo(tab as Tab, section);
         return;
       }
+      document.body.classList.remove("panel-hidden");
       this.setTab(tab as Tab, true);
-      if (pick) this.choose(this.resolve(pick));
+      if (section) this.scrollToSection(section);
+      else if (to) this.choose(this.resolve(to));
     });
     this.els.sources.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-src]");
@@ -403,6 +408,13 @@ export class Panel {
     const key = pickKey(this.selected);
     const row = [...this.els.body.querySelectorAll<HTMLElement>("[data-pick]")].find((el) => el.dataset.pick === key);
     row?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** A list further down a tab: without the flash, one already in view looks like a dead click. */
+  private scrollToSection(section: ListSection): void {
+    const title = this.els.body.querySelector<HTMLElement>(`[data-section="${section}"]`);
+    title?.scrollIntoView({ block: "start" });
+    title?.animate([{ background: "rgba(127, 227, 255, 0.45)" }, { background: "transparent" }], 1200);
   }
 
   private tickerGo(): void {
@@ -661,11 +673,11 @@ export class Panel {
     if (ailing.length) chips.push(chip(ailing[0].level === "bad" ? "bad" : "warn", `<b>${ailing.length}</b> ${esc(t("hChip"))}`, "systems|"));
     for (const f of filling) chips.push(chip("warn", `<b>${esc(f.host)}</b>: ${esc(t("diskSoon").replace("{d}", String(f.days)))}`, `systems|h:${f.host}`));
     const pulls = pullsChip(st);
-    if (pulls) chips.push(chip("warn", pulls, "fleet|"));
+    if (pulls) chips.push(chip("warn", pulls, "fleet|#pulls"));
     const forgotten = worktreesChip(st);
-    if (forgotten) chips.push(chip("warn", forgotten, "systems|"));
+    if (forgotten) chips.push(chip("warn", forgotten, "systems|#worktrees"));
     if (routesBlocked.length) chips.push(chip("warn", `⛔ ${esc(t("sitesBlocked"))}`, "routes|"));
-    if (updates.length) chips.push(chip("upd", `<b>${updates.length}</b> ${esc(t("updatesShort"))}`, "systems|"));
+    if (updates.length) chips.push(chip("upd", `<b>${updates.length}</b> ${esc(t("updatesShort"))}`, "systems|#updates"));
     if (lanNew.length) chips.push(chip("warn", `<b>${lanNew.length}</b> ${esc(t(lanNew.length === 1 ? "lanNewChip" : "lanNewChipN"))}`, `lan|l:${lanNew[0].mac}`));
     this.els.strip.innerHTML = (chips.length ? chips.join("") : `<span class="chip ok">✓ ${esc(t("allClear"))}</span>`) + this.digest.chip();
 
@@ -1013,7 +1025,7 @@ export class Panel {
     for (const c of updates) byHost.set(c.host, [...(byHost.get(c.host) ?? []), c]);
     const kindRank = (k: string) => (k === "major" ? 0 : k === "minor" ? 1 : k === "patch" ? 2 : 3);
     const updatesHtml = updates.length
-      ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${this.taskButton(updatesTask(updates), { kind: "updates" })}${[...byHost]
+      ? `<h3 class="upd" data-section="updates">▲ ${esc(t("updates"))} · ${updates.length}</h3>${this.taskButton(updatesTask(updates), { kind: "updates" })}${[...byHost]
           .map(([host, list]) => `<h4>${esc(host)}</h4><ul class="list compact">${list
             .sort((a, b) => kindRank(a.update!.kind) - kindRank(b.update!.kind))
             .map((c) => this.containerRow(c, `${esc(c.tag)} → ${esc(c.update!.tag)}`, `<span class="kind k-${esc(c.update!.kind)}">${esc(updateKind(c.update!.kind))}</span>`))
