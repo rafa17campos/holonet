@@ -59,7 +59,7 @@ test("sessions survive a restart, can be closed from another device, and end wit
   assert.doesNotMatch(file, new RegExp(a.split("=")[1]), "only hashes on disk");
   const who = whoIs(reqWith(a))!;
   assert.equal(who.role, "owner", "the first account owns the place");
-  const other = account(who).sessions.find((s) => !s.current)!;
+  const other = account(who, "localhost").sessions.find((s) => !s.current)!;
   forget(who, { session: other.id });
   assert.equal([b, c].filter((x) => sessionUser(reqWith(x))).length, 1);
   forget(who, { others: true });

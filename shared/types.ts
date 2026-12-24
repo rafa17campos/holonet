@@ -422,7 +422,18 @@ export interface Account {
   user: string;
   role: Role;
   sessions: { id: string; device: string; how: "password" | "passkey"; createdAt: number; lastSeen: number; current: boolean }[];
-  passkeys: { id: string; name: string; createdAt: number; lastUsed: number | null }[];
+  /** `address` is the only name of holonet each one works at; null until known. */
+  passkeys: { id: string; name: string; address: string | null; createdAt: number; lastUsed: number | null }[];
+  passkeyHere: PasskeyHere;
+}
+
+/** Can the account confirm things with a passkey at the address the page is on? */
+export interface PasskeyHere {
+  address: string;
+  /** One is for this address, or may be. */
+  usable: boolean;
+  /** The other addresses with one; never empty when there are passkeys but none is usable. */
+  elsewhere: string[];
 }
 
 /** Something on the map to hand to Claude. */

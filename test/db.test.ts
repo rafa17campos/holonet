@@ -9,6 +9,7 @@ import { test } from "node:test";
 
 const dir = mkdtempSync(join(tmpdir(), "holonet-db-"));
 process.env.HOLONET_DATA_DIR = dir;
+const { CONFIG } = await import("../server/config.ts");
 const { backupDb, db, transaction } = await import("../server/db.ts");
 
 test("accounts, passkeys, sessions and the audit log move over, and a damaged file stops the move", () => {
@@ -35,4 +36,25 @@ test("the whole move", async () => {
   backupDb();
   const copy = new DatabaseSync(join(dir, "holonet.backup.db"), { readOnly: true });
   assert.equal(copy.prepare("SELECT count(*) AS n FROM users").get()!.n, 2);
+});
+
+test("passkeys of a database from before their address was kept stay, with none", () => {
+  const old = mkdtempSync(join(tmpdir(), "holonet-db-v2-"));
+  const v2 = new DatabaseSync(join(old, "holonet.db"));
+  v2.exec(`CREATE TABLE users (
+      name TEXT PRIMARY KEY, hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('owner', 'agent')),
+      created_at INTEGER NOT NULL, sessions_from INTEGER NOT NULL DEFAULT 0,
+      invite_hash TEXT, invite_expires INTEGER NOT NULL DEFAULT 0, invite_tries INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE TABLE passkeys (
+      id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users (name) ON DELETE CASCADE,
+      key TEXT NOT NULL, counter INTEGER NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_used INTEGER
+    ) STRICT;
+    INSERT INTO users (name, hash, role, created_at) VALUES ('ana', 'scrypt$x', 'owner', 1);
+    INSERT INTO passkeys VALUES ('k1', 'ana', 'AAA', 3, 'Chrome', 5, 6);
+    PRAGMA user_version = 2;`);
+  v2.close();
+  CONFIG.dataDir = old;
+  assert.deepEqual({ ...db().prepare("SELECT * FROM passkeys").get() }, { id: "k1", user: "ana", key: "AAA", counter: 3, name: "Chrome", created_at: 5, last_used: 6, rp_id: null });
+  assert.equal(db().prepare("PRAGMA user_version").get()!.user_version, 3);
 });

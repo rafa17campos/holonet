@@ -1,7 +1,7 @@
 // Logging in: nothing is shown without a session. With a passkey (fingerprint,
 // face, device PIN) where the browser has them, or user and password.
 
-import type { Account, Job, JobTask, Role } from "../../shared/types.ts";
+import type { Account, Job, JobTask, PasskeyHere, Role } from "../../shared/types.ts";
 import { getLang, t } from "./i18n.ts";
 
 const esc = (s: unknown) =>
@@ -91,17 +91,32 @@ async function usePasskey(o: LoginOptions & { allow?: string[] }) {
   return { id: encode(cred.rawId), clientData: encode(r.clientDataJSON), authData: encode(r.authenticatorData), signature: encode(r.signature) };
 }
 
-/** Does one thing the server only accepts confirmed with a passkey; null when it was not. */
-async function confirmed<T>(action: { for: "invite" } | { for: "remove"; passkey: string }, url: string): Promise<T | null> {
+/** Why something was not confirmed: not with a passkey, or there is none for this address to do it with. */
+export type NotConfirmed = "unconfirmed" | "noPasskey";
+
+/** Has an action signed with a passkey. */
+async function prove(action: { for: "invite" } | { for: "remove"; passkey: string } | { for: "launch"; task: JobTask }): Promise<{ proof: unknown } | NotConfirmed> {
   try {
     const asked = await post("api/passkey/confirm/options", action);
     if (asked.status === 401) startOver();
-    if (!asked.ok) return null;
+    if (!asked.ok) return ((await asked.json()) as { noPasskey?: boolean }).noPasskey ? "noPasskey" : "unconfirmed";
     const proof = await usePasskey((await asked.json()) as LoginOptions & { allow: string[] });
-    const res = await post(url, { ...action, proof });
-    return res.ok ? ((await res.json()) as T) : null;
+    return proof ? { proof } : "unconfirmed";
   } catch {
-    return null;
+    // closed or timed out
+    return "unconfirmed";
+  }
+}
+
+/** Does one thing the server only accepts confirmed with a passkey. */
+async function confirmed<T extends object>(action: { for: "invite" } | { for: "remove"; passkey: string }, url: string): Promise<T | NotConfirmed> {
+  const proven = await prove(action);
+  if (typeof proven === "string") return proven;
+  try {
+    const res = await post(url, { ...action, ...proven });
+    return res.ok ? ((await res.json()) as T) : "unconfirmed";
+  } catch {
+    return "unconfirmed";
   }
 }
 
@@ -109,19 +124,12 @@ async function confirmed<T>(action: { for: "invite" } | { for: "remove"; passkey
 export const inviteDevice = () => confirmed<{ code: string; expires: number }>({ for: "invite" }, "api/passkey/invite");
 export const removePasskey = (passkey: string) => confirmed<Account>({ for: "remove", passkey }, "api/passkey/remove");
 
-/** Opens a Claude session for this; `why` is "unconfirmed" or what the server said. */
+/** Opens a Claude session for this; `why` is a NotConfirmed or what the server said. */
 export async function launchJob(task: JobTask): Promise<{ ok: true; job: Job } | { ok: false; why: string }> {
-  let proof: unknown = null;
+  const proven = await prove({ for: "launch", task });
+  if (typeof proven === "string") return { ok: false, why: proven };
   try {
-    const asked = await post("api/passkey/confirm/options", { for: "launch", task });
-    if (asked.status === 401) startOver();
-    if (asked.ok) proof = await usePasskey((await asked.json()) as LoginOptions & { allow: string[] });
-  } catch {
-    // closed or timed out
-  }
-  if (!proof) return { ok: false, why: "unconfirmed" };
-  try {
-    const res = await post("api/jobs", { task, lang: getLang(), proof });
+    const res = await post("api/jobs", { task, lang: getLang(), ...proven });
     const body = (await res.json()) as { job?: Job; error?: string };
     return body.job ? { ok: true, job: body.job } : { ok: false, why: res.status === 403 ? "unconfirmed" : (body.error ?? `HTTP ${res.status}`) };
   } catch {
@@ -129,7 +137,7 @@ export async function launchJob(task: JobTask): Promise<{ ok: true; job: Job } |
   }
 }
 
-export async function getJobs(): Promise<{ ready: boolean; passkey: boolean; jobs: Job[] } | null> {
+export async function getJobs(): Promise<{ ready: boolean; passkey: PasskeyHere; jobs: Job[] } | null> {
   const res = await fetch("api/jobs").catch(() => null);
   if (res?.status === 401) startOver();
   return res?.ok ? res.json() : null;

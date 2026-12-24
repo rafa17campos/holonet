@@ -41,6 +41,8 @@ const MIGRATIONS = [
    CREATE TABLE snoozes (
      key TEXT PRIMARY KEY, until INTEGER, version TEXT, reason TEXT NOT NULL, user TEXT NOT NULL, at INTEGER NOT NULL
    ) STRICT;`,
+  // the address each passkey is for; the ones made before say it when they are next used
+  `ALTER TABLE passkeys ADD COLUMN rp_id TEXT;`,
 ];
 
 let open: { path: string; db: DatabaseSync } | null = null;

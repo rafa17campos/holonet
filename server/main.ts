@@ -17,7 +17,7 @@ import { JobError, launcherReady } from "./launcher.ts";
 import { wake } from "./snooze.ts";
 import { refreshTrends, trends } from "./trends.ts";
 import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
-import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, login, loginChallenge, logout, passkeyLogin, removePasskey, renewCookie, whoIs, type Who } from "./auth.ts";
+import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, login, loginChallenge, logout, passkeyHere, passkeyLogin, removePasskey, renewCookie, whoIs, type Who } from "./auth.ts";
 import { backupDb } from "./db.ts";
 import type { Site } from "./passkeys.ts";
 import { refreshWorktrees } from "./worktrees.ts";
@@ -185,22 +185,22 @@ async function handleAccount(req: IncomingMessage, res: ServerResponse, url: str
   }
   if (url === "/api/passkey/add") {
     const ok = addPasskey(who.user, body, site, deviceName(String(req.headers["user-agent"] ?? "")));
-    return ok ? json(req, res, 200, account(who)) : json(req, res, 400, { error: "passkey not accepted" });
+    return ok ? json(req, res, 200, account(who, site.rpId)) : json(req, res, 400, { error: "passkey not accepted" });
   }
   if (url === "/api/passkey/confirm/options") {
     const options = confirmChallenge(who, body, site);
-    return options ? json(req, res, 200, options) : json(req, res, 403, { error: "this account has no passkey" });
+    return json(req, res, "error" in options ? 403 : 200, options);
   }
   if (url === "/api/passkey/invite") {
     const invite = inviteDevice(who, body.proof, site);
     return invite ? json(req, res, 200, invite) : json(req, res, 403, { error: "not confirmed" });
   }
   if (url === "/api/passkey/remove") {
-    return removePasskey(who, body.passkey, body.proof, site) ? json(req, res, 200, account(who)) : json(req, res, 403, { error: "not confirmed" });
+    return removePasskey(who, body.passkey, body.proof, site) ? json(req, res, 200, account(who, site.rpId)) : json(req, res, 403, { error: "not confirmed" });
   }
   if (url === "/api/account/forget") {
     forget(who, body);
-    return json(req, res, 200, account(who));
+    return json(req, res, 200, account(who, site.rpId));
   }
   json(req, res, 404, { error: "not found" });
 }
@@ -416,8 +416,8 @@ function route(req: IncomingMessage, res: ServerResponse): void {
   const reading = (req.method === "GET" || req.method === "HEAD") && url.startsWith("/api/");
   const who = reading ? reader(req, res) : null;
   if (reading && !who) return;
-  if (who && url === "/api/account") return json(req, res, 200, account(who));
-  if (who && url === "/api/jobs") return who.role === "owner" ? json(req, res, 200, { ready: launcherReady(), passkey: account(who).passkeys.length > 0, jobs: jobs() }) : json(req, res, 403, { error: "only an owner can do that" });
+  if (who && url === "/api/account") return json(req, res, 200, account(who, hostName(req)));
+  if (who && url === "/api/jobs") return who.role === "owner" ? json(req, res, 200, { ready: launcherReady(), passkey: passkeyHere(who.user, hostName(req)), jobs: jobs() }) : json(req, res, 403, { error: "only an owner can do that" });
   if (req.method === "GET" && url === "/api/state") return json(req, res, 200, snapshot());
   if (req.method === "GET" && url === "/api/stream") return openStream(req, res);
   if (req.method === "GET" && url === "/api/trends") return json(req, res, 200, trends());
