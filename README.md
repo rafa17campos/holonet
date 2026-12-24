@@ -464,7 +464,9 @@ uid-1000 process to the container; the server only reads `/proc/<pid>/stat`.
 
 Make it listen on a private address only (`HOLONET_LISTEN_HOST`, a Tailscale
 address for instance) and put a reverse proxy in front for a name with TLS;
-add that name to the accepted names in the settings.
+add that name to the accepted names in the settings. A login in front of it
+(Cloudflare Access, for instance) works too. Passkeys belong to one name: with
+two names, add one for each.
 
 ## Hooks on other machines
 

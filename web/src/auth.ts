@@ -29,7 +29,9 @@ interface Me {
 /** Who the server says we are; null when it does not answer. */
 async function whoAmI(): Promise<Me | null> {
   try {
-    const res = await fetch("api/me");
+    const res = await fetch("api/me", { redirect: "manual" });
+    // holonet never redirects: a login in front of it does, once its own session is over
+    if (res.type === "opaqueredirect") return { user: null, role: null, accounts: true };
     return res.ok ? ((await res.json()) as Me) : null;
   } catch {
     return null;
