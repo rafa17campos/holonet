@@ -1,5 +1,5 @@
 # holonet: build the web client, then run the server with Node's type stripping.
-FROM node:26.13.0-alpine3.23 AS web
+FROM node:26.14.0-alpine3.23 AS web
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -8,7 +8,7 @@ COPY --chown=1000:1000 shared ./shared
 COPY web ./web
 RUN npx vite build web
 
-FROM node:26.13.0-alpine3.23
+FROM node:26.14.0-alpine3.23
 WORKDIR /app
 ENV NODE_ENV=production HOLONET_WEB_DIR=/app/web/dist HOLONET_DATA_DIR=/data
 COPY --chown=1000:1000 package.json ./
