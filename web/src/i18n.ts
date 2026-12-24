@@ -1,6 +1,6 @@
 // UI strings in Spanish and English.
 
-import type { AlertLevel, EventKind, Faction, LanKind, LanWhat, SessionState, VexJustification } from "../../shared/types.ts";
+import type { AlertLevel, EventKind, Faction, LanKind, LanWhat, PasskeyHere, SessionState, VexJustification } from "../../shared/types.ts";
 
 export type Lang = "es" | "en";
 
@@ -300,7 +300,7 @@ const es = {
   loginPasskey: "Entrar con passkey",
   loginOr: "o con contraseña",
   loginPasskeyWrong: "Esa passkey no vale aquí.",
-  loginPasskeyNone: "No se ha usado ninguna passkey. Si este dispositivo no tiene, entra con contraseña y añádela en Ajustes.",
+  loginPasskeyNone: "No se ha usado ninguna passkey. Cada una vale solo en la dirección donde se creó: si no tienes para esta, entra con contraseña y añádela en Ajustes.",
   loginInsecure: "Abre Holonet por su dirección https: sin cifrar no se puede iniciar sesión.",
   loginNoAccounts: "Todavía no hay cuentas. Crea la primera en el servidor:",
   roleOwner: "control total",
@@ -311,13 +311,15 @@ const es = {
   accAdded: "Passkey añadida.",
   accCodeHint: "Pide un código en el servidor y escríbelo aquí. Vale una vez, durante 10 minutos.",
   accInvite: "Añadir otro dispositivo",
-  accInviteHint: "En el otro dispositivo, entra en Holonet y ve a Ajustes → Tengo un código. Vale una vez, durante 10 minutos.",
+  accInviteHint: "En el otro dispositivo, o en la otra dirección de Holonet, entra y ve a Ajustes → Tengo un código. Vale una vez, durante 10 minutos.",
   accHaveCode: "Tengo un código",
-  accCodeHintMore: "Sácalo con «Añadir otro dispositivo» desde uno que ya tenga passkey, o en el servidor:",
+  accCodeHintMore: "Sácalo con «Añadir otro dispositivo» desde donde ya tengas passkey, o en el servidor:",
   accNotConfirmed: "No se ha confirmado con una passkey, así que no se ha cambiado nada.",
+  accNoPasskeyHere: "No tienes passkey para esta dirección, así que no se ha cambiado nada.",
+  accHereHow: "Cada passkey vale solo en la dirección donde se creó, y para {here} no tienes ninguna. Saca un código en {there} (Ajustes → Añadir otro dispositivo), o en el servidor con la orden invite, y escríbelo aquí en Ajustes → Tengo un código.",
   accCode: "Código",
   accBadCode: "Código incorrecto o caducado.",
-  accNoDevice: "El dispositivo no ha creado la passkey. Si ya tenía una, no hace falta otra.",
+  accNoDevice: "El dispositivo no ha creado la passkey. Si ya tenía una para esta dirección, no hace falta otra.",
   accRemove: "Quitar",
   accUsed: "usada",
   accCreated: "creada",
@@ -421,6 +423,7 @@ const es = {
   jobDone: "Sesión abierta.",
   jobOpen: "Abrir en claude.ai",
   jobAlready: "Ya hay una sesión con esto. Ábrela o ciérrala abajo.",
+  jobPasskeyEach: "Cada encargo se confirma con una passkey.",
   jobNeedsPasskey: "Cada encargo se confirma con una passkey y tu cuenta no tiene. Añádela en Ajustes.",
   jobNoLauncher: "El lanzador no está en marcha en el servidor.",
   jobRecent: "Encargos a Claude",
@@ -750,7 +753,7 @@ const en: Dict = {
   loginPasskey: "Log in with a passkey",
   loginOr: "or with a password",
   loginPasskeyWrong: "That passkey is not valid here.",
-  loginPasskeyNone: "No passkey was used. If this device has none, log in with your password and add it in Settings.",
+  loginPasskeyNone: "No passkey was used. Each one only works at the address it was made at: if you have none for this one, log in with your password and add it in Settings.",
   loginInsecure: "Open Holonet at its https address: there is no logging in unencrypted.",
   loginNoAccounts: "There are no accounts yet. Create the first one on the server:",
   roleOwner: "full control",
@@ -761,13 +764,15 @@ const en: Dict = {
   accAdded: "Passkey added.",
   accCodeHint: "Get a code on the server and type it here. It works once, for 10 minutes.",
   accInvite: "Add another device",
-  accInviteHint: "On the other device, log in to Holonet and go to Settings → I have a code. It works once, for 10 minutes.",
+  accInviteHint: "On the other device, or at Holonet's other address, log in and go to Settings → I have a code. It works once, for 10 minutes.",
   accHaveCode: "I have a code",
-  accCodeHintMore: "Get it with “Add another device” on one that already has a passkey, or on the server:",
+  accCodeHintMore: "Get it with “Add another device” wherever you already have a passkey, or on the server:",
   accNotConfirmed: "It was not confirmed with a passkey, so nothing changed.",
+  accNoPasskeyHere: "You have no passkey for this address, so nothing changed.",
+  accHereHow: "Each passkey only works at the address it was made at, and you have none for {here}. Get a code at {there} (Settings → Add another device), or on the server with the invite command, and type it here in Settings → I have a code.",
   accCode: "Code",
   accBadCode: "Wrong or expired code.",
-  accNoDevice: "The device did not make the passkey. If it already had one, it does not need another.",
+  accNoDevice: "The device did not make the passkey. If it already had one for this address, it does not need another.",
   accRemove: "Remove",
   accUsed: "used",
   accCreated: "created",
@@ -871,6 +876,7 @@ const en: Dict = {
   jobDone: "Session open.",
   jobOpen: "Open on claude.ai",
   jobAlready: "There is already a session on this. Open it or close it below.",
+  jobPasskeyEach: "Each task is confirmed with a passkey.",
   jobNeedsPasskey: "Each task is confirmed with a passkey and your account has none. Add one in Settings.",
   jobNoLauncher: "The launcher is not running on the server.",
   jobRecent: "Tasks for Claude",
@@ -1132,6 +1138,9 @@ export const tFaction = (f: Faction) => factions[lang][f];
 export const tFactionShort = (f: Faction) => factionShort[lang][f];
 export const tFactionRole = (f: Faction) => factionRoles[lang][f];
 export const tSessionState = (s: SessionState) => sessionStates[lang][s];
+/** The account has passkeys, all for other addresses: says so, and how to get one for this one. */
+export const tNoPasskeyHere = (p: PasskeyHere): string =>
+  t("accHereHow").replace("{here}", () => p.address).replace("{there}", () => new Intl.ListFormat(lang, { type: "disjunction" }).format(p.elsewhere));
 /** The role you gave a machine in this language (or the other one, or nothing). */
 export const tHostRole = (id: string) => {
   const r = hostRoles.get(id);

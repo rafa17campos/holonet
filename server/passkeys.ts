@@ -7,6 +7,8 @@ import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 export interface Passkey {
   /** Credential id, base64url. */
   id: string;
+  /** The address it was made for and only works at; null until known (made before this was kept, and not used since). */
+  rpId: string | null;
   /** Public key, SPKI DER in base64. */
   key: string;
   counter: number;
@@ -77,7 +79,7 @@ function readKey(der: Buffer) {
 }
 
 /** The answer to navigator.credentials.create(); null when anything is off. */
-export function checkNew(body: Record<string, unknown>, site: Site, user: string): Pick<Passkey, "id" | "key" | "counter"> | null {
+export function checkNew(body: Record<string, unknown>, site: Site, user: string): Pick<Passkey, "id" | "rpId" | "key" | "counter"> | null {
   if (!clientDataOk(bytes(body.clientData), "webauthn.create", "add", site, user)) return null;
   const raw = bytes(body.authData);
   const auth = readAuthData(raw, site);
@@ -87,10 +89,10 @@ export function checkNew(body: Record<string, unknown>, site: Site, user: string
   if (id.length < 16 || id.length > 1023 || !id.equals(bytes(body.id))) return null;
   const der = bytes(body.publicKey);
   if (!readKey(der)) return null;
-  return { id: id.toString("base64url"), key: der.toString("base64"), counter: auth.counter };
+  return { id: id.toString("base64url"), rpId: site.rpId, key: der.toString("base64"), counter: auth.counter };
 }
 
-/** The answer to navigator.credentials.get() for a known passkey: its new counter, or null. */
+/** The answer to navigator.credentials.get() for a known passkey: its new counter, or null. Not null also proves that it is for `site.rpId`. */
 export function checkUse(body: Record<string, unknown>, passkey: Passkey | undefined, site: Site, purpose: Purpose = "login", user: string | null = null): number | null {
   const clientData = bytes(body.clientData);
   // spends the challenge even when the passkey is unknown

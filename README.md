@@ -214,7 +214,11 @@ terminal is needed: **Add another device** asks for a passkey you already have
 and shows a code to type on the other one. Removing a passkey is confirmed
 with a passkey too, so a stolen password or a browser left open is not enough
 to leave one behind or take yours away. If you lose them all, `invite` is the
-way back. The same place lists the devices logged in and closes them.
+way back. A passkey only works at the address it was made at: with more than one
+name, make one for each (get the code with **Add another device** at the address
+that has one, and type it at the other in **Settings → I have a code**). The list
+says which address each is for; one made by an older version says it after its
+next use. The same place lists the devices logged in and closes them.
 
 With `HOLONET_TELEGRAM_HOST_FILE` (a file with `TG_BOT_TOKEN=` and
 `TG_CHAT_ID=` lines, and `TG_TOPIC_ID=` for a topic of a group) every passkey added or removed is told on Telegram.
@@ -466,7 +470,7 @@ Make it listen on a private address only (`HOLONET_LISTEN_HOST`, a Tailscale
 address for instance) and put a reverse proxy in front for a name with TLS;
 add that name to the accepted names in the settings. A login in front of it
 (Cloudflare Access, for instance) works too. Passkeys belong to one name: with
-two names, add one for each.
+two names, add one for each (see [Accounts](#accounts)).
 
 ## Hooks on other machines
 

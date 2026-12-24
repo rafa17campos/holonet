@@ -7,19 +7,23 @@ import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } fr
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
+import type { Account } from "../shared/types.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "holonet-login-"));
 const port = 20000 + Math.floor(Math.random() * 20000);
 const base = `http://localhost:${port}`;
+/** The same server at another address. */
+const other = `http://127.0.0.1:${port}`;
 const env = { PATH: process.env.PATH, HOME: dir, HOLONET_DATA_DIR: dir, HOLONET_PORT: String(port), HOLONET_LISTEN_HOST: "127.0.0.1", HOLONET_HOOK_TOKEN: "hook", HOLONET_WEB_DIR: dir };
 const cli = (args: string[], input = "") => execFileSync(process.execPath, ["server/auth.ts", ...args], { input, env, encoding: "utf8" });
 const server = spawn(process.execPath, ["server/main.ts"], { env, stdio: "ignore" });
 
-const call = (method: string, path: string, o: { cookie?: string; body?: unknown; origin?: string } = {}) =>
-  fetch(base + path, {
+const call = (method: string, path: string, o: { cookie?: string; body?: unknown; at?: string; origin?: string } = {}) =>
+  fetch((o.at ?? base) + path, {
     method,
-    headers: { ...(o.cookie ? { Cookie: o.cookie } : {}), ...(method === "GET" ? {} : { "Content-Type": "application/json", "X-Holonet-Write": "1", Origin: o.origin ?? base }) },
+    headers: { ...(o.cookie ? { Cookie: o.cookie } : {}), ...(method === "GET" ? {} : { "Content-Type": "application/json", "X-Holonet-Write": "1", Origin: o.origin ?? o.at ?? base }) },
     ...(method === "GET" ? {} : { body: JSON.stringify(o.body ?? {}) }),
   });
 const cookieOf = (res: Response) => res.headers.get("set-cookie")!.split(";")[0];
@@ -77,8 +81,8 @@ function authData(rpId: string, flags: number, counter: number, id?: Buffer): Bu
 }
 const clientData = (type: string, challenge: string, origin = base) => Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
 
-function created(key: Key, challenge: string, o: { flags?: number; origin?: string } = {}) {
-  return { id: b64(key.id), clientData: b64(clientData("webauthn.create", challenge, o.origin)), authData: b64(authData("localhost", o.flags ?? 0x45, 0, key.id)), publicKey: b64(key.pair.publicKey.export({ format: "der", type: "spki" })) };
+function created(key: Key, challenge: string, o: { flags?: number; origin?: string; rpId?: string } = {}) {
+  return { id: b64(key.id), clientData: b64(clientData("webauthn.create", challenge, o.origin)), authData: b64(authData(o.rpId ?? "localhost", o.flags ?? 0x45, 0, key.id)), publicKey: b64(key.pair.publicKey.export({ format: "der", type: "spki" })) };
 }
 function used(key: Key, challenge: string, o: { flags?: number; origin?: string; rpId?: string; counter?: number; type?: string; signer?: Key } = {}) {
   const cd = clientData(o.type ?? "webauthn.get", challenge, o.origin);
@@ -177,6 +181,59 @@ test("with a passkey, others are added and removed from the web; the session alo
   assert.equal((await remove(first, used(laptop, await challengeFor({ for: "remove", passkey: first })))).status, 200);
   assert.deepEqual(await keys(), [second]);
   assert.equal((await passkeyLogin(used(phone, await loginChallenge(), { counter: 20 }))).status, 401, "removed");
+});
+
+test("each passkey is for one address, and only those for this one can confirm", async () => {
+  const at = { origin: other, rpId: "127.0.0.1" };
+  const cookie = cookieOf(await call("POST", "/api/login", { body: { user: "alice", password: "correct horse battery" } }));
+  const ask = (site: string, body: object) => call("POST", "/api/passkey/confirm/options", { cookie, at: site, body }).then(async (r) => ({ status: r.status, ...((await r.json()) as { challenge: string; allow?: string[]; noPasskey?: boolean }) }));
+  const view = async (site: string) => (await (await call("GET", "/api/account", { cookie, at: site })).json()) as Account;
+  const add = async (key: Key, site: string, o: object) => {
+    const code = /: (\w{5}-\w{5})/.exec(cli(["invite", "alice"]))![1];
+    const { challenge } = (await (await call("POST", "/api/passkey/add/options", { cookie, at: site, body: { code } })).json()) as { challenge: string };
+    assert.equal((await call("POST", "/api/passkey/add", { cookie, at: site, body: { ...created(key, challenge, o), code } })).status, 200);
+  };
+  const [old, away] = [newKey(), newKey()];
+  const [oldId, awayId] = [old, away].map((k) => b64(k.id));
+  await add(old, base, {});
+  const d = new DatabaseSync(join(dir, "holonet.db"), { timeout: 5000 });
+  d.prepare("DELETE FROM passkeys WHERE id != ?").run(oldId);
+  assert.equal((await view(base)).passkeys[0].address, "localhost", "kept when it is made");
+
+  // made before the address was kept: tried anywhere, until a use tells
+  d.exec("UPDATE passkeys SET rp_id = NULL");
+  d.close();
+  for (const site of [base, other]) {
+    assert.deepEqual((await ask(site, { for: "invite" })).allow, [oldId]);
+    assert.deepEqual((await view(site)).passkeyHere, { address: site === base ? "localhost" : "127.0.0.1", usable: true, elsewhere: [] });
+  }
+  const wrong = used(old, (await ask(other, { for: "invite" })).challenge, { origin: other });
+  assert.equal((await call("POST", "/api/passkey/invite", { cookie, at: other, body: { proof: wrong } })).status, 403, "signed for its own address");
+  assert.equal((await view(base)).passkeys[0].address, null, "a failed use proves nothing");
+  assert.equal((await passkeyLogin(used(old, await loginChallenge()))).status, 200);
+  assert.equal((await view(base)).passkeys[0].address, "localhost");
+
+  // now it is known to be for another address: nothing to confirm with at this one
+  for (const body of [{ for: "invite" }, { for: "remove", passkey: oldId.slice(0, 16) }, { for: "launch", task: { kind: "updates" } }]) {
+    const refused = await ask(other, body);
+    assert.deepEqual([refused.status, refused.noPasskey, refused.allow], [403, true, undefined]);
+  }
+  assert.equal((await ask(other, { for: "whatever" })).noPasskey, undefined, "not the same as an unknown action");
+  assert.deepEqual((await view(other)).passkeyHere, { address: "127.0.0.1", usable: false, elsewhere: ["localhost"] });
+  assert.deepEqual(((await (await call("GET", "/api/jobs", { cookie, at: other })).json()) as { passkey: unknown }).passkey, { address: "127.0.0.1", usable: false, elsewhere: ["localhost"] });
+  assert.deepEqual(await (await call("POST", "/api/passkey/login/options", { at: other })).json().then((o) => Object.keys(o as object)), ["challenge", "rpId"], "nothing about it before the login");
+
+  // one for each: each address asks for its own, and either takes the other away
+  await add(away, other, at);
+  assert.deepEqual((await view(base)).passkeys.map((p) => p.address), ["localhost", "127.0.0.1"]);
+  assert.deepEqual((await ask(base, { for: "invite" })).allow, [oldId]);
+  assert.deepEqual((await ask(other, { for: "invite" })).allow, [awayId]);
+  const gone = { for: "remove", passkey: oldId.slice(0, 16) };
+  const remove = (proof?: unknown) => call("POST", "/api/passkey/remove", { cookie, at: other, body: { ...gone, proof } });
+  assert.equal((await remove()).status, 403, "the session alone is not enough");
+  const res = await remove(used(away, (await ask(other, gone)).challenge, at));
+  assert.equal(res.status, 200);
+  assert.deepEqual(((await res.json()) as Account).passkeys.map((p) => p.address), ["127.0.0.1"]);
 });
 
 test("an open stream ends when its session is closed elsewhere", { timeout: 40_000 }, async () => {

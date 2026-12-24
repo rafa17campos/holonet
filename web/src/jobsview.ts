@@ -2,16 +2,16 @@
 // session it opens. The page only names the thing; the server looks up the
 // facts and the launcher writes the prompt.
 
-import type { Job, JobTask } from "../../shared/types.ts";
+import type { Job, JobTask, PasskeyHere } from "../../shared/types.ts";
 import { closeJob, getJobs, launchJob } from "./auth.ts";
 import { esc } from "./editor.ts";
-import { ago, t, tSessionState } from "./i18n.ts";
+import { ago, t, tNoPasskeyHere, tSessionState } from "./i18n.ts";
 
 export class JobsView {
   private dlg: HTMLElement;
   private task: JobTask | null = null;
   private jobs: Job[] = [];
-  private passkey = false;
+  private passkey: PasskeyHere | null = null;
   private ready = false;
   private opened: number | null = null;
   private status: { text: string; bad: boolean } | null = null;
@@ -88,7 +88,7 @@ export class JobsView {
     if (result.ok) {
       this.opened = result.job.id;
       this.status = null;
-    } else this.status = { text: result.why === "unconfirmed" ? t("accNotConfirmed") : `${t("jobFailed")}: ${result.why}`, bad: true };
+    } else this.status = { text: result.why === "unconfirmed" ? t("accNotConfirmed") : result.why === "noPasskey" ? t("accNoPasskeyHere") : `${t("jobFailed")}: ${result.why}`, bad: true };
     await this.load();
   }
 
@@ -118,8 +118,8 @@ export class JobsView {
       ? ""
       : same && !this.busy
         ? `<p>${esc(t("jobAlready"))}</p>`
-        : !this.passkey
-          ? `<p class="hint">${esc(t("jobNeedsPasskey"))}</p>`
+        : !this.passkey?.usable
+          ? `<p class="hint">${esc(this.passkey?.elsewhere.length ? `${t("jobPasskeyEach")} ${tNoPasskeyHere(this.passkey)}` : t("jobNeedsPasskey"))}</p>`
           : !this.ready
             ? `<p class="hint">${esc(t("jobNoLauncher"))}</p>`
             : `<p>${esc(t("jobWhat"))}</p><button class="btn primary" data-launch ${this.busy ? "disabled" : ""}>${esc(t("jobConfirm"))}</button>`;

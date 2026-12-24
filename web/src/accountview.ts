@@ -1,9 +1,9 @@
 // Your account, at the top of the settings: devices logged in and passkeys.
 
 import type { Account } from "../../shared/types.ts";
-import { addPasskey, canLaunch, currentUser, forget, getAccount, inviteDevice, logout, passkeysWork, removePasskey } from "./auth.ts";
+import { addPasskey, canLaunch, currentUser, forget, getAccount, inviteDevice, logout, passkeysWork, removePasskey, type NotConfirmed } from "./auth.ts";
 import { esc } from "./editor.ts";
-import { ago, t } from "./i18n.ts";
+import { ago, t, tNoPasskeyHere } from "./i18n.ts";
 
 export class AccountView {
   private data: Account | null = null;
@@ -49,15 +49,26 @@ export class AccountView {
     if (what === "add") this.adding = true;
     else if (what === "invite") {
       this.adding = false;
-      this.code = (await inviteDevice())?.code ?? null;
-      if (!this.code) this.status = { text: t("accNotConfirmed"), bad: true };
+      const got = await inviteDevice();
+      if (typeof got === "string") await this.notConfirmed(got);
+      else this.code = got.code;
+    } else if (what === "passkey") {
+      const got = await removePasskey(id);
+      if (typeof got === "string") await this.notConfirmed(got);
+      else this.data = got;
     } else {
-      const next = what === "passkey" ? await removePasskey(id) : await forget(what === "others" ? { others: true } : { session: id });
+      const next = await forget(what === "others" ? { others: true } : { session: id });
       if (next) this.data = next;
-      else this.status = { text: t(what === "passkey" ? "accNotConfirmed" : "loginOffline"), bad: true };
+      else this.status = { text: t("loginOffline"), bad: true };
     }
     this.draw();
     if (this.adding) document.querySelector<HTMLInputElement>(".account input")?.focus();
+  }
+
+  private async notConfirmed(why: NotConfirmed): Promise<void> {
+    this.status = { text: t(why === "noPasskey" ? "accNoPasskeyHere" : "accNotConfirmed"), bad: true };
+    // what is on screen was out of date
+    if (why === "noPasskey") this.data = (await getAccount()) ?? this.data;
   }
 
   private async add(code: string): Promise<void> {
@@ -74,15 +85,19 @@ export class AccountView {
     const d = this.data;
     const user = d?.user ?? currentUser() ?? "";
     const others = d ? d.sessions.filter((s) => !s.current).length : 0;
+    const here = d?.passkeyHere;
+    // nothing to confirm with at this address: only a code gets further
+    const stuck = d && here && d.passkeys.length > 0 && !here.usable;
     const row = (title: string, sub: string, action: string) => `<li><div class="grow"><strong>${esc(title)}</strong><small>${esc(sub)}</small></div>${action}</li>`;
     return `<p class="session-line">${esc(t("sessionAs"))} <b>${esc(user)}</b>${d ? ` · ${esc(t(d.role === "owner" ? "roleOwner" : "roleAgent"))}` : ""} <button class="btn small" data-acc="logout">${esc(t("logoutBtn"))}</button>${canLaunch() ? ` <button class="btn small" data-job="">${esc(t("jobRecent"))}</button>` : ""}</p>
       ${d ? `<h3>${esc(t("accPasskeys"))}</h3>
-      ${d.passkeys.length ? `<ul>${d.passkeys.map((p) => row(p.name, p.lastUsed ? `${t("accUsed")} ${ago(p.lastUsed)}` : `${t("accCreated")} ${ago(p.createdAt)}`, `<button class="btn small" data-acc="passkey" data-id="${esc(p.id)}">${esc(t("accRemove"))}</button>`)).join("")}</ul>` : `<p class="hint">${esc(t("accNoPasskeys"))}</p>`}
+      ${d.passkeys.length ? `<ul>${d.passkeys.map((p) => row(p.name, `${p.address ? `${p.address} · ` : ""}${p.lastUsed ? `${t("accUsed")} ${ago(p.lastUsed)}` : `${t("accCreated")} ${ago(p.createdAt)}`}`, stuck ? "" : `<button class="btn small" data-acc="passkey" data-id="${esc(p.id)}">${esc(t("accRemove"))}</button>`)).join("")}</ul>` : `<p class="hint">${esc(t("accNoPasskeys"))}</p>`}
+      ${stuck && !this.adding ? `<p class="hint">${esc(tNoPasskeyHere(here))}</p>` : ""}
       ${this.adding
         ? `<form class="form"><p class="hint">${esc(t(d.passkeys.length ? "accCodeHintMore" : "accCodeHint"))}</p><code>docker exec holonet node server/auth.ts invite ${esc(user)}</code>
             <label>${esc(t("accCode"))}<input name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required maxlength="16"></label>
             <button class="btn primary" type="submit">${esc(t("accAdd"))}</button></form>`
-        : passkeysWork() ? `${d.passkeys.length ? `<button class="btn small" data-acc="invite">+ ${esc(t("accInvite"))}</button> ` : ""}<button class="btn small" data-acc="add">${d.passkeys.length ? esc(t("accHaveCode")) : `+ ${esc(t("accAdd"))}`}</button>` : ""}
+        : passkeysWork() ? `${here?.usable ? `<button class="btn small" data-acc="invite">+ ${esc(t("accInvite"))}</button> ` : ""}<button class="btn small" data-acc="add">${d.passkeys.length ? esc(t("accHaveCode")) : `+ ${esc(t("accAdd"))}`}</button>` : ""}
       ${this.code ? `<div class="form acc-code"><code>${esc(this.code)}</code><p class="hint">${esc(t("accInviteHint"))}</p></div>` : ""}
       ${this.status ? `<p class="f-status${this.status.bad ? " bad" : ""}" role="status">${esc(this.status.text)}</p>` : ""}
       <h3>${esc(t("accDevices"))}</h3>

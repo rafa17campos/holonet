@@ -20,7 +20,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto";
-import type { Account, Role } from "../shared/types.ts";
+import type { Account, PasskeyHere, Role } from "../shared/types.ts";
 import { db, transaction } from "./db.ts";
 import { challenge, checkNew, checkUse, type Passkey, type Site, type Purpose } from "./passkeys.ts";
 import { readTask, taskKey } from "./tasks.ts";
@@ -58,6 +58,7 @@ const toUser = (r: Row): User => ({
 });
 const toPasskey = (r: Row): Passkey => ({
   id: String(r.id),
+  rpId: r.rp_id === null ? null : String(r.rp_id),
   key: String(r.key),
   counter: Number(r.counter),
   name: String(r.name),
@@ -245,7 +246,8 @@ function findPasskey(id: unknown): { user: User; passkey: Passkey } | null {
   const user = row && findUser(String(row.user));
   return row && user ? { user, passkey: toPasskey(row) } : null;
 }
-const passkeyUsed = (id: string, counter: number) => db().prepare("UPDATE passkeys SET counter = ?, last_used = ? WHERE id = ?").run(counter, Date.now(), id);
+/** After checkUse said yes, which proves the address too. */
+const passkeyUsed = (id: string, counter: number, site: Site) => db().prepare("UPDATE passkeys SET counter = ?, last_used = ?, rp_id = ? WHERE id = ?").run(counter, Date.now(), site.rpId, id);
 
 export function passkeyLogin(body: Record<string, unknown>, site: Site, req: IncomingMessage, res: ServerResponse): string | null {
   const found = findPasskey(body.id);
@@ -254,7 +256,7 @@ export function passkeyLogin(body: Record<string, unknown>, site: Site, req: Inc
     audit(null, "login_failed", { how: "passkey", ...(found ? { user: found.user.name } : {}) });
     return null;
   }
-  passkeyUsed(found.passkey.id, counter);
+  passkeyUsed(found.passkey.id, counter, site);
   openSession(req, res, found.user, "passkey");
   return found.user.name;
 }
@@ -301,7 +303,7 @@ export function addPasskey(name: string, body: Record<string, unknown>, site: Si
   const made = checkNew(body, site, name);
   if (!made || findPasskey(made.id)) return false;
   transaction((d) => {
-    d.prepare("INSERT INTO passkeys (id, user, key, counter, name, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(made.id, name, made.key, made.counter, device, Date.now());
+    d.prepare("INSERT INTO passkeys (id, user, rp_id, key, counter, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(made.id, name, made.rpId, made.key, made.counter, device, Date.now());
     d.prepare("UPDATE users SET invite_hash = NULL WHERE name = ?").run(name);
   });
   audit(name, "passkey_added", { device });
@@ -309,10 +311,20 @@ export function addPasskey(name: string, body: Record<string, unknown>, site: Si
   return true;
 }
 
+/** The passkeys that may work at this address: made for it, or nobody knows yet for which. */
+const usableAt = (keys: Passkey[], rpId: string) => keys.filter((p) => p.rpId === null || p.rpId === rpId);
+
+/** Can this person confirm things at this address, and if not, where? */
+export function passkeyHere(user: string, rpId: string): PasskeyHere {
+  const keys = passkeysOf(user);
+  return { address: rpId, usable: usableAt(keys, rpId).length > 0, elsewhere: [...new Set(keys.flatMap((p) => (p.rpId && p.rpId !== rpId ? [p.rpId] : [])))] };
+}
+
 /** Short name of a session or passkey in the page: enough to point at it. */
 const short = (id: string) => id.slice(0, 16);
 
-export function account(who: Who): Account {
+/** `rpId` is the address of the page asking. */
+export function account(who: Who, rpId: string): Account {
   const user = findUser(who.user);
   return {
     user: who.user,
@@ -321,7 +333,8 @@ export function account(who: Who): Account {
       .filter((s) => alive(s, user))
       .map((s) => ({ id: short(s.id), device: s.device, how: s.how, createdAt: s.createdAt, lastSeen: s.id === who.session ? Date.now() : s.lastSeen, current: s.id === who.session }))
       .sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeen - a.lastSeen),
-    passkeys: passkeysOf(who.user).map((p) => ({ id: short(p.id), name: p.name, createdAt: p.createdAt, lastUsed: p.lastUsed })),
+    passkeys: passkeysOf(who.user).map((p) => ({ id: short(p.id), name: p.name, address: p.rpId, createdAt: p.createdAt, lastUsed: p.lastUsed })),
+    passkeyHere: passkeyHere(who.user, rpId),
   };
 }
 
@@ -335,11 +348,13 @@ function actionOf(body: Record<string, unknown>): Purpose | null {
   return body.for === "remove" && typeof body.passkey === "string" && body.passkey.length <= 32 ? `remove:${body.passkey}` : null;
 }
 
-/** What the browser needs to confirm an action, or null without a passkey to do it with. */
-export function confirmChallenge(who: Who, body: Record<string, unknown>, site: Site) {
+/** What the browser needs to confirm an action; `noPasskey` when there is nothing to do it with at this address. */
+export function confirmChallenge(who: Who, body: Record<string, unknown>, site: Site): { challenge: string; rpId: string; allow: string[] } | { error: string; noPasskey?: true } {
   const action = actionOf(body);
-  const keys = passkeysOf(who.user);
-  return action && keys.length ? { challenge: challenge(action, site, who.user), rpId: site.rpId, allow: keys.map((p) => p.id) } : null;
+  if (!action) return { error: "unknown action" };
+  const keys = usableAt(passkeysOf(who.user), site.rpId);
+  if (!keys.length) return { error: "this account has no passkey for this address", noPasskey: true };
+  return { challenge: challenge(action, site, who.user), rpId: site.rpId, allow: keys.map((p) => p.id) };
 }
 
 /**
@@ -355,7 +370,7 @@ export function confirmed(who: Who, action: Purpose, proof: unknown, site: Site)
     audit(who.user, "confirm_failed", { action });
     return false;
   }
-  passkeyUsed(mine.id, counter);
+  passkeyUsed(mine.id, counter, site);
   return true;
 }
 
