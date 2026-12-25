@@ -4,9 +4,10 @@
 // - Listens on a Unix socket only, in a folder of its own (mode 700): whoever
 //   can reach it is already this user, or a container given that folder.
 // - Takes a kind of task and its facts, never a prompt or a command.
-// - Sessions always ask for permission (--permission-mode manual), whatever
-//   the default of this machine is, and have Remote Control on, so they are
-//   answered from claude.ai or the phone.
+// - Sessions run in the permission mode set here (manual unless told), never in
+//   the default of this machine, and have Remote Control on, so they are
+//   answered from claude.ai or the phone. bypassPermissions is refused: the
+//   text of an alert comes from outside.
 // - holonet asks for a passkey before each launch; the limits here are for
 //   when something goes wrong there.
 //
@@ -18,6 +19,7 @@
 //   LAUNCHER_CLAUDE     the claude program [~/.local/bin/claude]
 //   LAUNCHER_TEMPLATES  folder with templates that replace the ones here
 //   LAUNCHER_MODEL      model of the sessions [Claude Code's default]
+//   LAUNCHER_PERMISSION_MODE  manual, auto, acceptEdits, dontAsk or plan [manual]
 //   LAUNCHER_MAX_OPEN   sessions open at once [3]
 //   LAUNCHER_MAX_HOUR   launches per hour [10]
 //   LAUNCHER_REPOS      folders with git repositories, separated by ":", to list
@@ -39,6 +41,8 @@ const DIR = env.LAUNCHER_DIR ?? join(homedir(), ".local/state/holonet-launcher")
 const CLAUDE = env.LAUNCHER_CLAUDE ?? join(homedir(), ".local/bin/claude");
 const TEMPLATES = [...(env.LAUNCHER_TEMPLATES ? [env.LAUNCHER_TEMPLATES] : []), join(import.meta.dirname, "templates")];
 const REPOS = (env.LAUNCHER_REPOS ?? "").split(":").filter(Boolean);
+const MODES = ["manual", "auto", "acceptEdits", "dontAsk", "plan"];
+const MODE = env.LAUNCHER_PERMISSION_MODE || "manual";
 const MAX_OPEN = Number(env.LAUNCHER_MAX_OPEN ?? 3);
 const MAX_HOUR = Number(env.LAUNCHER_MAX_HOUR ?? 10);
 /** How our sessions are told apart from the ones a person opened. */
@@ -86,7 +90,7 @@ async function launch(body: Record<string, unknown>): Promise<{ session: string 
   if (launches.length >= MAX_HOUR) throw new Refused(429, `already ${MAX_HOUR} launches in the last hour`);
   if ((await ours()).length >= MAX_OPEN) throw new Refused(429, `already ${MAX_OPEN} sessions open: close one first`);
   launches.push(now);
-  await claude(["--bg", "--permission-mode", "manual", "--remote-control", name, "--name", name, ...(env.LAUNCHER_MODEL ? ["--model", env.LAUNCHER_MODEL] : []), prompt]);
+  await claude(["--bg", "--permission-mode", MODE, "--remote-control", name, "--name", name, ...(env.LAUNCHER_MODEL ? ["--model", env.LAUNCHER_MODEL] : []), prompt]);
   const session = (await ours()).find((a) => a.name === name && (a.startedAt ?? now) >= now - 5000)?.id;
   if (!session) throw new Error("claude did not open the session");
   console.log(`opened ${session}: ${name}`);
@@ -145,6 +149,10 @@ if (!WORKDIR || !statSync(WORKDIR, { throwIfNoEntry: false })?.isDirectory()) {
   console.error("LAUNCHER_WORKDIR must be a folder Claude Code already trusts");
   process.exit(2);
 }
+if (!MODES.includes(MODE)) {
+  console.error(`LAUNCHER_PERMISSION_MODE must be one of: ${MODES.join(", ")}`);
+  process.exit(2);
+}
 mkdirSync(DIR, { recursive: true, mode: 0o700 });
 chmodSync(DIR, 0o700);
 const socket = join(DIR, "launcher.sock");
@@ -152,7 +160,7 @@ rmSync(socket, { force: true });
 process.umask(0o177);
 server.listen(socket, () => {
   process.umask(0o077);
-  console.log(`holonet launcher on ${socket}, sessions in ${WORKDIR}`);
+  console.log(`holonet launcher on ${socket}, sessions in ${WORKDIR}, permission mode ${MODE}`);
 });
 for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => {
   rmSync(socket, { force: true });
