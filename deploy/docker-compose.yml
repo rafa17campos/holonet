@@ -32,7 +32,8 @@ services:
       - ${HOME}/.claude-rc/projects:/claude-rc/projects:ro
       # to tell live sessions from stale registry files. Note: this also lets
       # the container (uid 1000) read environ/cmdline of every uid-1000
-      # process on the host; the server only reads /proc/<pid>/stat.
+      # process on the host (and, where AppArmor does not stop it, their files
+      # through /proc/<pid>/root); the server only reads /proc/<pid>/stat.
       - /proc:/host/proc:ro
       # a Grafana service account token (read alerts), path in .env
       - ${HOLONET_GRAFANA_TOKEN_HOST_FILE}:/run/secrets/grafana.token:ro
@@ -46,7 +47,7 @@ services:
       # of the LAN devices it knows
       - ${HOLONET_HA_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/homeassistant.token:ro
       # optional Telegram bot (TG_BOT_TOKEN and TG_CHAT_ID lines): notices of
-      # passkeys added and removed
+      # passkeys added and removed, and of changed source addresses
       - ${HOLONET_TELEGRAM_HOST_FILE:-/dev/null}:/run/secrets/telegram.env:ro
       # optional: folder of the launcher's socket (launcher/main.ts), to open
       # Claude Code sessions on this machine from the page

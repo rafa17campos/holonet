@@ -9,7 +9,8 @@ import type { HoloState } from "../shared/types.ts";
 import { CONFIG } from "./config.ts";
 import { makePatch, stableKey } from "./patch.ts";
 import { applyHook, loadHookSessions } from "./sessions.ts";
-import { loadSettings, saveSettings, settings } from "./settings.ts";
+import { loadSettings, movesToken, saveSettings, settings, validateSettings } from "./settings.ts";
+import { notify } from "./telegram.ts";
 import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, refreshLan, refreshRoutes, refreshSessions, snapshot, snoozeNow } from "./state.ts";
 import { refreshPrs, refreshPulls } from "./github.ts";
 import { closeJob, jobs, launch, settleJobs } from "./jobs.ts";
@@ -17,7 +18,7 @@ import { JobError, launcherReady } from "./launcher.ts";
 import { wake } from "./snooze.ts";
 import { refreshTrends, trends } from "./trends.ts";
 import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
-import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, login, loginChallenge, logout, passkeyHere, passkeyLogin, removePasskey, renewCookie, whoIs, type Who } from "./auth.ts";
+import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, login, loginChallenge, logout, passkeyHere, passkeyLogin, removePasskey, renewCookie, sourcesConfirmed, whoIs, type Who } from "./auth.ts";
 import { backupDb } from "./db.ts";
 import type { Site } from "./passkeys.ts";
 import { refreshWorktrees } from "./worktrees.ts";
@@ -244,8 +245,9 @@ async function handleLogin(req: IncomingMessage, res: ServerResponse): Promise<v
 }
 
 async function handleSettings(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const user = writer(req, res, true)?.user;
-  if (!user) return;
+  const who = writer(req, res, true);
+  if (!who) return;
+  const { user } = who;
   let body: unknown;
   try {
     body = JSON.parse(await readBody(req, 256 * 1024));
@@ -258,10 +260,20 @@ async function handleSettings(req: IncomingMessage, res: ServerResponse): Promis
     return json(req, res, 400, { error: `allowedHosts must keep "${hostName(req)}", the name you are using now` });
   }
   const before = settings();
+  // Whoever chooses these addresses gets the tokens sent to them: the session is
+  // not enough. What cannot be saved anyway is refused below, without asking.
+  const next = validateSettings(body);
+  const moves = typeof next !== "string" && next.rev === before.rev && movesToken(next);
+  if (moves) {
+    const proof = (body as { proof?: unknown }).proof;
+    if (!proof) return json(req, res, 403, { error: "changing where a stored token is sent takes a passkey", confirm: true });
+    if (!sourcesConfirmed(who, next, proof, siteOf(req))) return json(req, res, 403, { error: "not confirmed" });
+  }
   const result = saveSettings(body);
   if (!result.ok) return json(req, res, result.status, { error: result.error, settings: result.settings });
   console.log(`settings saved by ${user}: rev ${result.settings.rev}`);
   audit(user, "settings_saved", { rev: result.settings.rev, changed: (Object.keys(result.settings) as (keyof typeof before)[]).filter((k) => k !== "rev" && JSON.stringify(before[k]) !== JSON.stringify(result.settings[k])) });
+  if (moves) notify(`Holonet: ${user} changed the address of Grafana, vulnwatch or Home Assistant, which get stored tokens. If it was not you, change the password and those tokens.`);
   json(req, res, 200, { ok: true, settings: result.settings });
   // refresh what depends on what changed, then tell every open page
   const changed = (k: keyof typeof before) => JSON.stringify(before[k]) !== JSON.stringify(result.settings[k]);
@@ -362,6 +374,10 @@ async function handleSnooze(req: IncomingMessage, res: ServerResponse): Promise<
   json(req, res, 200, { ok: true });
 }
 
+// Only our own files, never inside another page's frame. The page sets style
+// attributes (bar widths, colours), hence the exception for styles.
+const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 function serveStatic(req: IncomingMessage, res: ServerResponse): void {
   let path: string;
   try {
@@ -388,6 +404,8 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): void {
     "Content-Type": MIME[ext] ?? "application/octet-stream",
     "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
     "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": CSP,
+    "X-Frame-Options": "DENY",
     Vary: "Accept-Encoding",
     ...(gzip ? { "Content-Encoding": "gzip" } : {}),
   });
@@ -552,5 +570,5 @@ setInterval(tick, TICK_MS);
 
 server.listen(CONFIG.port, CONFIG.listenHost, () => {
   console.log(`holonet listening on http://${CONFIG.listenHost}:${CONFIG.port}`);
-  if (!CONFIG.hookToken) console.log("HOLONET_HOOK_TOKEN not set: /api/hook rejects every request");
+  if (!CONFIG.hookToken) console.log("HOLONET_HOOK_TOKEN not set (or still an example): /api/hook rejects every request");
 });

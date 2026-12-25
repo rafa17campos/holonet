@@ -101,6 +101,12 @@ test("wrong passwords and unknown users fail alike, then everyone waits", async 
   assert.equal(log.filter((e) => e.action === "login_failed").length, 5);
 });
 
+test("wrong passwords sent all at once do not get past the wait", async () => {
+  while (loginWait()) await new Promise((r) => setTimeout(r, 100));
+  const all = await Promise.all(Array.from({ length: 12 }, () => login("alice", "wrong password!", none, fakeRes())));
+  assert.deepEqual(all.map((r) => (r.ok ? 200 : r.status)).sort(), [401, ...Array(11).fill(429)]);
+});
+
 test("removing an account ends its sessions", async () => {
   // a fresh process: the throttle above is per server
   const out = cli(["remove", "alice"], "");

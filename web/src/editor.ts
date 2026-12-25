@@ -4,7 +4,7 @@
 // with the revision it started from: if somebody saved in between, the server
 // says so and nothing is overwritten.
 
-import { writeFetch } from "./auth.ts";
+import { prove, writeFetch } from "./auth.ts";
 import type { Container, Faction, HostSettings, LanDevice, Place, Settings } from "../../shared/types.ts";
 import { PLACES } from "../../shared/types.ts";
 import { LAN_WHATS, t, tFaction, tWhat } from "./i18n.ts";
@@ -20,15 +20,22 @@ const PLACE_LABEL: Record<Place, Parameters<typeof t>[0]> = {
 
 export type SaveOutcome = { ok: true; settings: Settings } | { ok: false; conflict: boolean; error: string; settings?: Settings };
 
-export async function putSettings(draft: Settings): Promise<SaveOutcome> {
+/** `proof`: a passkey's yes, which the server asks for when a stored token would go to another address. */
+export async function putSettings(draft: Settings, proof?: unknown): Promise<SaveOutcome> {
   try {
     const res = await writeFetch("api/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json", "X-Holonet-Write": "1" },
-      body: JSON.stringify(draft),
+      body: JSON.stringify({ ...draft, proof }),
     });
-    const body = (await res.json().catch(() => ({}))) as { error?: string; settings?: Settings };
+    const body = (await res.json().catch(() => ({}))) as { error?: string; settings?: Settings; confirm?: boolean };
     if (res.ok && body.settings) return { ok: true, settings: body.settings };
+    if (body.confirm && !proof) {
+      const { grafanaUrl, vulnwatchUrl, homeAssistantUrl } = draft;
+      const proven = await prove({ for: "sources", sources: { grafanaUrl, vulnwatchUrl, homeAssistantUrl } });
+      if (typeof proven === "string") return { ok: false, conflict: false, error: t(proven === "noPasskey" ? "sourcesNoPasskey" : "accNotConfirmed") };
+      return putSettings(draft, proven.proof);
+    }
     return { ok: false, conflict: res.status === 409, error: body.error ?? `HTTP ${res.status}`, settings: body.settings };
   } catch (err) {
     return { ok: false, conflict: false, error: err instanceof Error ? err.message : String(err) };
@@ -149,6 +156,7 @@ export function settingsHtml(draft: Settings): string {
   return `<div class="form settings" data-form>
     <p class="hint">${esc(t("settingsHint"))}</p>
     <h3>${esc(t("sSources"))}</h3>
+    <p class="hint">${esc(t("sourcesHint"))}</p>
     ${field(t("fPrometheus"), text("prometheusUrl", draft.prometheusUrl, "http://prometheus:9090", "url"))}
     ${field(t("fGrafana"), text("grafanaUrl", draft.grafanaUrl, "http://grafana:3000", "url"))}
     ${field(t("fVulnwatch"), text("vulnwatchUrl", draft.vulnwatchUrl ?? "", "http://vulnwatch:8099", "url"))}

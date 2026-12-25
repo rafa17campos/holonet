@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,7 +16,9 @@ const port = 20000 + Math.floor(Math.random() * 20000);
 const base = `http://localhost:${port}`;
 /** The same server at another address. */
 const other = `http://127.0.0.1:${port}`;
-const env = { PATH: process.env.PATH, HOME: dir, HOLONET_DATA_DIR: dir, HOLONET_PORT: String(port), HOLONET_LISTEN_HOST: "127.0.0.1", HOLONET_HOOK_TOKEN: "hook", HOLONET_WEB_DIR: dir };
+const env = { PATH: process.env.PATH, HOME: dir, HOLONET_DATA_DIR: dir, HOLONET_PORT: String(port), HOLONET_LISTEN_HOST: "127.0.0.1", HOLONET_HOOK_TOKEN: "hook", HOLONET_WEB_DIR: dir, HOLONET_GRAFANA_TOKEN_FILE: join(dir, "grafana.token") };
+writeFileSync(env.HOLONET_GRAFANA_TOKEN_FILE, "a token\n");
+writeFileSync(join(dir, "index.html"), "<!doctype html>");
 const cli = (args: string[], input = "") => execFileSync(process.execPath, ["server/auth.ts", ...args], { input, env, encoding: "utf8" });
 const server = spawn(process.execPath, ["server/main.ts"], { env, stdio: "ignore" });
 
@@ -181,6 +183,66 @@ test("with a passkey, others are added and removed from the web; the session alo
   assert.equal((await remove(first, used(laptop, await challengeFor({ for: "remove", passkey: first })))).status, 200);
   assert.deepEqual(await keys(), [second]);
   assert.equal((await passkeyLogin(used(phone, await loginChallenge(), { counter: 20 }))).status, 401, "removed");
+});
+
+test("a stored token only goes to a new address confirmed with a passkey", async () => {
+  // nothing listens on these ports
+  const [grafanaUrl, elsewhere] = ["http://127.0.0.1:9", "http://127.0.0.1:19"];
+  const read = async () => (await (await call("GET", "/api/settings", { cookie: owner })).json()) as Record<string, unknown>;
+  const save = async (change: object, proof?: unknown) => {
+    const res = await call("PUT", "/api/settings", { cookie: owner, body: { ...(await read()), ...change, proof } });
+    return { status: res.status, ...((await res.json()) as { confirm?: boolean }) };
+  };
+  const ask = async (sources: object) => {
+    const res = await call("POST", "/api/passkey/confirm/options", { cookie: owner, body: { for: "sources", sources } });
+    return { status: res.status, ...((await res.json()) as { challenge: string }) };
+  };
+  // the test before left only the laptop: this one gets a key of its own
+  const key = newKey();
+  const code = /: (\w{5}-\w{5})/.exec(cli(["invite", "alice"]))![1];
+  const { challenge } = (await (await call("POST", "/api/passkey/add/options", { cookie: owner, body: { code } })).json()) as { challenge: string };
+  assert.equal((await call("POST", "/api/passkey/add", { cookie: owner, body: { ...created(key, challenge), code } })).status, 200);
+
+  const refused = await save({ grafanaUrl });
+  assert.deepEqual([refused.status, refused.confirm], [403, true], "only the session");
+  assert.equal((await save({ grafanaUrl }, {})).status, 403);
+  assert.equal((await save({ grafanaUrl }, used(key, await loginChallenge()))).status, 403, "a login is not a confirmation");
+  assert.equal((await save({ grafanaUrl: elsewhere }, used(key, (await ask({ grafanaUrl })).challenge))).status, 403, "confirmed for another address");
+  assert.equal((await read()).grafanaUrl, "");
+  // written another way, but the same address
+  const proof = used(key, (await ask({ grafanaUrl: `${grafanaUrl}/` })).challenge);
+  assert.equal((await save({ grafanaUrl }, proof)).status, 200);
+  assert.equal((await read()).grafanaUrl, grafanaUrl);
+  assert.equal((await save({ grafanaUrl: elsewhere }, proof)).status, 403, "used already");
+
+  assert.equal((await save({ prometheusUrl: "http://127.0.0.1:9" })).status, 200, "gets no token");
+  assert.equal((await save({ vulnwatchUrl: elsewhere })).status, 200, "there is no token for it");
+  assert.equal((await save({ grafanaUrl: "" })).status, 200, "sent nowhere");
+  assert.equal((await save({ grafanaUrl })).status, 403, "and back again");
+  assert.equal((await save({ grafanaUrl: "ftp://x" })).status, 400, "not asked for what cannot be saved");
+  assert.equal((await ask({ grafanaUrl: "ftp://x" })).status, 403);
+});
+
+test("asking for login challenges does not void anybody's", async () => {
+  const mine = ((await (await call("POST", "/api/passkey/confirm/options", { cookie: owner, body: { for: "invite" } })).json()) as { challenge: string }).challenge;
+  assert.ok(mine);
+  const first = await loginChallenge();
+  for (let i = 0; i < 600; i += 50) await Promise.all(Array.from({ length: 50 }, loginChallenge));
+  const key = newKey();
+  const code = /: (\w{5}-\w{5})/.exec(cli(["invite", "bot"]))![1];
+  const options = (await (await call("POST", "/api/passkey/add/options", { cookie: agent, body: { code } })).json()) as { challenge: string };
+  assert.equal((await call("POST", "/api/passkey/add", { cookie: agent, body: { ...created(key, options.challenge), code } })).status, 200);
+  assert.equal((await passkeyLogin(used(key, `${first}=`))).status, 401, "written another way");
+  const good = used(key, first);
+  assert.equal((await passkeyLogin(good)).status, 200);
+  assert.equal((await passkeyLogin(good)).status, 401, "once");
+  assert.equal((await passkeyLogin(used(key, first))).status, 401, "even signed again");
+});
+
+test("the page cannot be framed, and runs only its own files", async () => {
+  const csp = (await call("GET", "/")).headers.get("content-security-policy")!;
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.doesNotMatch(csp, /script-src|unsafe-eval/, "scripts fall back to 'self'");
 });
 
 test("each passkey is for one address, and only those for this one can confirm", async () => {

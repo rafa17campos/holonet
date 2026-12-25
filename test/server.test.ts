@@ -43,6 +43,7 @@ test("alertId keeps two alerts with the same name apart", () => {
 test("parseHookBody rejects bad input and trims long fields", () => {
   assert.equal(parseHookBody({ host: "x", event: { session_id: 123, hook_event_name: "Stop" } }), "bad event");
   assert.equal(parseHookBody({ host: "BAD HOST!", event: { session_id: "a", hook_event_name: "Stop" } }), "bad host");
+  assert.notEqual(typeof parseHookBody({ host: "x", event: { session_id: "--version", hook_event_name: "Stop" } }), "object", "an option, not an id");
   assert.equal(parseHookBody(null), "bad body");
   const r = parseHookBody({ host: "Beta", event: { session_id: "abc-1", hook_event_name: "UserPromptSubmit", prompt: "x".repeat(10_000) }, registry: { kind: "k".repeat(100_000) } });
   assert.ok(typeof r === "object");

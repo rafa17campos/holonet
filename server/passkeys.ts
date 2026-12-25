@@ -2,7 +2,7 @@
 // needs: no attestation (we do not care who made the key), ES256 and RS256,
 // and always with user verification (fingerprint, face or device PIN).
 
-import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
+import { createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
 
 export interface Passkey {
   /** Credential id, base64url. */
@@ -24,37 +24,57 @@ export interface Site {
 }
 
 const TTL_MS = 5 * 60_000;
-const MAX_PENDING = 500;
-/** "invite", "remove:<passkey>" and "launch:<task>" confirm one action of somebody already logged in. */
-export type Purpose = "login" | "add" | "invite" | `remove:${string}` | `launch:${string}`;
-const pending = new Map<string, { purpose: Purpose; origin: string; user: string | null; expires: number }>();
+/** "invite", "remove:<passkey>", "launch:<task>" and "sources:<urls>" confirm one action of somebody already logged in. */
+export type Purpose = "login" | "add" | "invite" | `remove:${string}` | `launch:${string}` | `sources:${string}`;
+
+// A challenge carries its own proof that we made it, so nothing is kept for the
+// ones nobody answers: anybody can ask for a login challenge, as often as they like.
+const SECRET = randomBytes(32);
+const NONCE = 16;
+const TIME = 6;
+/** Challenges that were already used, until they would have expired anyway. */
+const spent = new Map<string, number>();
+
+const seal = (head: Buffer, purpose: Purpose, origin: string, user: string | null) =>
+  createHmac("sha256", SECRET).update(head).update(JSON.stringify([purpose, origin, user])).digest();
 
 /** A one-time challenge, bound to what it is for, to the page and (once logged in) to the user. */
 export function challenge(purpose: Purpose, site: Site, user: string | null = null): string {
+  const head = Buffer.alloc(NONCE + TIME);
+  randomBytes(NONCE).copy(head);
+  head.writeUIntBE(Date.now() + TTL_MS, NONCE, TIME);
+  return Buffer.concat([head, seal(head, purpose, site.origin, user)]).toString("base64url");
+}
+
+/** Did we give this challenge for exactly this, not long ago, and is it unused? */
+function challengeOk(value: string, purpose: Purpose, site: Site, user: string | null): boolean {
+  const raw = Buffer.from(value, "base64url");
+  // written any other way it would not be found among the spent ones
+  if (raw.length !== NONCE + TIME + 32 || raw.toString("base64url") !== value || spent.has(value)) return false;
+  const head = raw.subarray(0, NONCE + TIME);
+  return head.readUIntBE(NONCE, TIME) >= Date.now() && timingSafeEqual(raw.subarray(NONCE + TIME), seal(head, purpose, site.origin, user));
+}
+
+/** A challenge is good for one use. */
+function spend(value: string): void {
   const now = Date.now();
-  for (const [k, c] of pending) if (c.expires < now) pending.delete(k);
-  // nobody needs this many at once: forget the oldest
-  while (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value!);
-  const value = randomBytes(32).toString("base64url");
-  pending.set(value, { purpose, origin: site.origin, user, expires: now + TTL_MS });
-  return value;
+  for (const [k, expires] of spent) if (expires < now) spent.delete(k);
+  spent.set(value, now + TTL_MS);
 }
 
 const bytes = (v: unknown): Buffer => (typeof v === "string" && v.length < 8192 ? Buffer.from(v, "base64url") : Buffer.alloc(0));
 const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest();
 
-/** Checks what the browser says it signed, and spends the challenge. */
-function clientDataOk(raw: Buffer, type: string, purpose: Purpose, site: Site, user: string | null): boolean {
+/** Checks what the browser says it signed: the challenge in it, to be spent once the rest is right, or null. */
+function readClientData(raw: Buffer, type: string, purpose: Purpose, site: Site, user: string | null): string | null {
   let data: { type?: unknown; challenge?: unknown; origin?: unknown; crossOrigin?: unknown };
   try {
     data = JSON.parse(raw.toString("utf8"));
   } catch {
-    return false;
+    return null;
   }
-  const known = pending.get(String(data?.challenge));
-  if (!known) return false;
-  pending.delete(String(data.challenge));
-  return known.expires >= Date.now() && known.purpose === purpose && known.user === user && known.origin === site.origin && data.origin === site.origin && data.type === type && data.crossOrigin !== true;
+  if (typeof data?.challenge !== "string" || !challengeOk(data.challenge, purpose, site, user)) return null;
+  return data.origin === site.origin && data.type === type && data.crossOrigin !== true ? data.challenge : null;
 }
 
 const USER_PRESENT = 0x01;
@@ -80,7 +100,8 @@ function readKey(der: Buffer) {
 
 /** The answer to navigator.credentials.create(); null when anything is off. */
 export function checkNew(body: Record<string, unknown>, site: Site, user: string): Pick<Passkey, "id" | "rpId" | "key" | "counter"> | null {
-  if (!clientDataOk(bytes(body.clientData), "webauthn.create", "add", site, user)) return null;
+  const asked = readClientData(bytes(body.clientData), "webauthn.create", "add", site, user);
+  if (!asked) return null;
   const raw = bytes(body.authData);
   const auth = readAuthData(raw, site);
   if (!auth || !(auth.flags & HAS_CREDENTIAL) || raw.length < 55) return null;
@@ -89,14 +110,15 @@ export function checkNew(body: Record<string, unknown>, site: Site, user: string
   if (id.length < 16 || id.length > 1023 || !id.equals(bytes(body.id))) return null;
   const der = bytes(body.publicKey);
   if (!readKey(der)) return null;
+  spend(asked);
   return { id: id.toString("base64url"), rpId: site.rpId, key: der.toString("base64"), counter: auth.counter };
 }
 
 /** The answer to navigator.credentials.get() for a known passkey: its new counter, or null. Not null also proves that it is for `site.rpId`. */
 export function checkUse(body: Record<string, unknown>, passkey: Passkey | undefined, site: Site, purpose: Purpose = "login", user: string | null = null): number | null {
   const clientData = bytes(body.clientData);
-  // spends the challenge even when the passkey is unknown
-  if (!clientDataOk(clientData, "webauthn.get", purpose, site, user) || !passkey) return null;
+  const asked = readClientData(clientData, "webauthn.get", purpose, site, user);
+  if (!asked || !passkey) return null;
   const raw = bytes(body.authData);
   const auth = readAuthData(raw, site);
   const key = readKey(Buffer.from(passkey.key, "base64"));
@@ -104,5 +126,6 @@ export function checkUse(body: Record<string, unknown>, passkey: Passkey | undef
   if (!verify("sha256", Buffer.concat([raw, sha256(clientData)]), key, bytes(body.signature))) return null;
   // synced passkeys always say 0; one that counts must go up, or it is a copy
   if ((auth.counter || passkey.counter) && auth.counter <= passkey.counter) return null;
+  spend(asked);
   return auth.counter;
 }
