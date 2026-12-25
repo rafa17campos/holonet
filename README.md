@@ -261,9 +261,13 @@ What keeps it in bounds:
 - the page names the thing, holonet looks up the facts and the launcher checks
   their shape and writes the prompt from a template: **no free text** goes in.
   Alert texts do come from outside, and are marked as data in the prompt;
-- sessions always run with `--permission-mode manual`, whatever the default of
-  the machine. Rules you have *allowed* in Claude Code's own settings still
-  apply, so keep those few;
+- sessions run with `--permission-mode manual` unless you choose another, never
+  with the default of the machine. Manual asks for nearly every command; with
+  `LAUNCHER_PERMISSION_MODE=auto` in `launcher.env` a classifier lets the safe
+  ones through and stops the risky ones, and the prompt still tells Claude to
+  wait for your OK before changing anything. `bypassPermissions` is refused.
+  Rules you have *allowed* in Claude Code's own settings still apply, so keep
+  those few;
 - the launcher listens on a Unix socket only you can open, with at most 3
   sessions at once and 10 launches an hour, and only closes sessions it opened;
 - every launch goes to the audit log and, if configured, to Telegram.

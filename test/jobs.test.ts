@@ -71,9 +71,9 @@ before(async () => {
   for (let i = 0; !existsSync(socket) && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
 });
 
-const post = (path: string, body: unknown) =>
+const post = (path: string, body: unknown, socketPath = socket) =>
   new Promise<{ status: number; body: Record<string, string> }>((resolve, reject) => {
-    const req = request({ socketPath: socket, path, method: "POST" }, (res) => {
+    const req = request({ socketPath, path, method: "POST" }, (res) => {
       let text = "";
       res.on("data", (d) => (text += d)).on("end", () => resolve({ status: res.statusCode!, body: JSON.parse(text) }));
     });
@@ -95,4 +95,19 @@ test("the launcher opens sessions that ask for permission, only so many, and clo
   assert.deepEqual((await post("/stop", { session: "11111111" })).body, { stopped: false });
   assert.deepEqual((await post("/stop", { session: one.body.session })).body, { stopped: true });
   assert.equal((await post("/launch", { job: 3, kind: "container", lang: "en", facts: web })).status, 200);
+});
+
+test("the permission mode can be chosen, but not one without any check", async () => {
+  const start = (mode: string) => spawn(process.execPath, ["launcher/main.ts"], { stdio: ["ignore", "pipe", "ignore"], env: { PATH: process.env.PATH, HOME: dir, LAUNCHER_WORKDIR: dir, LAUNCHER_DIR: join(dir, "run-mode"), LAUNCHER_CLAUDE: fake, LAUNCHER_PERMISSION_MODE: mode } });
+  const auto = start("auto");
+  const said = await new Promise<string>((resolve) => auto.stdout.once("data", (d) => resolve(String(d))));
+  assert.match(said, /permission mode auto/);
+  writeFileSync(join(dir, "agents.json"), "[]");
+  const opened = await post("/launch", { job: 9, kind: "container", lang: "en", facts: web }, join(dir, "run-mode/launcher.sock"));
+  auto.kill();
+  assert.equal(opened.status, 200, JSON.stringify(opened.body));
+  const { args } = JSON.parse(readFileSync(join(dir, "last.json"), "utf8"));
+  assert.equal(args[args.indexOf("--permission-mode") + 1], "auto");
+  const bypass = start("bypassPermissions");
+  assert.equal(await new Promise((resolve) => bypass.once("exit", resolve)), 2);
 });
