@@ -48,6 +48,7 @@ body::after {
 }
 .src.ok { color: var(--ok); border-color: rgba(92, 255, 138, 0.45); }
 .src.bad { color: #ff8a80; border-color: var(--bad); background: rgba(239, 59, 48, 0.15); }
+.src.wait { opacity: 0.6; }
 .src.on { background: rgba(127, 227, 255, 0.15); }
 .btn { background: rgba(127, 227, 255, 0.08); border: 1px solid var(--line); padding: 4px 9px; cursor: pointer; letter-spacing: 0.08em; text-decoration: none; display: inline-block; }
 .btn:hover { background: rgba(127, 227, 255, 0.18); }

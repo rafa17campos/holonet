@@ -6,16 +6,16 @@ import { join } from "node:path";
 import type { Digest } from "../shared/digest.ts";
 import type { HealthItem, HoloEvent, HoloState, HostState, LanDevice, LanHa, Route, Session, SourceStatus } from "../shared/types.ts";
 import { trimEvents } from "../shared/events.ts";
+import { OUTAGE, digest } from "../shared/digest.ts";
 import { CONFIG } from "./config.ts";
-import { collectAlerts, collectInfra } from "./infra.ts";
+import { collectAlerts, collectInfra, grafanaOn } from "./infra.ts";
 import { LAN_FORGET_MS, LAN_RESAVE_MS, applyLanSettings, lanKey, mergeLan, pastOf, scanLan, sortLan, withHa } from "./lan.ts";
 import { collectHa } from "./homeassistant.ts";
 import { countPresence, presenceOf, readPresence, writePresence } from "./presence.ts";
 import type { PresenceBook } from "./presence.ts";
 import { settings } from "./settings.ts";
 import { collectHealth } from "./health.ts";
-import { openPulls, withPrStates } from "./github.ts";
-import { digest } from "../shared/digest.ts";
+import { githubOn, openPulls, withPrStates } from "./github.ts";
 import { noteImages } from "./images.ts";
 import { dropSpent, snooze, snoozes, withSnoozes } from "./snooze.ts";
 import { collectRoutes } from "./routes.ts";
@@ -47,7 +47,9 @@ const sources: HoloState["sources"] = {
   sessions: { ok: false, error: "not yet", at: null },
   routes: { ok: false, error: "not yet", at: null },
   lan: { ok: false, error: "not yet", at: null },
+  github: { ok: false, error: "not yet", at: null },
 };
+const off = (): SourceStatus => ({ ok: true, error: null, at: null, off: true });
 let primed = { infra: false, routes: false, sessions: false, alerts: false };
 
 /**
@@ -65,8 +67,45 @@ export function loadEvents(): void {
     const legacy = takeLegacy<HoloEvent>(join(CONFIG.dataDir, "events.json"));
     if (legacy?.length) j.compact([...legacy].reverse());
   }
-  events = trimEvents(j.read().reverse());
+  const log = j.read();
+  // one that was never closed (its end went unseen) does not come back to life a week later
+  const recent = Date.now() - 86400_000;
+  for (const e of log) if (e.at > recent) followOutage(openOutages, e);
+  events = trimEvents(log.reverse());
 }
+
+/** What the log last said was down, by outageKey. */
+const openOutages = new Map<string, HoloEvent>();
+const outageKey = (e: HoloEvent) => `${OUTAGE[e.kind]?.[0] ?? "container"}:${e.host}/${e.kind.startsWith("blockade") ? "" : e.subject}`;
+
+export function followOutage(open: Map<string, HoloEvent>, e: HoloEvent): void {
+  const way = OUTAGE[e.kind]?.[1];
+  if (way === "down") open.set(outageKey(e), e);
+  else if (way === "up" || e.kind === "container_gone") open.delete(outageKey(e));
+}
+
+/**
+ * The end of what the log has as down and is up now, when nobody saw it come
+ * back: holonet was restarting, the site was behind a blockade in between, or
+ * the container was made anew.
+ */
+export function recovered(open: Map<string, HoloEvent>, fresh: HoloEvent[], isUp: (kind: string, e: HoloEvent) => boolean): HoloEvent[] {
+  const left = new Map(open);
+  for (const e of fresh) followOutage(left, e);
+  return [...left.values()].flatMap((e) => {
+    const kind = OUTAGE[e.kind]![0];
+    return isUp(kind, e) ? [{ at: Date.now(), kind: `${kind}_${kind === "blockade" ? "end" : "up"}` as HoloEvent["kind"], host: e.host, subject: kind === "blockade" ? "" : e.subject }] : [];
+  });
+}
+
+const infraUp = (hosts: HostState[]) => (kind: string, e: HoloEvent) => {
+  const h = hosts.find((x) => x.id === e.host);
+  if (kind === "host") return h?.up === true;
+  if (kind === "tunnel") return Boolean(h?.tunnelConnections);
+  return kind === "container" && h?.containers.find((c) => c.name === e.subject)?.status === "running";
+};
+const routesUp = (routes: Route[]) => (kind: string, e: HoloEvent) =>
+  kind === "blockade" ? !routes.some((r) => r.blocked) : kind === "route" && routes.some((r) => routeName(r) === e.subject && r.ok === true);
 
 /** What happened since `from`, summed up; read from the whole log on disk, not just what is on screen. */
 export function digestSince(from: number): Digest {
@@ -77,7 +116,10 @@ export function digestSince(from: number): Digest {
 function emit(list: HoloEvent[]): void {
   if (!list.length) return;
   const j = eventJournal();
-  for (const e of list) j.append(e);
+  for (const e of list) {
+    j.append(e);
+    followOutage(openOutages, e);
+  }
   if (j.oversized) j.compact(j.read().slice(-KEEP_EVENTS));
   events = trimEvents([...list.reverse(), ...events]);
 }
@@ -124,8 +166,8 @@ export function diffAlerts(prev: HostState["alerts"], next: HostState["alerts"])
   const before = firing(prev);
   const after = firing(next);
   const out: HoloEvent[] = [];
-  for (const a of next) if (a.state === "Alerting" && !before.has(id(a))) out.push({ at, kind: "alert_firing", host: a.host, subject: a.name, detail: a.summary, level: a.level });
-  for (const a of prev) if (a.state === "Alerting" && !after.has(id(a))) out.push({ at, kind: "alert_resolved", host: a.host, subject: a.name, level: a.level });
+  for (const a of next) if (a.state === "Alerting" && !before.has(id(a))) out.push({ at, kind: "alert_firing", host: a.host, subject: a.name, detail: a.summary, level: a.level, id: a.id });
+  for (const a of prev) if (a.state === "Alerting" && !after.has(id(a))) out.push({ at, kind: "alert_resolved", host: a.host, subject: a.name, level: a.level, id: a.id });
   return out;
 }
 
@@ -152,13 +194,15 @@ export function diffSessions(prev: Session[], next: Session[]): HoloEvent[] {
   return out;
 }
 
+const routeName = (r: Route) => r.url.replace(/^https?:\/\//, "");
+
 export function diffRoutes(prev: Route[], next: Route[]): HoloEvent[] {
   const at = Date.now();
   const out: HoloEvent[] = [];
   for (const r of next) {
     const p = prev.find((x) => x.url === r.url);
     if (!p || p.ok === null || r.ok === null) continue;
-    const name = r.url.replace(/^https?:\/\//, "");
+    const name = routeName(r);
     if (p.ok && !r.ok) out.push({ at, kind: "route_down", host: r.host === "edge" ? null : r.host, subject: name, detail: r.error ?? String(r.status) });
     if (!p.ok && r.ok) out.push({ at, kind: "route_up", host: r.host === "edge" ? null : r.host, subject: name });
   }
@@ -192,7 +236,8 @@ export async function refreshInfra(): Promise<void> {
     const updated = noteImages(next.flatMap((h) => h.containers));
     // recreated with another image: that is an update, not a new container
     const isUpdate = (e: HoloEvent) => e.kind === "container_new" && updated.some((u) => u.host === e.host && u.subject === e.subject);
-    emit([...(primed.infra ? diffInfra(hosts, next).filter((e) => !isUpdate(e)) : []), ...updated]);
+    const fresh = [...(primed.infra ? diffInfra(hosts, next).filter((e) => !isUpdate(e)) : []), ...updated];
+    emit([...fresh, ...recovered(openOutages, fresh, infraUp(next))]);
     hosts = next;
     primed.infra = true;
     sources.prometheus = failed.length ? partial(`${failed.length} queries failed: ${failed.join(", ")}`) : ok();
@@ -201,12 +246,13 @@ export async function refreshInfra(): Promise<void> {
   }
   let answered = false;
   try {
-    const next = await collectAlerts();
-    answered = true;
+    const on = grafanaOn();
+    const next = on ? await collectAlerts() : [];
+    answered = on;
     if (primed.alerts) emit(diffAlerts(alerts, next));
     alerts = next;
     primed.alerts = true;
-    sources.grafana = ok();
+    sources.grafana = on ? ok() : off();
   } catch (err) {
     sources.grafana = fail(err, sources.grafana);
   }
@@ -235,13 +281,32 @@ export function refreshSessions(): void {
 export async function refreshRoutes(): Promise<void> {
   try {
     const next = await collectRoutes();
-    if (primed.routes) emit(diffRoutes(routes, next));
+    const fresh = primed.routes ? diffRoutes(routes, next) : [];
+    emit([...fresh, ...recovered(openOutages, fresh, routesUp(next))]);
     routes = next;
     primed.routes = true;
     sources.routes = ok();
   } catch (err) {
     sources.routes = fail(err, sources.routes);
   }
+}
+
+const githubErrors = new Map<string, string>();
+/** Asks GitHub something and keeps note of whether it answers: one part failing is enough to say so. */
+export async function viaGithub(part: string, ask: () => Promise<void>): Promise<void> {
+  try {
+    if (!githubOn()) {
+      githubErrors.clear();
+      sources.github = off();
+      return;
+    }
+    await ask();
+    githubErrors.delete(part);
+  } catch (err) {
+    githubErrors.set(part, err instanceof Error ? err.message : String(err));
+  }
+  const [error] = githubErrors.values();
+  sources.github = error ? fail(error, sources.github) : ok();
 }
 
 /**
@@ -275,7 +340,7 @@ export function loadLan(): void {
 export async function refreshLan(): Promise<void> {
   const cidr = settings().lanCidr;
   if (!cidr) {
-    sources.lan = { ok: true, error: null, at: null };
+    sources.lan = off();
     return;
   }
   if (lanScanning) return;
@@ -333,6 +398,7 @@ export function snapshot(): HoloState {
     snoozed: awake.snoozed,
     pulls: openPulls(),
     worktrees: worktreeList(sessions),
-    sources,
+    // a copy: the server compares this state with the next one
+    sources: { ...sources },
   };
 }

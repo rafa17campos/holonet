@@ -1657,7 +1657,7 @@ export class Scene {
     // the dish under it
     ctx.fillStyle = "#3f7f86";
     this.snapRect(x - 10, y + r + 2, 20, 3);
-    if (!lan.length) this.label(src?.ok === false ? t("lanScanFailed") : t("lanScanning"), L.lanRoster.x + 4, L.lanRoster.y + 20, "rgba(127,227,255,0.6)", 11, "left", 600);
+    if (!lan.length) this.label(src?.off ? t("lanOff") : src?.ok === false && src.error !== "not yet" ? t("lanScanFailed") : t("lanScanning"), L.lanRoster.x + 4, L.lanRoster.y + 20, "rgba(127,227,255,0.6)", 11, "left", 600);
   }
 
   /** Every device on the network, with its icon and name, in as few columns as fit. */

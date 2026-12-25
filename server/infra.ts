@@ -174,6 +174,7 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
   const now = Date.now() / 1000;
   // WUD runs in a container itself, so a machine with none is a WUD that does not answer
   if (!lost("wud")) for (const s of wud) if (s.metric.watcher) reportedAt.set(s.metric.watcher, Date.now());
+  if (!lost("tunnels")) for (const [host, n] of tunnelByHost) if (n > 0) tunnelAt.set(host, Date.now());
   const hosts = settings().hosts.map((h): HostState => {
     const old = prev.find((x) => x.id === h.id);
     let isUp: boolean | null = null;
@@ -240,6 +241,8 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
       tunnelConnections: lost("tunnels") ? (old?.tunnelConnections ?? null) : (tunnelByHost.get(h.id) ?? null),
       containers,
       containersStale: lost("wud") ? (old?.containersStale ?? null) : silent ? staleSince(reportedAt.get(h.wudWatcher!), Date.now()) : null,
+      // off with its machine is no news; 0 connections is said by the number itself
+      tunnelStale: lost("tunnels") ? (old?.tunnelStale ?? null) : tunnelByHost.has(h.id) || isUp === false ? null : tunnelSilence(tunnelAt.get(h.id), Date.now()),
       alerts: [],
     };
   });
@@ -251,6 +254,12 @@ const reportedAt = new Map<string, number>();
 /** One missed scrape is not worth a word. */
 const SILENT_MS = 90_000;
 export const staleSince = (last: number | undefined, now: number): number | null => (last === undefined ? 0 : now - last > SILENT_MS ? last : null);
+
+/** When each machine's tunnel last had connections. */
+const tunnelAt = new Map<string, number>();
+/** After a day without it, the tunnel was taken away on purpose. */
+const TUNNEL_FORGET_MS = 86400_000;
+export const tunnelSilence = (last: number | undefined, now: number): number | null => (last === undefined || now - last > TUNNEL_FORGET_MS || now - last <= SILENT_MS ? null : last);
 
 const unitMisses = new Map<string, number>();
 
@@ -293,7 +302,9 @@ interface GrafanaAlert {
   activeAt?: string;
 }
 
-let grafanaToken: string | null = null;
+const grafanaToken = () => (CONFIG.grafanaTokenFile ? readFileSync(CONFIG.grafanaTokenFile, "utf8").trim() : "");
+/** Whether there is a token to ask with; throws when its file cannot be read. */
+export const grafanaOn = () => grafanaToken() !== "";
 
 /** The level of a `severity` label: critical, warning (also anything unknown) or info. */
 export function alertLevel(severity: string | undefined): AlertLevel {
@@ -312,11 +323,9 @@ export function alertId(labels: Record<string, string>): string {
 }
 
 export async function collectAlerts(): Promise<Alert[]> {
-  if (!CONFIG.grafanaTokenFile) throw new Error("no Grafana token configured");
-  grafanaToken ??= readFileSync(CONFIG.grafanaTokenFile, "utf8").trim();
   if (!settings().grafanaUrl) throw new Error("no Grafana URL in the settings");
   const res = await fetch(`${settings().grafanaUrl}/api/prometheus/grafana/api/v1/alerts`, {
-    headers: { Authorization: `Bearer ${grafanaToken}` },
+    headers: { Authorization: `Bearer ${grafanaToken()}` },
     signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) throw new Error(`grafana ${res.status}`);

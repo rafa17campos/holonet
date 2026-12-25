@@ -40,7 +40,7 @@ and in text mode, and its pilots stand next to the pod.
 | Yellow ▲ | an image update is available (WUD) |
 | Imperial blockade | routes failing TLS from home: the LaLiga blocking of Cloudflare IPs, not an outage |
 
-Containers with something to look at (stopped, unhealthy, a fixable critical
+Containers with something to look at (stopped, a fixable critical
 CVE, an update) get a card that says what it is; the healthy ones stand
 below in formation, one row per kind, always with their names. When a
 machine's WUD stops reporting, its last known containers stay, greyed out,
@@ -90,16 +90,21 @@ You need Docker, a Prometheus that scrapes your machines (node_exporter or
 windows_exporter, and [WUD](https://getwud.github.io/wud/) for the
 containers), a Grafana for the alerts, and a reverse proxy with https in front.
 
+WUD only tells of the containers that are running, so by default one that stops
+just disappears. Set `WUD_WATCHER_<NAME>_WATCHALL=true` in each WUD to have the
+stopped ones on the map, marked as such, until you remove them.
+
 ```sh
 mkdir -p ~/docker/holonet/data ~/docker/docker-compose/holonet
 cp deploy/docker-compose.yml ~/docker/docker-compose/holonet/
-cp deploy/env.example ~/docker/docker-compose/holonet/.env   # edit it: listen address, Grafana token, hook token
+cp deploy/env.example ~/docker/docker-compose/holonet/.env   # edit it: listen address, the name you will open it by, tokens, time zone
 chmod 600 ~/docker/docker-compose/holonet/.env
 npm ci && deploy/deploy.sh
 docker exec -it holonet node server/auth.ts set-password <user>
 ```
 
-Open it at its https address, log in, and fill in the sources and the
+Open it at its https address (the name must be in `HOLONET_ALLOWED_HOSTS`, or
+the answer is 421), log in, and fill in the sources and the
 machines in **Settings (⚙)**. Add a passkey first (see [Accounts](#accounts)):
 the addresses that get a stored token (Grafana's, for one) are only saved with
 it. Everything else (CVEs, pull requests, LAN,
@@ -117,7 +122,7 @@ All read-only.
   *Backups, disks and expiry* list, `server/health.ts`), and the last 24 hours of
   every machine with a forecast of when its disk fills up, from the slope of
   the last 14 days (`server/trends.ts`).
-- **Grafana** alert API: firing and pending alerts.
+- **Grafana** alert API: firing and pending alerts. Without a token it is off.
 - **Local session registries** (`~/.claude/sessions`, `~/.claude-rc/sessions`
   of the machine holonet runs on): every live session there, with or without
   Remote Control, plus its transcript for the first prompt, last prompt,
@@ -144,7 +149,8 @@ All read-only.
   two registries, so use the token of a plain user, not an administrator's.
 - **What a device showed before**: names, services and ports of earlier scans stay
   on its card, a vague type never replaces a better earlier one, and
-  `lan-presence.json` counts how often it answers, by hour of the day.
+  `lan-presence.json` counts how often it answers, by hour of the day (of the
+  time zone in `TZ`; UTC without one).
 - **Home LAN scan** (`server/lan.ts`, every 15 minutes, first one 10 s after
   start) from the server's network, unprivileged and with no extra tools: a
   TCP connect to port 80 of every address of the home network in the
@@ -161,6 +167,9 @@ All read-only.
   blinking gold mark, devices not seen now in grey. From a device's card you
   can say what it is: a name, a type, the machine it is, a note. A device you
   have described is not news any more.
+
+A source that is set up and does not answer gets a chip, on the phone too:
+"All clear" is only said when everything was asked and everything answered.
 
 ## Settings
 
@@ -182,7 +191,8 @@ code ships with none of it; a new install starts empty.
 - A save that would send a stored token (Grafana's, vulnwatch's, Home
   Assistant's) to another address is confirmed with a passkey, for those very
   addresses, and told on Telegram if that is set up.
-- `localhost`, `127.0.0.1` and the listen address are always accepted, and a
+- `localhost`, `127.0.0.1`, the listen address and the names in
+  `HOLONET_ALLOWED_HOSTS` are always accepted, and a
   save that would shut out the name you are using is refused, so a mistake in
   the accepted names cannot lock you out.
 
@@ -428,6 +438,7 @@ npm run dev:server   # :8095 by default, reads the real sources
 npm run dev:web      # Vite with /api proxied to the server
 npm run typecheck
 npm test             # node:test, server logic
+npx playwright install chromium-headless-shell && npm run e2e   # the page in a browser
 ```
 
 The environment only holds the deployment and the secrets (see
@@ -478,7 +489,7 @@ uid-1000 process to the container; the server only reads `/proc/<pid>/stat`.
 
 Make it listen on a private address only (`HOLONET_LISTEN_HOST`, a Tailscale
 address for instance) and put a reverse proxy in front for a name with TLS;
-add that name to the accepted names in the settings. A login in front of it
+put that name in `HOLONET_ALLOWED_HOSTS` (more can be added later in the settings). A login in front of it
 (Cloudflare Access, for instance) works too. Passkeys belong to one name: with
 two names, add one for each (see [Accounts](#accounts)).
 

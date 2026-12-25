@@ -37,6 +37,9 @@ export function staleText(h: HostState): string | null {
   return h.containersStale ? `${t("noContainerData")} · ${t("dataFrom")} ${ago(h.containersStale)}` : t("noContainerData");
 }
 
+/** "tunnel: no data for 2 h", when a cloudflared that had connections went quiet. */
+export const tunnelText = (h: HostState): string | null => (h.tunnelStale === null ? null : `${t("noTunnelData")} · ${t("dataFrom")} ${ago(h.tunnelStale)}`);
+
 /** Machines whose disk fills up within DISK_SOON_DAYS. */
 export const fillingUp = (st: HoloState) =>
   st.hosts.flatMap((h) => {

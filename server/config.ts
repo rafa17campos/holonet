@@ -10,6 +10,8 @@ function list(value: string | undefined, fallback: string[]): string[] {
 
 export const CONFIG = {
   listenHost: env.HOLONET_LISTEN_HOST ?? "127.0.0.1",
+  /** Names the server answers to whatever the settings say, for the first visit through a proxy. */
+  allowedHosts: list(env.HOLONET_ALLOWED_HOSTS, []).map((h) => h.toLowerCase()),
   port: Number(env.HOLONET_PORT ?? 8095),
   /** File with a Grafana service account token (read-only alerts). */
   grafanaTokenFile: env.HOLONET_GRAFANA_TOKEN_FILE ?? "",

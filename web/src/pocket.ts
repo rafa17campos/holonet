@@ -6,7 +6,7 @@ import { waitingPulls } from "../../shared/pulls.ts";
 import type { Alert, HoloState, Session } from "../../shared/types.ts";
 import type { Digest } from "../../shared/digest.ts";
 import { esc } from "./editor.ts";
-import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
+import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
 import { ago, count, severityText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
 import { hostIssues } from "./issues.ts";
 import { pullLink, pullNotes, pullsHtml, worktreesHtml } from "./repos.ts";
@@ -16,6 +16,8 @@ import type { Panel } from "./panel.ts";
 import { portraitUrl, spriteUrl } from "./portraits.ts";
 import { statusKey } from "./scene.ts";
 import { snoozedHtml } from "./snoozeview.ts";
+import { failingSources, sourceName } from "./sources.ts";
+import { fill } from "./fill.ts";
 import { updatesTask } from "./tasks.ts";
 import { barsPath, trendOf } from "./trends.ts";
 
@@ -39,7 +41,6 @@ export class PocketView {
   private bar: HTMLElement;
   private state: HoloState | null = null;
   private shown = false;
-  private html = "";
   private scrolls: Partial<Record<PocketTab, number>> = {};
   private panel: Panel;
   private onTab: () => void;
@@ -96,9 +97,7 @@ export class PocketView {
     this.renderBar(st);
     const html = !st ? `<p class="empty">${esc(t("reconnecting"))}</p>` : this.tab === "home" ? this.home(st) : this.tab === "sessions" ? this.sessions(st) : this.tab === "alerts" ? this.alerts(st) : "";
     // untouched when nothing changed: a tap never lands on a row being replaced
-    if (html === this.html) return;
-    this.html = html;
-    this.el.innerHTML = html;
+    fill(this.el, html);
   }
 
   private renderBar(st: HoloState | null): void {
@@ -106,7 +105,7 @@ export class PocketView {
     const badge: Partial<Record<PocketTab, [number, string]>> = u
       ? {
           sessions: [u.waiting.length, "gold"],
-          alerts: [u.down.length + u.sites.length + u.critical.length + u.warnings.length + u.stopped.length + u.ailing.length + u.filling.length, u.down.length + u.sites.length + u.critical.length ? "bad" : "warn"],
+          alerts: [pressing(u), u.down.length + u.sites.length + u.critical.length + u.tunnels.length + u.fixable.length ? "bad" : "warn"],
         }
       : {};
     const name: Record<PocketTab, string> = { home: t("pkHome"), sessions: t("sessions"), alerts: t("pkAlerts"), map: t("viewMap") };
@@ -114,7 +113,7 @@ export class PocketView {
       const [n, tone] = badge[id] ?? [0, ""];
       return `<button data-pk="${id}" class="${id === this.tab ? "on" : ""}" ${id === this.tab ? 'aria-current="page"' : ""}><svg viewBox="0 0 18 18" aria-hidden="true" shape-rendering="crispEdges"><path fill-rule="evenodd" d="${ICON[id]}"/></svg><span>${esc(name[id])}</span>${n ? `<b class="${tone}">${n}</b>` : ""}</button>`;
     }).join("");
-    if (this.bar.innerHTML !== html) this.bar.innerHTML = html;
+    fill(this.bar, html);
   }
 
   // --- home ---------------------------------------------------------------------
@@ -128,14 +127,16 @@ export class PocketView {
       ...u.critical.map((a) => alertCard("bad", a)),
       ...u.tunnels.map((h) => card("bad", `h:${h.id}`, `${t("tunnel")} ${h.id} ×0`, "")),
       ...u.warnings.map((a) => alertCard("warn", a)),
+      ...u.quiet.map((h) => card("warn", `h:${h.id}`, h.id, tunnelText(h)!)),
       ...u.silent.map((h) => card("warn", `h:${h.id}`, h.id, staleText(h)!)),
       ...u.stopped.map((c) => card("warn", `c:${c.host}/${c.name}`, `${c.name} · ${t(statusKey(c.status))}`, c.host)),
+      ...(u.fixable.length ? [`<article class="pk-card bad" data-page="list:threats" tabindex="0" role="button"><strong>${u.fixable.length} ${esc(t("fixableCves"))}</strong><p>${esc(u.fixable.map((c) => c.name).join(", "))}</p></article>`] : []),
       ...u.ailing.map((i) => card(i.level === "bad" ? "bad" : "warn", i.host ? `h:${i.host}` : null, `${healthKind(i)}: ${i.subject}`, healthText(i))),
       ...u.filling.map((f) => card("warn", `h:${f.host}`, `${f.host}: ${t("diskSoon").replace("{d}", String(f.days))}`, f.mount)),
       ...(st.routes.some((r) => r.blocked) ? [card("warn", "g", t("sitesBlocked"), t("blockadeHint"))] : []),
       ...waitingPulls(st).map((p) => `<article class="pk-card warn"><strong>${pullLink(p, `${p.repo.split("/")[1]} #${p.number}`)}</strong><p>${esc(p.title)} · ${pullNotes(p).join(" · ")}</p></article>`),
       ...u.fresh.map((d) => card("warn", `l:${d.mac}`, t("lanNewChip").replace(/^./, (c) => c.toUpperCase()), `${d.names[0] ?? d.brand ?? ""} ${d.ip}`.trim())),
-      ...Object.entries(st.sources).filter(([, v]) => !v.ok && v.error !== "not yet").map(([k, v]) => card("warn", null, `${k}: ${t("stale")}`, v.error ?? "")),
+      ...u.failing.map((k) => card("warn", null, `${sourceName(k)}: ${t("stale")}`, st.sources[k].error ?? "")),
     ];
     const digest = this.panel.digestData;
     const machines = st.hosts.map((h) => {
@@ -202,16 +203,17 @@ export class PocketView {
     const p = this.panel;
     const u = urgent(st);
     const all = st.hosts.flatMap((h) => h.containers);
-    const fixable = all.filter((c) => c.vulns?.fixableCritical).sort((a, b) => b.vulns!.fixableCritical - a.vulns!.fixableCritical);
+    const fixable = [...u.fixable].sort((a, b) => b.vulns!.fixableCritical - a.vulns!.fixableCritical);
     const unfixable = all.filter((c) => c.vulns?.critical && !c.vulns.fixableCritical).length;
     const updates = all.filter((c) => c.update);
     const pending = st.hosts.flatMap((h) => h.alerts).filter((a) => !firing(a) || a.level === "info");
     const section = (title: string, tone: string, rows: string[]) => (rows.length ? `<h3 class="${tone}">${esc(title)} · ${rows.length}</h3><ul class="list">${rows.join("")}</ul>` : "");
     const row = (pick: string, dot: string, title: string, sub: string) => `<li class="row" data-pick="${esc(pick)}" tabindex="0" role="button"><i class="state ${dot}"></i><div class="grow"><strong>${esc(title)}</strong><small>${esc(sub)}</small></div></li>`;
-    const calm = !(u.down.length + u.sites.length + u.critical.length + u.warnings.length + u.stopped.length + u.ailing.length + u.filling.length);
+    const calm = !pressing(u);
     return `${p.digestData ? digestCard(p.digestData) : ""}
       ${calm ? `<p class="pk-calm">✓ ${esc(t("allClear"))}</p>` : ""}
-      ${section(t("dgOutages"), "bad-text", [...u.down.map((h) => row(`h:${h.id}`, "crit", h.id, t("down"))), ...u.sites.map((r) => row(`r:${r.url}`, "crit", shortUrl(r.url), t("routeDown")))])}
+      ${section(t("dgOutages"), "bad-text", [...u.down.map((h) => row(`h:${h.id}`, "crit", h.id, t("down"))), ...u.sites.map((r) => row(`r:${r.url}`, "crit", shortUrl(r.url), t("routeDown"))), ...u.tunnels.map((h) => row(`h:${h.id}`, "crit", h.id, `${t("tunnel")} ×0`))])}
+      ${section(t("stale"), "warn-text", [...u.quiet.map((h) => row(`h:${h.id}`, "high", h.id, tunnelText(h)!)), ...u.silent.map((h) => row(`h:${h.id}`, "high", h.id, staleText(h)!)), ...u.failing.map((k) => `<li class="row"><i class="state high"></i><div class="grow"><strong>${esc(sourceName(k))}</strong><small>${esc(st.sources[k].error ?? "")}</small></div></li>`)])}
       ${section(t("critAlertsTitle"), "bad-text", u.critical.filter((a) => a.host).map((a) => p.alertRow(a)))}
       ${section(t("warnAlertsTitle"), "warn-text", u.warnings.filter((a) => a.host).map((a) => p.alertRow(a)))}
       ${section(t("infoAlertsTitle"), "", pending.map((a) => p.alertRow(a)))}
@@ -226,7 +228,7 @@ export class PocketView {
   }
 }
 
-/** Everything worth stopping for, apart from CVEs and updates, which can wait. */
+/** Everything worth stopping for, apart from updates, which can wait. */
 function urgent(st: HoloState) {
   const down = st.hosts.filter((h) => h.up === false);
   const gone = new Set(down.map((h) => h.id));
@@ -234,6 +236,9 @@ function urgent(st: HoloState) {
   return {
     waiting: st.sessions.filter((s) => s.state === "waiting"),
     down,
+    quiet: st.hosts.filter((h) => h.tunnelStale !== null),
+    failing: failingSources(st),
+    fixable: st.hosts.flatMap((h) => h.containers).filter((c) => c.vulns?.fixableCritical),
     tunnels: st.hosts.filter((h) => h.tunnelConnections === 0),
     silent: st.hosts.filter((h) => h.up !== false && h.containersStale !== null),
     sites: st.routes.filter((r) => r.ok === false && !r.blocked),
@@ -245,6 +250,10 @@ function urgent(st: HoloState) {
     fresh: newLanDevices(st.lan),
   };
 }
+
+/** How many things the alerts tab is about: none, and it says all is clear. */
+const pressing = (u: ReturnType<typeof urgent>) =>
+  [u.down, u.sites, u.critical, u.warnings, u.stopped, u.ailing, u.filling, u.tunnels, u.quiet, u.silent, u.failing, u.fixable].reduce((n, l) => n + l.length, 0);
 
 const card = (tone: string, pick: string | null, title: string, sub: string) =>
   `<article class="pk-card ${tone}"${pick ? ` data-pick="${esc(pick)}" tabindex="0" role="button"` : ""}><strong>${esc(title)}</strong>${sub ? `<p>${esc(sub)}</p>` : ""}</article>`;

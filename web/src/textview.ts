@@ -4,7 +4,8 @@
 import { waitingPulls } from "../../shared/pulls.ts";
 import type { Alert, Container, HoloEvent, HoloState, LanDevice, Session } from "../../shared/types.ts";
 import { ago, duration, getLang, severityText, t, tEvent, tHostRole, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
-import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
+import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
+import { failingSources, sourceName } from "./sources.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { trendOf } from "./trends.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
@@ -141,6 +142,7 @@ export class TextView {
     }
     for (const p of waitingPulls(st)) item("warn", `<b>${pullLink(p, `${p.repo} #${p.number}`)}</b> ${esc(p.title)} · ${pullNotes(p).join(" · ")}`);
     for (const h of st.hosts.filter((x) => x.tunnelConnections === 0)) item("bad", `<b>${esc(t("tunnel"))} ${esc(h.id)}</b> ×0`);
+    for (const h of st.hosts.filter((x) => x.tunnelStale !== null)) item("warn", `<b>${esc(h.id)}</b>: ${esc(tunnelText(h))}`);
     for (const h of st.hosts.filter((x) => x.up !== false && x.containersStale !== null)) item("warn", `<b>${esc(h.id)}</b>: ${esc(staleText(h))}`);
     const down = new Set(st.hosts.filter((h) => h.up === false).map((h) => h.id));
     const stopped = st.hosts.flatMap((h) => h.containers).filter((c) => c.status !== "running" && !down.has(c.host));
@@ -161,8 +163,9 @@ export class TextView {
     if (fresh.length) {
       item("warn", `<b>${fresh.length} ${esc(t(fresh.length === 1 ? "lanNewChip" : "lanNewChipN"))}</b>: ${fresh.map((d) => `${esc(lanName(d))} <span class="tv-dim">(${esc(tWhat(d.what, d.brand))}, ${esc(d.ip)})</span>`).join(", ")}`);
     }
-    for (const [k, v] of Object.entries(st.sources)) {
-      if (!v.ok && v.error !== "not yet") item("warn", `<b>${esc(k)}</b> <span class="tv-dim">${esc(v.error ?? "")}${v.at ? ` · ${esc(t("dataFrom"))} ${esc(ago(v.at))}` : ""}</span>`);
+    for (const k of failingSources(st)) {
+      const v = st.sources[k];
+      item("warn", `<b>${esc(sourceName(k))}: ${esc(t("stale"))}</b> <span class="tv-dim">${esc(v.error ?? "")}${v.at ? ` · ${esc(t("dataFrom"))} ${esc(ago(v.at))}` : ""}</span>`);
     }
     if (!st.settings.hosts.length) item("warn", esc(t("noHostsYet")));
     return `${items.length ? `<ul class="tv-now">${items.join("")}</ul>` : `<p class="tv-ok">✓ ${esc(t("nothingPending"))}</p>`}${snoozedHtml(st.snoozed)}`;
@@ -285,7 +288,7 @@ export class TextView {
   }
 
   private lan(st: HoloState): string {
-    if (!st.lan.length) return `<p class="tv-dim">${esc(t("lanNoDevices"))}</p>`;
+    if (!st.lan.length) return `<p class="tv-dim">${esc(t(st.sources.lan.off ? "lanOff" : "lanNoDevices"))}</p>`;
     const fresh = new Set(newLanDevices(st.lan, 7 * 86400_000).map((d) => d.mac));
     const online = st.lan.filter((d) => d.online).length;
     const scheme = (port: number, cert: unknown) => (cert || [443, 5001, 8443].includes(port) ? "https" : "http");

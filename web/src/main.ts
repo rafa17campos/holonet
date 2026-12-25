@@ -1,4 +1,4 @@
-import { trimEvents } from "../../shared/events.ts";
+import { applyPatch } from "../../shared/patch.ts";
 import type { HoloPatch, HoloState, HoloTick } from "../../shared/types.ts";
 import { getLang, setHostRoles, setLang } from "./i18n.ts";
 import { Nav, isPocket, onPocketChange } from "./nav.ts";
@@ -100,28 +100,7 @@ function apply(next: HoloState): void {
 
 function patch(p: HoloPatch): void {
   if (!state) return;
-  const next: HoloState = { ...state, generatedAt: p.generatedAt };
-  if (p.sources) next.sources = p.sources;
-  if (p.hosts) {
-    const known = new Set(state.hosts.map((h) => h.id));
-    next.hosts = state.hosts.map((h) => {
-      const changed = p.hosts!.find((x) => x.id === h.id);
-      return changed ? { ...h, ...changed, containers: changed.containers ?? h.containers } : h;
-    });
-    for (const h of p.hosts) if (!known.has(h.id)) next.hosts.push({ ...h, containers: h.containers ?? [] });
-  }
-  if (p.sessions) next.sessions = p.sessions;
-  if (p.routes) next.routes = p.routes;
-  if (p.strayAlerts) next.strayAlerts = p.strayAlerts;
-  if (p.lan) next.lan = p.lan;
-  if (p.settings) next.settings = p.settings;
-  if (p.health) next.health = p.health;
-  if (p.snoozed) next.snoozed = p.snoozed;
-  if (p.pulls) next.pulls = p.pulls;
-  if (p.worktrees) next.worktrees = p.worktrees;
-  if (p.events) next.events = p.events;
-  else if (p.newEvents) next.events = trimEvents([...p.newEvents, ...state.events]);
-  apply(next);
+  apply(applyPatch(state, p));
 }
 
 function heard(): void {
