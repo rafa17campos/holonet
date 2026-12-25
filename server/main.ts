@@ -11,7 +11,7 @@ import { makePatch, stableKey } from "./patch.ts";
 import { applyHook, loadHookSessions } from "./sessions.ts";
 import { loadSettings, movesToken, saveSettings, settings, validateSettings } from "./settings.ts";
 import { notify } from "./telegram.ts";
-import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, refreshLan, refreshRoutes, refreshSessions, snapshot, snoozeNow } from "./state.ts";
+import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, viaGithub, refreshLan, refreshRoutes, refreshSessions, snapshot, snoozeNow } from "./state.ts";
 import { refreshPrs, refreshPulls } from "./github.ts";
 import { closeJob, jobs, launch, settleJobs } from "./jobs.ts";
 import { JobError, launcherReady } from "./launcher.ts";
@@ -109,7 +109,7 @@ const hostName = (req: IncomingMessage) =>
     .replace(/:\d+$/, "");
 
 /** Names that always reach the server, whatever the settings say (so a bad save cannot lock you out). */
-const alwaysAllowed = (name: string) => name === "localhost" || name === "127.0.0.1" || name === CONFIG.listenHost.toLowerCase();
+const alwaysAllowed = (name: string) => name === "localhost" || name === "127.0.0.1" || name === CONFIG.listenHost.toLowerCase() || CONFIG.allowedHosts.includes(name);
 
 /**
  * True when the Host header names this server: anything else gets 421, so a
@@ -560,8 +560,8 @@ loop(refreshInfra, CONFIG.refreshMs);
 loop(refreshRoutes, CONFIG.routeRefreshMs);
 loop(refreshHealth, CONFIG.healthRefreshMs);
 loop(refreshTrends, CONFIG.trendsRefreshMs, 3_000);
-loop(() => refreshPrs(currentSessions()), CONFIG.prRefreshMs, 5_000);
-loop(refreshPulls, CONFIG.pullsRefreshMs, 4_000);
+loop(() => viaGithub("sessions", () => refreshPrs(currentSessions())), CONFIG.prRefreshMs, 5_000);
+loop(() => viaGithub("pulls", refreshPulls), CONFIG.pullsRefreshMs, 4_000);
 loop(refreshWorktrees, CONFIG.worktreesRefreshMs, 20_000);
 loadLan();
 // the scan is gentle but not free: let the rest settle first

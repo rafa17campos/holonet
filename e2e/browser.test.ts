@@ -1,0 +1,112 @@
+// The page in a real browser against a real server, with a Prometheus of our
+// own to say what is up. Needs the client built (npm run build) and a browser
+// (npx playwright install chromium-headless-shell).
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { chromium, type Browser, type Page } from "playwright";
+import type { HostSettings, Settings } from "../shared/types.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "holonet-e2e-"));
+const port = 20000 + Math.floor(Math.random() * 20000);
+const url = `http://localhost:${port}`;
+const env = { PATH: process.env.PATH, HOME: dir, HOLONET_DATA_DIR: dir, HOLONET_PORT: String(port), HOLONET_HOOK_TOKEN: "hook", HOLONET_WEB_DIR: "web/dist" };
+
+/** What our Prometheus answers: a machine has a CPU, web a critical CVE with a fix. */
+let cpu: Record<string, number> = { alpha: 0.1, beta: 0.2 };
+let failing = false;
+const prometheus = createServer((req, res) => {
+  const q = new URL(req.url!, "http://x").searchParams.get("query") ?? "";
+  const sample = (metric: Record<string, string>, v: number) => ({ metric, value: [0, String(v)] });
+  const jobs = Object.entries(cpu);
+  const result =
+    q === "up" ? jobs.map(([job]) => sample({ job }, 1))
+    : q.includes("node_cpu_seconds_total") ? jobs.map(([job, v]) => sample({ job }, v))
+    : q === "wud_containers" ? [sample({ watcher: "alpha", name: "web", image_name: "acme/web", image_tag_value: "1.0", status: "running" }, 1)]
+    : q === "vulnwatch_deployment_vulnerabilities_fixable" ? [sample({ host: "alpha", container: "web", severity: "CRITICAL" }, 1)]
+    : [];
+  res.writeHead(failing ? 503 : 200, { "Content-Type": "application/json" }).end(JSON.stringify({ status: "success", data: { result } }));
+});
+
+const machine = (id: string): HostSettings => ({ id, role: { es: "", en: "" }, place: null, lanIp: null, nodeJob: id, winJob: null, ohmJob: null, wudWatcher: id === "alpha" ? id : null, diskMount: null, memNormal: null });
+let server: ReturnType<typeof spawn>;
+let browser: Browser;
+let page: Page;
+
+/** Saves settings as the page does; the server then asks everything again. */
+const save = (change: Partial<Settings>) =>
+  page.evaluate(async (over) => {
+    const now = await (await fetch("api/settings")).json();
+    const res = await fetch("api/settings", { method: "PUT", headers: { "Content-Type": "application/json", "X-Holonet-Write": "1" }, body: JSON.stringify({ ...now, ...over }) });
+    if (!res.ok) throw new Error(await res.text());
+  }, change);
+const row = (id: string, on = page) => on.locator(`.panel .body [data-pick="h:${id}"]`).first();
+
+before(async () => {
+  prometheus.listen(0, "127.0.0.1");
+  await once(prometheus, "listening");
+  execFileSync(process.execPath, ["server/auth.ts", "set-password", "alice"], { input: "correct horse", env });
+  server = spawn(process.execPath, ["server/main.ts"], { env, stdio: "ignore" });
+  browser = await chromium.launch();
+  page = await browser.newPage({ locale: "en-US" });
+  page.setDefaultTimeout(15_000);
+  for (let i = 0; !(await fetch(`${url}/healthz`).catch(() => null))?.ok; i++) {
+    assert.ok(i < 50, "the server did not start");
+    await new Promise((r) => setTimeout(r, 200));
+  }
+});
+after(async () => {
+  await browser?.close();
+  server?.kill();
+  prometheus.close();
+});
+
+test("logging in, and machines that come and go on an open page", async () => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(url);
+  await page.fill("[name=username]", "alice");
+  await page.fill("[name=password]", "correct horse");
+  await page.click(".gate form button[type=submit]");
+  await page.click(".legend .close"); // it opens by itself on the first visit
+  await page.click('[data-tab="systems"]');
+  await save({ prometheusUrl: `http://127.0.0.1:${(prometheus.address() as AddressInfo).port}`, hosts: [machine("alpha"), machine("beta")] });
+  await row("alpha").waitFor();
+  await row("beta").waitFor();
+
+  // new numbers arrive while the keyboard is on a row
+  await row("alpha").focus();
+  cpu = { alpha: 0.77, beta: 0.2 };
+  await save({ factions: { web: "probe" } }); // something the server asks again for
+  await page.locator('.panel .body [data-pick="h:alpha"]', { hasText: "77" }).first().waitFor();
+  assert.equal(await page.evaluate(() => (document.activeElement as HTMLElement).dataset.pick), "h:alpha", "the focus stays");
+
+  await save({ hosts: [machine("alpha")] });
+  await row("beta").waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("a source that fails is told, also on the phone", async () => {
+  failing = true;
+  await save({ hosts: [machine("alpha")], factions: { web: "protocol" } });
+  await page.locator(".strip .chip", { hasText: "no signal" }).waitFor();
+  const phone = await browser.newPage({ locale: "en-US", viewport: { width: 390, height: 844 }, storageState: await page.context().storageState() });
+  await phone.goto(url);
+  await phone.locator(".pk-card", { hasText: "no signal" }).waitFor();
+  await phone.locator('.pk-card[data-page="list:threats"]', { hasText: "web" }).waitFor();
+  await phone.click('[data-pk="alerts"]');
+  assert.equal(await phone.locator(".pk-calm").count(), 0);
+  if (process.env.E2E_SHOTS) {
+    await page.screenshot({ path: join(process.env.E2E_SHOTS, "desktop.png") });
+    await phone.screenshot({ path: join(process.env.E2E_SHOTS, "phone-alerts.png") });
+    await phone.click('[data-pk="home"]');
+    await phone.screenshot({ path: join(process.env.E2E_SHOTS, "phone-home.png") });
+  }
+});

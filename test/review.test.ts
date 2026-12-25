@@ -20,7 +20,7 @@ const box = (name: string, tag: string, imageId: string, update: string | null =
   host: "server1", name, image: "acme/app", tag, imageId, status: "running", faction: "jawa", stack: null, update: update ? { tag: update, kind: "minor" } : null, vulns: null,
 });
 const alert = (id: string, over: Partial<Alert> = {}): Alert => ({ id, name: "Disk", host: "server1", severity: "warning", level: "warning", state: "Alerting", summary: "9 % free", since: null, ...over });
-const server = (containers: Container[], alerts: Alert[] = []): HostState => ({ id: "server1", up: true, cpu: null, mem: null, disk: null, uptimeS: null, gpu: null, tunnelConnections: null, containers, containersStale: null, alerts });
+const server = (containers: Container[], alerts: Alert[] = []): HostState => ({ id: "server1", up: true, cpu: null, mem: null, disk: null, uptimeS: null, gpu: null, tunnelConnections: null, containers, containersStale: null, tunnelStale: null, alerts });
 
 test("noteImages: an update is another image under the same name, also a rebuild of the same tag", () => {
   assert.deepEqual(noteImages([box("web", "1.0", "a"), box("app", "local", "x")], 1000), [], "met for the first time");

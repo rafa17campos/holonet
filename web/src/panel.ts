@@ -1,7 +1,7 @@
 // HTML overlay: header, priority strip, side panel (full-screen pages on
 // phones, see showPage) with tabs and detail cards, tooltip, ticker, map controls and the legend.
 
-import type { Alert, Container, Faction, HealthItem, HoloEvent, HoloState, HostState, JobTask, LanDevice, Route, Session, Settings } from "../../shared/types.ts";
+import type { Alert, Container, Faction, HealthItem, HoloEvent, HoloState, HostState, JobTask, LanDevice, Route, Session, Settings, SourceKey } from "../../shared/types.ts";
 import { addRow, containerForm, deleteHost, hostForm, lanForm, newHost, putSettings, removeRow, setPath, settingsHtml, settlePlaces } from "./editor.ts";
 import { ago, duration, getLang, setLang, severityText, t, tEvent, tFaction, tFactionRole, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
 import { LAN_KIND_ORDER, lanName, lanTitles, newLanDevices } from "./landevices.ts";
@@ -12,6 +12,8 @@ import { containerIssues, hostIssues } from "./issues.ts";
 import { isPocket, type Move, type Nav, type Page } from "./nav.ts";
 import { heroUrl, spriteUrl } from "./portraits.ts";
 import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
+import { fill } from "./fill.ts";
+import { allAsked, failingSources, sourceName, sourceNote, sourceShort, sourceStale, sourcesOn, unasked } from "./sources.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { Search } from "./search.ts";
 import { sparkline, trendOf } from "./trends.ts";
@@ -27,9 +29,10 @@ export type Tab = "fleet" | "systems" | "threats" | "routes" | "lan" | "log";
 /** A list inside a tab that a chip can lead to; the text mode has the same ones. */
 export type ListSection = "pulls" | "worktrees" | "updates";
 type LogFilter = "all" | "sessions" | "droids" | "web";
-type SourceKey = keyof HoloState["sources"];
 
 const TABS: Tab[] = ["fleet", "systems", "threats", "routes", "lan", "log"];
+/** Where the strip leads for each source: the tab that shows its data. */
+const SOURCE_TAB: Record<SourceKey, Tab> = { prometheus: "systems", grafana: "threats", sessions: "fleet", routes: "routes", lan: "lan", github: "fleet" };
 /** Pages that lie over whatever was open instead of taking its place. */
 const DIALOGS = ["settings", "search", "legend", "digest"];
 
@@ -40,9 +43,6 @@ const shortUrl = (u: string) => u.replace(/^https?:\/\//, "");
 
 const FACTIONS: Faction[] = ["bb8", "protocol", "astromech", "probe", "trooper", "hunter", "jawa"];
 const SESSION_ORDER = { waiting: 0, busy: 1, idle: 2, offline: 3, ended: 4 } as const;
-/** A source counts as stale after this long without a good answer. */
-const STALE_AFTER: Record<SourceKey, number> = { prometheus: 90_000, grafana: 90_000, sessions: 30_000, routes: 400_000, lan: 40 * 60_000 };
-
 
 const isDown = (h: HostState) => h.up === false;
 const isStopped = (c: Container) => c.status !== "running";
@@ -251,7 +251,8 @@ export class Panel {
       document.body.classList.remove("panel-hidden");
       this.setTab(tab as Tab, true);
       if (section) this.scrollToSection(section);
-      else if (to) this.choose(this.resolve(to));
+      else if (!to) this.els.body.scrollTop = 0;
+      else this.choose(this.resolve(to));
     });
     this.els.sources.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-src]");
@@ -603,16 +604,11 @@ export class Panel {
     return (this.state?.sessions ?? []).filter((s) => s.state === "waiting");
   }
 
-  private sourceStale(st: HoloState, k: SourceKey): boolean {
-    const s = st.sources[k];
-    return !s.ok || !s.at || Date.now() - s.at > STALE_AFTER[k];
-  }
-
   render(): void {
     const st = this.state;
     this.renderSignal();
     if (!st) {
-      this.els.body.innerHTML = `<p class="empty">${esc(t("reconnecting"))}</p>`;
+      fill(this.els.body, `<p class="empty">${esc(t("reconnecting"))}</p>`);
       return;
     }
     const hosts = st.hosts;
@@ -643,18 +639,17 @@ export class Panel {
       ["lan", t("tabLan"), [[lanNew.length, "warn"]]],
       ["log", t("tabLog"), []],
     ];
-    this.els.tabs.innerHTML = tabs
+    fill(this.els.tabs, tabs
       .map(([id, label, badges]) => `<button role="tab" data-tab="${id}" aria-selected="${id === this.tab}" tabindex="${id === this.tab ? 0 : -1}" class="${id === this.tab ? "on" : ""}">${esc(label)}${badges.filter(([n]) => n).map(([n, tone]) => `<b class="${tone}">${n}</b>`).join("")}</button>`)
-      .join("");
+      .join(""));
 
-    const srcLabel: Record<SourceKey, string> = { prometheus: t("srcPrometheus"), grafana: t("srcGrafana"), sessions: t("srcSessions"), routes: t("srcRoutes"), lan: t("srcLan") };
-    this.els.sources.innerHTML = (Object.keys(st.sources) as SourceKey[])
+    fill(this.els.sources, sourcesOn(st)
       .map((k) => {
         const v = st.sources[k];
-        const bad = this.sourceStale(st, k);
-        return `<button class="src ${bad ? "bad" : "ok"}${this.source === k ? " on" : ""}" data-src="${k}" title="${esc(k)}${v.error ? `: ${esc(v.error)}` : ""}">${esc(srcLabel[k])}</button>`;
+        const bad = sourceStale(st, k);
+        return `<button class="src ${bad ? "bad" : unasked(st, k) ? "wait" : "ok"}${this.source === k ? " on" : ""}" data-src="${k}" title="${esc(k)}${v.error ? `: ${esc(v.error)}` : ""}">${esc(sourceShort(k))}</button>`;
       })
-      .join("");
+      .join(""));
 
     // the priority strip: what needs doing, most urgent first
     const chips: string[] = [];
@@ -668,6 +663,7 @@ export class Panel {
     if (critAlerts.length) chips.push(chip("bad", `<b>${critAlerts.length}</b> ${esc(t(critAlerts.length === 1 ? "critAlert" : "critAlerts"))}`, `threats|a:${critAlerts[0].host ?? ""}`));
     if (warnAlerts.length) chips.push(chip("warn", `<b>${warnAlerts.length}</b> ${esc(t(warnAlerts.length === 1 ? "warnAlert" : "warnAlerts"))}`, `threats|a:${warnAlerts[0].host ?? ""}`));
     for (const h of hosts) if (!isDown(h) && h.containersStale !== null) chips.push(chip("warn", `<b>${esc(h.id)}</b>: ${esc(t("noContainerData"))}`, `systems|h:${h.id}`));
+    for (const h of hosts) if (h.tunnelStale !== null) chips.push(chip("warn", `<b>${esc(h.id)}</b>: ${esc(t("noTunnelData"))}`, `systems|h:${h.id}`));
     if (stopped.length) chips.push(chip("warn", `<b>${stopped.length}</b> ${esc(t("stoppedShort"))}`, "systems|"));
     if (fixable.length) chips.push(chip("bad", `<b>${fixable.length}</b> ${esc(t("fixableCves"))}`, "threats|"));
     if (ailing.length) chips.push(chip(ailing[0].level === "bad" ? "bad" : "warn", `<b>${ailing.length}</b> ${esc(t("hChip"))}`, "systems|"));
@@ -679,30 +675,31 @@ export class Panel {
     if (routesBlocked.length) chips.push(chip("warn", `⛔ ${esc(t("sitesBlocked"))}`, "routes|"));
     if (updates.length) chips.push(chip("upd", `<b>${updates.length}</b> ${esc(t("updatesShort"))}`, "systems|#updates"));
     if (lanNew.length) chips.push(chip("warn", `<b>${lanNew.length}</b> ${esc(t(lanNew.length === 1 ? "lanNewChip" : "lanNewChipN"))}`, `lan|l:${lanNew[0].mac}`));
-    this.els.strip.innerHTML = (chips.length ? chips.join("") : `<span class="chip ok">✓ ${esc(t("allClear"))}</span>`) + this.digest.chip();
+    // what does not answer cannot be said to be fine
+    for (const k of failingSources(st)) chips.push(chip("warn", `<b>${esc(sourceName(k))}</b>: ${esc(t("stale"))}`, `${SOURCE_TAB[k]}|`));
+    fill(this.els.strip, (chips.length ? chips.join("") : allAsked(st) ? `<span class="chip ok">✓ ${esc(t("allClear"))}</span>` : "") + this.digest.chip());
 
     const notice = this.sourceNotice(st);
-    this.els.body.innerHTML =
-      notice +
+    fill(this.els.body, notice +
       (this.tab === "fleet" ? this.fleetHtml(st)
       : this.tab === "systems" ? this.systemsHtml(st, stopped, updates)
       : this.tab === "threats" ? this.threatsHtml(st)
       : this.tab === "routes" ? this.routesHtml(st)
       : this.tab === "lan" ? this.lanHtml(st)
-      : this.logHtml(st));
+      : this.logHtml(st)));
     this.markSelected();
 
     // the ticker: a session that needs you stays pinned there
     if (waiting.length) {
       const s = waiting[0];
       this.els.ticker.className = "ticker needs";
-      this.els.ticker.innerHTML = `<span class="pulse">!</span> «${esc(s.name)}» ${esc(t("needYou"))}${s.message ? `: ${esc(s.message)}` : ""} <em>${esc(ago(s.stateSince))}</em>`;
+      fill(this.els.ticker, `<span class="pulse">!</span> «${esc(s.name)}» ${esc(t("needYou"))}${s.message ? `: ${esc(s.message)}` : ""} <em>${esc(ago(s.stateSince))}</em>`);
     } else {
       const latest = st.events[0];
       this.els.ticker.className = "ticker";
-      this.els.ticker.innerHTML = latest
+      fill(this.els.ticker, latest
         ? `<span class="pulse">▶</span> ${esc(tEvent(latest.kind, latest.subject, latest.host, latest.detail, latest.level))} <em>${esc(ago(latest.at))}</em>`
-        : `<span class="pulse">▶</span> ${esc(t("quiet"))}`;
+        : `<span class="pulse">▶</span> ${esc(t("quiet"))}`);
     }
     this.renderDetail();
   }
@@ -720,27 +717,20 @@ export class Panel {
   /** A note at the top of the tab when the source behind it is not answering. */
   private sourceNotice(st: HoloState): string {
     const per: Record<Tab, SourceKey[]> = {
-      fleet: ["sessions"],
+      fleet: ["sessions", "github"],
       systems: ["prometheus"],
       threats: ["prometheus", "grafana"],
       routes: ["routes"],
       lan: ["lan"],
       log: [],
     };
-    const text: Record<SourceKey, string> = {
-      prometheus: t("srcStalePrometheus"),
-      grafana: t("srcStaleGrafana"),
-      sessions: t("srcStaleSessions"),
-      routes: t("srcStaleRoutes"),
-      lan: t("srcStaleLan"),
-    };
-    const keys = new Set(per[this.tab].filter((k) => this.sourceStale(st, k)));
+    const keys = new Set(per[this.tab].filter((k) => sourceStale(st, k)));
     if (this.source) keys.add(this.source);
     return [...keys]
       .map((k) => {
         const v = st.sources[k];
-        const bad = this.sourceStale(st, k);
-        return `<p class="notice ${bad ? "bad" : "ok"}"><b>${esc(k)}</b> ${bad ? esc(text[k]) : "✓"}${v.at ? ` <em>${esc(ago(v.at))}</em>` : ""}${v.error ? `<small>${esc(v.error)}</small>` : ""}</p>`;
+        const bad = sourceStale(st, k);
+        return `<p class="notice ${bad ? "bad" : "ok"}"><b>${esc(sourceName(k))}</b> ${bad ? esc(sourceNote(k)) : unasked(st, k) ? "…" : "✓"}${v.at ? ` <em>${esc(ago(v.at))}</em>` : ""}${v.error ? `<small>${esc(v.error)}</small>` : ""}</p>`;
       })
       .join("");
   }
@@ -1111,7 +1101,7 @@ export class Panel {
   }
 
   private lanHtml(st: HoloState): string {
-    if (!st.lan.length) return `<p class="empty">${esc(t("lanNoDevices"))}</p>`;
+    if (!st.lan.length) return `<p class="empty">${esc(t(st.sources.lan.off ? "lanOff" : "lanNoDevices"))}</p>`;
     const fresh = new Set(newLanDevices(st.lan, 7 * 86400_000).map((d) => d.mac));
     const online = st.lan.filter((d) => d.online);
     const offline = st.lan.filter((d) => !d.online).sort((a, b) => b.lastSeen - a.lastSeen);

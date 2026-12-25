@@ -66,6 +66,8 @@ export interface HostState {
   containers: Container[];
   /** Its WUD stopped reporting: when `containers` was last known to be true (0 = not since holonet started); null = up to date. */
   containersStale: number | null;
+  /** Its cloudflared had connections and stopped reporting: when it last did; null = fine, or no tunnel. */
+  tunnelStale: number | null;
   alerts: Alert[];
 }
 
@@ -146,8 +148,9 @@ export interface HoloEvent {
   host: HostId | null;
   subject: string;
   detail?: string;
-  /** For alert events: how bad it is. */
+  /** For alert events: how bad it is, and which one (two can share a name). */
   level?: AlertLevel;
+  id?: string;
 }
 
 /** Slow-moving things that fail quietly: backups, disks, expiring keys and certificates. */
@@ -512,7 +515,11 @@ export interface SourceStatus {
   ok: boolean;
   error: string | null;
   at: number | null;
+  /** Not configured: nothing to ask, nothing failing. */
+  off?: boolean;
 }
+
+export type SourceKey = "prometheus" | "grafana" | "sessions" | "routes" | "lan" | "github";
 
 export interface HoloState {
   generatedAt: number;
@@ -531,7 +538,7 @@ export interface HoloState {
   /** Newest first; empty without a GitHub token. */
   pulls: OpenPull[];
   worktrees: Worktree[];
-  sources: Record<"prometheus" | "grafana" | "sessions" | "routes" | "lan", SourceStatus>;
+  sources: Record<SourceKey, SourceStatus>;
 }
 
 /**
@@ -546,6 +553,8 @@ export interface HoloPatch {
   generatedAt: number;
   sources?: HoloState["sources"];
   hosts?: HostPatch[];
+  /** Every machine there is, in order, when one was added, removed or moved. */
+  hostIds?: HostId[];
   sessions?: Session[];
   routes?: Route[];
   strayAlerts?: Alert[];

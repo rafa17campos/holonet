@@ -6,7 +6,7 @@ import type { HoloPatch, HoloState, HostPatch } from "../shared/types.ts";
 /** The state without what changes on every refresh (timestamps): equal keys = nothing to send. */
 export function stableKey(state: HoloState): string {
   const { generatedAt, sources, ...rest } = state;
-  const health = Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, [v.ok, v.error]]));
+  const health = Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, [v.ok, v.error, v.off]]));
   return JSON.stringify([rest, health]);
 }
 
@@ -32,6 +32,8 @@ export function makePatch(prev: HoloState | null, next: HoloState): HoloPatch {
     }
   }
   if (hosts.length) patch.hosts = hosts;
+  const ids = next.hosts.map((h) => h.id);
+  if (!same(ids, prev.hosts.map((h) => h.id))) patch.hostIds = ids;
   if (!same(prev.sessions, next.sessions)) patch.sessions = next.sessions;
   if (!same(prev.routes, next.routes)) patch.routes = next.routes;
   if (!same(prev.strayAlerts, next.strayAlerts)) patch.strayAlerts = next.strayAlerts;

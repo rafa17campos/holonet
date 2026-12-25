@@ -31,7 +31,7 @@ export interface Digest {
   vulns: { better: number; worse: { subject: string; host: HostId | null }[] };
 }
 
-const OUTAGE: Partial<Record<EventKind, [Outage["kind"], "down" | "up"]>> = {
+export const OUTAGE: Partial<Record<EventKind, [Outage["kind"], "down" | "up"]>> = {
   host_down: ["host", "down"], host_up: ["host", "up"],
   route_down: ["route", "down"], route_up: ["route", "up"],
   tunnel_down: ["tunnel", "down"], tunnel_up: ["tunnel", "up"],
@@ -49,10 +49,17 @@ export function digest(events: HoloEvent[], from: number): Digest {
   const gone = new Map<string, Digest["gone"][number]>();
   const updates = new Map<string, Digest["updates"][number]>();
   const lan = new Map<string, Digest["lan"][number]>();
+  /** Containers first seen in this stretch: gone again, they are not news. */
+  const passing = new Set<string>();
+  const known = new Set<string>();
   const vulns = new Map<string, { subject: string; host: HostId | null; last: string }>();
   for (const e of list) {
     const key = `${e.host}/${e.subject}`;
     const outage = OUTAGE[e.kind];
+    if (e.kind.startsWith("container_")) {
+      if (e.kind === "container_new" && !known.has(key)) passing.add(key);
+      known.add(key);
+    }
     if (outage) {
       const [kind, way] = outage;
       const id = kind === "blockade" ? kind : `${kind}:${key}`;
@@ -67,10 +74,10 @@ export function digest(events: HoloEvent[], from: number): Digest {
         done.set(key, { subject: e.subject, host: e.host, project: e.detail ?? "", at: e.at, times: (done.get(key)?.times ?? 0) + 1 });
         break;
       case "alert_firing":
-        alerts.set(key, { subject: e.subject, host: e.host, level: e.level ?? "warning", at: e.at, resolved: false });
+        alerts.set(e.id ?? key, { subject: e.subject, host: e.host, level: e.level ?? "warning", at: e.at, resolved: false });
         break;
       case "alert_resolved": {
-        const a = alerts.get(key);
+        const a = alerts.get(e.id ?? key);
         if (a) a.resolved = true;
         break;
       }
@@ -90,7 +97,11 @@ export function digest(events: HoloEvent[], from: number): Digest {
       }
       case "container_gone":
         deployed.delete(key);
-        gone.set(key, { subject: e.subject, host: e.host });
+        updates.delete(key);
+        // stopped and then removed: it is gone, not down
+        outages.delete(`container:${key}`);
+        if (passing.delete(key)) known.delete(key);
+        else gone.set(key, { subject: e.subject, host: e.host });
         break;
       case "update_available":
         updates.set(key, { subject: e.subject, host: e.host, detail: e.detail ?? "" });

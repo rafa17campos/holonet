@@ -38,9 +38,12 @@ export function prQuery(prs: PullRequest[]): { query: string; list: PullRequest[
   return { query: `{ ${parts.join(" ")} }`, list };
 }
 
+/** Whether there is a token to ask with; throws when its file cannot be read. */
+export const githubOn = () => tokenNow() !== "";
 const tokenNow = () => (CONFIG.githubTokenFile ? readFileSync(CONFIG.githubTokenFile, "utf8").trim() : "");
 
-async function graphql<T>(token: string, query: string): Promise<T | undefined> {
+/** Errors next to some data are about what the token cannot see: only an answer without data fails. */
+async function graphql<T>(token: string, query: string): Promise<T> {
   const res = await fetch("https://api.github.com/graphql", {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "holonet" },
@@ -48,7 +51,9 @@ async function graphql<T>(token: string, query: string): Promise<T | undefined> 
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) throw new Error(`github ${res.status}`);
-  return ((await res.json()) as { data?: T }).data;
+  const body = (await res.json()) as { data?: T | null; errors?: { message?: string }[] };
+  if (!body.data) throw new Error(`github: ${body.errors?.[0]?.message ?? "no data"}`);
+  return body.data;
 }
 
 export async function refreshPrs(sessions: Session[]): Promise<void> {
@@ -63,7 +68,7 @@ export async function refreshPrs(sessions: Session[]): Promise<void> {
   // a PR the token cannot see comes back null, next to the ones it can
   const data = await graphql<Record<string, { pullRequest?: PrNode | null } | null>>(token, query);
   list.forEach((p, i) => {
-    const node = data?.[`p${i}`]?.pullRequest;
+    const node = data[`p${i}`]?.pullRequest;
     if (node) known.set(p.url, readPr(node));
   });
 }
@@ -107,7 +112,7 @@ export async function refreshPulls(): Promise<void> {
   const token = tokenNow();
   if (!token) return;
   const data = await graphql<OwnRepos>(token, PULLS);
-  if (data?.viewer) pulls = readPulls(data);
+  pulls = readPulls(data);
 }
 
 // --- the pull request of a branch -------------------------------------------------------
@@ -132,7 +137,7 @@ export async function branchPrs(branches: { slug: string; branch: string }[]): P
   });
   const data = await graphql<Record<string, { pullRequests: { nodes: (PrNode & { number: number; url: string; headRefOid: string })[] } } | null>>(token, `{ ${parts.join(" ")} }`);
   list.forEach(({ slug, branch }, i) => {
-    const n = data?.[`b${i}`]?.pullRequests.nodes[0];
+    const n = data[`b${i}`]?.pullRequests.nodes[0];
     if (n) out.set(`${slug}#${branch}`, { number: n.number, url: n.url, state: readPr(n).state!, head: n.headRefOid });
   });
   return out;

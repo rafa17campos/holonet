@@ -25,7 +25,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run build
+      - run: npx playwright install --with-deps chromium-headless-shell
+      - run: npm run e2e
 
   image:
     runs-on: ubuntu-latest
@@ -36,5 +37,8 @@ jobs:
       - name: The image starts and answers
         run: |
           data=$(mktemp -d) && chmod 777 "$data"
-          docker run -d --name holonet -p 127.0.0.1:8095:8095 -e HOLONET_LISTEN_HOST=0.0.0.0 -v "$data:/data" holonet:ci
+          docker run -d --name holonet -p 127.0.0.1:8095:8095 -e HOLONET_LISTEN_HOST=0.0.0.0 -e HOLONET_ALLOWED_HOSTS=holonet.example.com -v "$data:/data" holonet:ci
           curl -fsS --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1:8095/healthz || { docker logs holonet; exit 1; }
+          # a new install answers to the name of its proxy, and to no other
+          curl -fsS -o /dev/null -H 'Host: holonet.example.com' http://127.0.0.1:8095/
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: other.example.com' http://127.0.0.1:8095/)" = 421
