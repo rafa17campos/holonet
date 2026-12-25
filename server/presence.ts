@@ -54,6 +54,6 @@ export function readPresence(path: string): PresenceBook {
 }
 
 export function writePresence(path: string, book: PresenceBook): void {
-  writeFileSync(`${path}.tmp`, JSON.stringify(book));
+  writeFileSync(`${path}.tmp`, JSON.stringify(book), { mode: 0o600 });
   renameSync(`${path}.tmp`, path);
 }

@@ -50,11 +50,15 @@ test("passkeys of a database from before their address was kept stay, with none"
       id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users (name) ON DELETE CASCADE,
       key TEXT NOT NULL, counter INTEGER NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_used INTEGER
     ) STRICT;
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users (name) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, device TEXT NOT NULL, how TEXT NOT NULL
+    ) STRICT;
     INSERT INTO users (name, hash, role, created_at) VALUES ('ana', 'scrypt$x', 'owner', 1);
     INSERT INTO passkeys VALUES ('k1', 'ana', 'AAA', 3, 'Chrome', 5, 6);
     PRAGMA user_version = 2;`);
   v2.close();
   CONFIG.dataDir = old;
   assert.deepEqual({ ...db().prepare("SELECT * FROM passkeys").get() }, { id: "k1", user: "ana", key: "AAA", counter: 3, name: "Chrome", created_at: 5, last_used: 6, rp_id: null });
-  assert.equal(db().prepare("PRAGMA user_version").get()!.user_version, 3);
+  assert.equal(db().prepare("PRAGMA user_version").get()!.user_version, 4);
 });

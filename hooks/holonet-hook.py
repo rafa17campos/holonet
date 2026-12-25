@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Claude Code hook that reports session activity to holonet.
 
-Register it for SessionStart, UserPromptSubmit, Stop, Notification and
-SessionEnd. It prints nothing (UserPromptSubmit output would reach the model)
+Register it for SessionStart, UserPromptSubmit, PostToolUse, Stop, Notification
+and SessionEnd. It prints nothing (UserPromptSubmit output would reach the model)
 and never fails. Claude Code waits for a hook to exit, so the POST happens in
 a detached child: the hook itself returns in a few milliseconds even when
 holonet cannot be reached.
@@ -21,7 +21,7 @@ import sys
 import time
 import urllib.request
 
-FIELDS = ("session_id", "cwd", "hook_event_name", "prompt", "message", "notification_type")
+FIELDS = ("session_id", "cwd", "hook_event_name", "prompt", "message", "notification_type", "source")
 REGISTRY_FIELDS = ("kind", "entrypoint", "name", "nameSource", "bridgeSessionId", "version", "cwd")
 TEXT_LIMIT = 1000  # holonet shows a line of the prompt, never the whole thing
 

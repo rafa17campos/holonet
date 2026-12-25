@@ -43,6 +43,8 @@ const MIGRATIONS = [
    ) STRICT;`,
   // the address each passkey is for; the ones made before say it when they are next used
   `ALTER TABLE passkeys ADD COLUMN rp_id TEXT;`,
+  // the passkey that opened each session: without it, its sessions go too
+  `ALTER TABLE sessions ADD COLUMN passkey TEXT;`,
 ];
 
 let open: { path: string; db: DatabaseSync } | null = null;

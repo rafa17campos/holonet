@@ -15,8 +15,10 @@ function name(v: unknown): string {
   if (typeof v !== "string" || !NAME.test(v)) throw new Error("bad name in the facts");
   return v;
 }
+/** Alerts told of, worst first: their words come from outside, so there is not much room for them. */
+const MAX_ALERTS = 10;
 /** Words written by somebody else: one line, not too long. */
-const words = (v: unknown) => String(v ?? "").replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 300);
+const words = (v: unknown) => String(v ?? "").replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 function list(v: unknown, max: number): Facts[] {
   if (!Array.isArray(v) || v.length > max || v.some((x) => typeof x !== "object" || x === null)) throw new Error("bad list in the facts");
   return v as Facts[];
@@ -29,7 +31,7 @@ function lines(kind: Kind, f: Facts): string[] {
   if (kind === "alert") {
     const alerts = list(f.alerts, 30);
     if (!alerts.length) throw new Error("no alerts");
-    return [`machine: ${name(f.host)}`, ...alerts.map((a) => `alert: [${name(a.level)}] ${words(a.name)}${a.summary ? `: ${words(a.summary)}` : ""}`)];
+    return [`machine: ${name(f.host)}`, ...alerts.slice(0, MAX_ALERTS).map((a) => `alert: [${name(a.level)}] ${words(a.name)}${a.summary ? `: ${words(a.summary)}` : ""}`), ...(alerts.length > MAX_ALERTS ? [`and ${alerts.length - MAX_ALERTS} more alerts`] : [])];
   }
   if (kind === "container") {
     return [

@@ -406,6 +406,7 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): void {
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": CSP,
     "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
     Vary: "Accept-Encoding",
     ...(gzip ? { "Content-Encoding": "gzip" } : {}),
   });

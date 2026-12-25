@@ -199,7 +199,7 @@ function digestTranscript(path: string): Digest {
   const tail = parseLines(readSlice(path, Math.max(0, st.size - TAIL), Math.min(TAIL, st.size)));
   for (const r of tail) {
     if (r.type === "last-prompt" && typeof r.lastPrompt === "string") lastPrompt = r.lastPrompt;
-    if (r.type === "pr-link" && typeof r.prUrl === "string") {
+    if (r.type === "pr-link" && typeof r.prUrl === "string" && r.prUrl.startsWith("https://github.com/")) {
       pr = { number: Number(r.prNumber), url: r.prUrl, repo: String(r.prRepository ?? "") };
     }
   }
@@ -337,6 +337,8 @@ interface HookEvent {
   prompt: string | null;
   message: string | null;
   notification_type: string | null;
+  /** Of a SessionStart: startup, resume, clear or compact. */
+  source: string | null;
 }
 
 interface HookRegistry {
@@ -388,6 +390,7 @@ export function parseHookBody(raw: unknown): HookReport | string {
       prompt: text(ev.prompt, 2000),
       message: text(ev.message, 1000),
       notification_type: text(ev.notification_type, 60),
+      source: text(ev.source, 20),
     },
     registry:
       reg && typeof reg === "object"
@@ -416,6 +419,16 @@ export function notificationState(type: string | null, message: string | null): 
   return "waiting";
 }
 
+/** Whoever has the hook token could make up sessions without end: the oldest of a machine makes room. */
+const MAX_PER_HOST = 200;
+function makeRoom(host: string): void {
+  const own = [...hookSessions.values()].filter((s) => s.host === host).sort((a, b) => a.lastEventAt - b.lastEventAt);
+  for (const s of own.slice(0, Math.max(0, own.length - MAX_PER_HOST + 1))) {
+    hookSessions.delete(s.key);
+    persist({ key: s.key, gone: true });
+  }
+}
+
 /** Applies one hook report. Returns an error string for bad input. */
 export function applyHook(raw: unknown, now = Date.now()): string | null {
   const report = parseHookBody(raw);
@@ -425,6 +438,7 @@ export function applyHook(raw: unknown, now = Date.now()): string | null {
   const prev = hookSessions.get(key);
   // Hooks post in the background, so a report can overtake an older one.
   if (prev?.lastSentAt && report.sentAt && report.sentAt < prev.lastSentAt) return null;
+  if (!prev) makeRoom(host);
   const s: HookSession = prev ?? {
     key,
     host,
@@ -460,7 +474,20 @@ export function applyHook(raw: unknown, now = Date.now()): string | null {
   };
   switch (ev.hook_event_name) {
     case "SessionStart":
-      setState("idle");
+      // compacting is part of the job at hand, not the start of anything
+      if (ev.source !== "compact" || !prev) setState("idle");
+      break;
+    case "PostToolUse":
+      // You answered: it is at work again. One of a helper left running after
+      // the end of the turn does not make the session busy.
+      if (prev && s.state !== "waiting") {
+        // too many to write each one down
+        s.lastEventAt = now;
+        if (report.sentAt) s.lastSentAt = Math.max(s.lastSentAt ?? 0, report.sentAt);
+        return null;
+      }
+      s.message = null;
+      setState("busy");
       break;
     case "UserPromptSubmit":
       s.lastPrompt = clip(tidyPrompt(ev.prompt ?? null), 240);

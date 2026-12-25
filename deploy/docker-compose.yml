@@ -13,8 +13,13 @@ services:
     network_mode: host
     user: "1000:1000"
     env_file: .env
+    # it writes in /data only, and needs nothing from the system
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 100
     environment:
-      HOLONET_CLAUDE_DIRS: /claude,/claude-rc
+      HOLONET_CLAUDE_DIRS: /claude${HOLONET_CLAUDE_HOST_DIR_2:+,/claude-2}
       HOLONET_PROC_DIR: /host/proc
       HOLONET_GRAFANA_TOKEN_FILE: /run/secrets/grafana.token
       HOLONET_VULNWATCH_TOKEN_FILE: /run/secrets/vulnwatch.token
@@ -26,17 +31,19 @@ services:
     volumes:
       - ${HOME}/docker/holonet/data:/data
       # session registries and transcripts only, never the credentials
-      - ${HOME}/.claude/sessions:/claude/sessions:ro
-      - ${HOME}/.claude/projects:/claude/projects:ro
-      - ${HOME}/.claude-rc/sessions:/claude-rc/sessions:ro
-      - ${HOME}/.claude-rc/projects:/claude-rc/projects:ro
+      - ${HOLONET_CLAUDE_HOST_DIR:-${HOME}/.claude}/sessions:/claude/sessions:ro
+      - ${HOLONET_CLAUDE_HOST_DIR:-${HOME}/.claude}/projects:/claude/projects:ro
+      # a second config dir, if there is one (without it, the first one again, unread)
+      - ${HOLONET_CLAUDE_HOST_DIR_2:-${HOLONET_CLAUDE_HOST_DIR:-${HOME}/.claude}}/sessions:/claude-2/sessions:ro
+      - ${HOLONET_CLAUDE_HOST_DIR_2:-${HOLONET_CLAUDE_HOST_DIR:-${HOME}/.claude}}/projects:/claude-2/projects:ro
       # to tell live sessions from stale registry files. Note: this also lets
       # the container (uid 1000) read environ/cmdline of every uid-1000
       # process on the host (and, where AppArmor does not stop it, their files
       # through /proc/<pid>/root); the server only reads /proc/<pid>/stat.
       - /proc:/host/proc:ro
-      # a Grafana service account token (read alerts), path in .env
-      - ${HOLONET_GRAFANA_TOKEN_HOST_FILE}:/run/secrets/grafana.token:ro
+      # a Grafana service account token (read alerts), path in .env; left
+      # unset, alerts are off
+      - ${HOLONET_GRAFANA_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/grafana.token:ro
       # optional vulnwatch API tokens: read (CVE details) and VEX ("not
       # applicable" marks); left unset, the CVE list is off or read-only
       - ${HOLONET_VULNWATCH_TOKEN_HOST_FILE:-/dev/null}:/run/secrets/vulnwatch.token:ro
