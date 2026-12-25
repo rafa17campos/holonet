@@ -187,12 +187,12 @@ export function deviceName(ua: string): string {
   return [browser, system].filter(Boolean).join(" · ");
 }
 
-function openSession(req: IncomingMessage, res: ServerResponse, user: User, how: Session["how"]): void {
+function openSession(req: IncomingMessage, res: ServerResponse, user: User, how: Session["how"], passkey: string | null = null): void {
   const now = Date.now();
   for (const s of sessionsOf(user.name)) if (!alive(s, user, now)) dropSession(s.id);
   const token = randomBytes(32).toString("base64url");
   const device = deviceName(String(req.headers["user-agent"] ?? ""));
-  db().prepare("INSERT INTO sessions (id, user, created_at, last_seen, device, how) VALUES (?, ?, ?, ?, ?, ?)").run(digest(token), user.name, now, now, device, how);
+  db().prepare("INSERT INTO sessions (id, user, created_at, last_seen, device, how, passkey) VALUES (?, ?, ?, ?, ?, ?, ?)").run(digest(token), user.name, now, now, device, how, passkey);
   res.setHeader("Set-Cookie", cookie(token, LIFE[user.role].idle / 1000));
   audit(user.name, "login", { how, device });
 }
@@ -270,7 +270,7 @@ export function passkeyLogin(body: Record<string, unknown>, site: Site, req: Inc
     return null;
   }
   passkeyUsed(found.passkey.id, counter, site);
-  openSession(req, res, found.user, "passkey");
+  openSession(req, res, found.user, "passkey", found.passkey.id);
   return found.user.name;
 }
 
@@ -401,13 +401,14 @@ export function inviteDevice(who: Who, proof: unknown, site: Site): { code: stri
   return newInvite(who.user);
 }
 
-/** Takes a passkey away, confirmed with any of them (that one too). */
+/** Takes a passkey away, confirmed with any of them (that one too), and closes the sessions it opened, except the one asking. */
 export function removePasskey(who: Who, id: unknown, proof: unknown, site: Site): boolean {
   if (!confirmed(who, `remove:${String(id)}`, proof, site)) return false;
   const gone = passkeysOf(who.user).find((p) => short(p.id) === id);
   if (!gone) return false;
   db().prepare("DELETE FROM passkeys WHERE id = ?").run(gone.id);
-  audit(who.user, "passkey_removed", { device: gone.name });
+  const closed = Number(db().prepare("DELETE FROM sessions WHERE passkey = ? AND id <> ?").run(gone.id, who.session).changes);
+  audit(who.user, "passkey_removed", { device: gone.name, sessions: closed });
   notify(`Holonet: passkey removed from ${who.user} (${gone.name}).`);
   return true;
 }

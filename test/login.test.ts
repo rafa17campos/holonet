@@ -175,6 +175,9 @@ test("with a passkey, others are added and removed from the web; the session alo
   assert.equal((await start(web, used(phone, await challengeFor({ for: "launch", task: web }), { counter: 13 }))).status, 503, "confirmed, but no launcher here");
   assert.deepEqual(((await (await call("GET", "/api/jobs", { cookie: owner })).json()) as { jobs: unknown[] }).jobs, []);
 
+  // a session of the phone, opened with its passkey
+  const onPhone = cookieOf(await passkeyLogin(used(phone, await loginChallenge(), { counter: 14 })));
+  assert.equal((await call("GET", "/api/account", { cookie: onPhone })).status, 200);
   const [first, second] = await keys();
   await call("POST", "/api/account/forget", { cookie: owner, body: { passkey: first } });
   assert.equal((await remove(first)).status, 403);
@@ -182,6 +185,7 @@ test("with a passkey, others are added and removed from the web; the session alo
   assert.deepEqual(await keys(), [first, second]);
   assert.equal((await remove(first, used(laptop, await challengeFor({ for: "remove", passkey: first })))).status, 200);
   assert.deepEqual(await keys(), [second]);
+  assert.equal((await call("GET", "/api/account", { cookie: onPhone })).status, 401, "its sessions go with it");
   assert.equal((await passkeyLogin(used(phone, await loginChallenge(), { counter: 20 }))).status, 401, "removed");
 });
 

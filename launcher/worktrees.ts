@@ -28,8 +28,21 @@ export interface FoundWorktree {
 const run = promisify(execFile);
 const OPTIONS = { timeout: 60_000, maxBuffer: 32 * 1024 * 1024 };
 // no locks: a session may be using git in there right now
-const git = async (dir: string, ...args: string[]) =>
-  (await run("git", ["-C", dir, "-c", "core.fsmonitor=false", ...args], { ...OPTIONS, env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } })).stdout;
+const git = async (dir: string, ...args: string[]) => gitWith({}, dir, ...args);
+const gitWith = async (env: Record<string, string>, dir: string, ...args: string[]) =>
+  (await run("git", ["-C", dir, "-c", "core.fsmonitor=false", ...args], { ...OPTIONS, env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", ...env } })).stdout;
+
+/**
+ * `git status` runs the filters (git-lfs and the like) of the repository's own
+ * config to compare files. Only looking must not run anything: they are blanked,
+ * and at worst a file counts as changed. As variables, since a name can have "=".
+ */
+export async function withoutFilters(dir: string): Promise<Record<string, string>> {
+  const names = await git(dir, "config", "--name-only", "-z", "--get-regexp", "^filter\\.").catch(() => ""); // none: it fails
+  const keys = [...new Set(names.split("\0").filter(Boolean).map((k) => k.slice(0, k.lastIndexOf("."))))];
+  const pairs = keys.flatMap((k) => [[`${k}.clean`, ""], [`${k}.process`, ""], [`${k}.required`, "false"]]);
+  return Object.fromEntries([["GIT_CONFIG_COUNT", String(pairs.length)], ...pairs.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])]);
+}
 
 const isDir = (path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 
@@ -90,7 +103,7 @@ async function inRepo(repo: string): Promise<FoundWorktree[]> {
   const slug = await git(repo, "remote", "get-url", "origin").then(slugOf, () => null);
   const out: FoundWorktree[] = [];
   for (const w of there) {
-    const status = await git(w.worktree, "status", "--porcelain", "-z");
+    const status = await gitWith(await withoutFilters(w.worktree), w.worktree, "status", "--porcelain", "-z");
     const own = await git(w.worktree, "rev-list", "--count", "HEAD", "--not", "--remotes", ...(main?.HEAD ? [main.HEAD] : []));
     const { mb, at } = await measure(w.worktree);
     out.push({

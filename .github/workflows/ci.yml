@@ -37,7 +37,7 @@ jobs:
       - name: The image starts and answers
         run: |
           data=$(mktemp -d) && chmod 777 "$data"
-          docker run -d --name holonet -p 127.0.0.1:8095:8095 -e HOLONET_LISTEN_HOST=0.0.0.0 -e HOLONET_ALLOWED_HOSTS=holonet.example.com -v "$data:/data" holonet:ci
+          docker run -d --name holonet --init --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 100 -p 127.0.0.1:8095:8095 -e HOLONET_LISTEN_HOST=0.0.0.0 -e HOLONET_ALLOWED_HOSTS=holonet.example.com -v "$data:/data" holonet:ci
           curl -fsS --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1:8095/healthz || { docker logs holonet; exit 1; }
           # a new install answers to the name of its proxy, and to no other
           curl -fsS -o /dev/null -H 'Host: holonet.example.com' http://127.0.0.1:8095/

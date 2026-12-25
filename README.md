@@ -86,7 +86,8 @@ Remote Control is on, and its pull request.
 
 ## Quick start
 
-You need Docker, a Prometheus that scrapes your machines (node_exporter or
+You need Docker with Compose, Node 26 (the deploy script runs the checks and
+the tests before it builds the image), a Prometheus that scrapes your machines (node_exporter or
 windows_exporter, and [WUD](https://getwud.github.io/wud/) for the
 containers), a Grafana for the alerts, and a reverse proxy with https in front.
 
@@ -244,7 +245,7 @@ Passwords need 8 characters or more and are stored as scrypt hashes in
 passkeys. A login gives an HttpOnly, Secure, SameSite=Strict cookie: owners
 stay in for 30 days since their last visit (180 at most), agents for 12 hours.
 Sessions survive restarts (only their hashes are kept); a new password
-closes all of them. After 5 failed passwords every attempt waits 2, 4, 8…
+closes all of them, and removing a passkey closes the ones it opened. After 5 failed passwords every attempt waits 2, 4, 8…
 seconds (up to 15 minutes); passkeys still work. Logins, failures, saves and
 marks go to the audit log.
 
@@ -276,7 +277,8 @@ What keeps it in bounds:
   for that very task: an open browser or a stolen password is not enough;
 - the page names the thing, holonet looks up the facts and the launcher checks
   their shape and writes the prompt from a template: **no free text** goes in.
-  Alert texts do come from outside, and are marked as data in the prompt;
+  Alert texts do come from outside: they are marked as data in the prompt, cut
+  to 120 characters each, and only the ten worst go in;
 - sessions run with `--permission-mode manual` unless you choose another, never
   with the default of the machine. Manual asks for nearly every command; with
   `LAUNCHER_PERMISSION_MODE=auto` in `launcher.env` a classifier lets the safe
@@ -484,7 +486,8 @@ through a temporary file and a rename. The old `events.json` and
 `hook-sessions.json` are imported once and renamed `*.migrated`.
 
 The container mounts the host's `/proc` read-only to tell live sessions from
-stale registry files. That also exposes the environment and command line of every
+stale registry files. Its own filesystem is read-only except for the data
+folder, and it has no capabilities. The mount also exposes the environment and command line of every
 uid-1000 process to the container; the server only reads `/proc/<pid>/stat`.
 
 Make it listen on a private address only (`HOLONET_LISTEN_HOST`, a Tailscale
@@ -505,6 +508,7 @@ Linux / macOS:
 ```json
 {
   "hooks": {
+    "PostToolUse":      [{ "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/holonet-hook.py", "timeout": 5 }] }],
     "SessionStart":     [{ "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/holonet-hook.py", "timeout": 5 }] }],
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/holonet-hook.py", "timeout": 5 }] }],
     "Notification":     [{ "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/holonet-hook.py", "timeout": 5 }] }],
@@ -518,7 +522,12 @@ To update the hook on a Windows machine where it is already installed, run
 `hooks/update-windows-hook.ps1 -Url https://your-holonet` there (it embeds the
 current hook, saves the URL file, keeps a `.bak` and times a test call).
 
-Windows: the same five events, with this command:
+`PostToolUse` is what tells that a session went back to work after you
+answered it; without it, it shows as waiting until its turn ends. It runs after
+every tool, which Python does not feel and PowerShell does: leave it out on
+Windows if it slows the sessions down.
+
+Windows: the same events, with this command:
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File C:/Users/<you>/.claude/hooks/holonet-hook.ps1
@@ -526,7 +535,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:/Users/<you>/.claude/hooks
 
 Each hook sends the event name, session id, working directory, the prompt
 (`UserPromptSubmit`, cut to 1000 characters) or notification text and type,
-and the session's registry entry (which tells whether Remote Control is on).
+and the session's registry entry (which tells whether Remote Control is on). At most 200 sessions are kept per machine.
 The POST runs in a detached process, so the hook returns at once even when
 holonet cannot be reached. A `sentAt` stamp lets the server drop a report that
 arrives after a newer one. Notifications of type `idle_prompt` ("waiting for

@@ -16,6 +16,8 @@ const subjectOf = (task: JobTask) => (task.kind === "container" ? `${task.host}/
 
 const about = (c: Container) => ({ host: c.host, name: c.name, image: c.image, tag: c.tag, update: c.update?.tag ?? null });
 
+const WORST = { critical: 0, warning: 1, info: 2 } as const;
+
 /** What is known about it right now, or null when there is nothing to do any more. */
 export async function factsOf(task: JobTask, st: HoloState, cves = vulnDetails): Promise<Record<string, unknown> | null> {
   if (task.kind === "updates") {
@@ -24,7 +26,7 @@ export async function factsOf(task: JobTask, st: HoloState, cves = vulnDetails):
   }
   const host = st.hosts.find((h) => h.id === task.host);
   if (task.kind === "alert") {
-    const alerts = (host?.alerts ?? []).filter((a) => a.state === "Alerting").slice(0, 30).map((a) => ({ name: a.name, level: a.level, summary: a.summary }));
+    const alerts = (host?.alerts ?? []).filter((a) => a.state === "Alerting").sort((a, b) => WORST[a.level] - WORST[b.level]).slice(0, 30).map((a) => ({ name: a.name, level: a.level, summary: a.summary }));
     return alerts.length ? { host: task.host, alerts } : null;
   }
   const c = host?.containers.find((x) => x.name === task.name);

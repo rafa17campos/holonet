@@ -3,7 +3,7 @@
 // that goes through a temporary file and a rename, so a crash never leaves a
 // half-written file. A torn last line (power cut mid-append) is skipped.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export class Journal<T> {
@@ -15,6 +15,8 @@ export class Journal<T> {
     this.path = path;
     this.maxBytes = maxBytes;
     this.size = existsSync(path) ? statSync(path).size : 0;
+    // names of machines, sites and devices: nobody else's business
+    if (this.exists) chmodSync(path, 0o600);
   }
 
   get exists(): boolean {
@@ -39,7 +41,7 @@ export class Journal<T> {
   append(item: T): void {
     const line = `${JSON.stringify(item)}\n`;
     mkdirSync(dirname(this.path), { recursive: true });
-    appendFileSync(this.path, line);
+    appendFileSync(this.path, line, { mode: 0o600 });
     this.size += Buffer.byteLength(line);
   }
 
@@ -53,7 +55,7 @@ export class Journal<T> {
     const text = items.map((i) => `${JSON.stringify(i)}\n`).join("");
     mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;
-    writeFileSync(tmp, text);
+    writeFileSync(tmp, text, { mode: 0o600 });
     renameSync(tmp, this.path);
     this.size = Buffer.byteLength(text);
   }

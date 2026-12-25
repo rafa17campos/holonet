@@ -1,6 +1,7 @@
 // Canvas renderer for the galaxy map: the home base with its rooms, the distant
 // planets, hyperspace lanes, the Outer Rim gate and every unit on them.
 
+import { seats } from "./seats.ts";
 import type { Alert, Container, Faction, HoloState, HostState, LanDevice, Place, Route, Session } from "../../shared/types.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { NEBULA, nebulaArt, roomArt, windowArt, type RoomTheme } from "./rooms.ts";
@@ -1363,54 +1364,16 @@ export class Scene {
     // most recently used first: that is the one you are likely to go back to
     const free = [...rest.filter((s) => s.state === "idle" && !seated(s)), ...rest.filter(seated), ...rest.filter((s) => s.state === "ended")];
     const all = [...workers, ...free];
-    const maxCols = Math.max(1, Math.floor(box.w / (170 * this.ts)));
-    const head = workers.length && free.length ? 15 : 0;
-
-    /** Rows of each column at scale z, or null when they do not fit. */
-    const place = (z: number, cols: number): { x: number; y: number; h: number }[] | null => {
-      const colW = box.w / cols;
-      const out: { x: number; y: number; h: number }[] = [];
-      let col = 0;
-      let y = 0;
-      for (let i = 0; i < all.length; i++) {
-        const h = (i < workers.length ? 42 : 31) * z;
-        if (i === workers.length) y += head * z;
-        if (y + h > box.h + 0.5) {
-          if (++col >= cols) return null;
-          y = 0;
-        }
-        out.push({ x: box.x + col * colW, y: box.y + y, h });
-        y += h;
-      }
-      return out;
-    };
-    let z = this.ts;
-    let cols = 1;
-    let spots: ReturnType<typeof place> = null;
-    search: for (cols = 1; cols <= maxCols; cols++) {
-      for (const f of [1, 0.9, 0.8, 0.7]) {
-        z = this.ts * f;
-        spots = place(z, cols);
-        if (spots) break search;
-      }
-    }
-    let shown = all.length;
-    if (!spots) {
-      // too many: as many as fit, the rest are counted
-      cols = maxCols;
-      const rows = Math.max(1, Math.floor(box.h / (31 * z)));
-      shown = Math.min(all.length, Math.max(1, rows * cols - 1));
-      spots = all.map((_, i) => ({ x: box.x + Math.floor(i / rows) * (box.w / cols), y: box.y + (i % rows) * 31 * z, h: 31 * z }));
-    }
+    const { z, cols, shown, seats: spots } = seats(box, workers.length, free.length, this.ts);
     const colW = Math.min(box.w / cols, 430 * this.ts);
 
-    if (!workers.length && !free.length) return;
-    if (head && shown === all.length) {
+    if (!all.length) return;
+    if (workers.length && shown > workers.length) {
       const s = spots[workers.length];
       this.label(`${t("freePilots")} · ${free.length}`, s.x + 2, s.y - 4 * z, "rgba(151,162,182,0.9)", 9, "left", 800);
     }
     all.slice(0, shown).forEach((s, i) => {
-      const at = spots![i];
+      const at = spots[i];
       const desk = i < workers.length;
       const target = { x: at.x + 13.5 * z, y: at.y + at.h - (desk ? 5 : 2) * z };
       const p = this.walk(s.id, box, target, dt);
@@ -1419,8 +1382,8 @@ export class Scene {
       else this.drawFree(s, at.x, at.y, colW - 8, at.h, time, first + i, p.arrived, seated(s));
       if (!p.arrived) this.drawWalker(s, p.x, p.y, time, first + i, p.flip);
     });
-    if (shown < all.length) {
-      const at = spots[shown];
+    const at = spots[shown];
+    if (at) {
       this.label(`+${all.length - shown} ${t("more")}`, at.x + 6, at.y + at.h / 2 + 4, HOLO, 11, "left", 800);
     }
   }

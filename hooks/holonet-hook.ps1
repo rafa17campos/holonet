@@ -41,7 +41,7 @@ try {
         sentAt   = $sentAt
         event    = @{ session_id = $hookEvent.session_id; cwd = $hookEvent.cwd; hook_event_name = $hookEvent.hook_event_name;
                       prompt = (Clip $hookEvent.prompt); message = (Clip $hookEvent.message);
-                      notification_type = $hookEvent.notification_type }
+                      notification_type = $hookEvent.notification_type; source = $hookEvent.source }
         registry = $registry
     } | ConvertTo-Json -Depth 4 -Compress
 
