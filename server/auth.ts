@@ -23,6 +23,7 @@ import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "nod
 import type { Account, PasskeyHere, Role } from "../shared/types.ts";
 import { db, transaction } from "./db.ts";
 import { challenge, checkNew, checkUse, type Passkey, type Site, type Purpose } from "./passkeys.ts";
+import { readSources, sourcesKey, type TokenSources } from "./settings.ts";
 import { readTask, taskKey } from "./tasks.ts";
 import { notify } from "./telegram.ts";
 
@@ -213,11 +214,13 @@ export async function login(name: string, password: string, req: IncomingMessage
     return { ok: false, status: 400, error: "user and password" };
   }
   const user = findUser(name.toLowerCase().trim());
+  // Counted as a failure before checking it, which takes a while: attempts sent
+  // all at once must not all get in before the first one fails.
+  // 5 free tries, then 2, 4, 8… seconds, up to 15 minutes, for everyone
+  failures++;
+  if (failures >= 5) lockedUntil = Date.now() + Math.min(15 * 60, 2 ** (failures - 4)) * 1000;
   const good = await verify(password, user?.hash ?? DUMMY);
   if (!user || !good) {
-    failures++;
-    // 5 free tries, then 2, 4, 8… seconds, up to 15 minutes, for everyone
-    if (failures >= 5) lockedUntil = Date.now() + Math.min(15 * 60, 2 ** (failures - 4)) * 1000;
     audit(null, "login_failed", { user: String(name).slice(0, 32) });
     return { ok: false, status: 401, error: "wrong user or password" };
   }
@@ -249,11 +252,21 @@ function findPasskey(id: unknown): { user: User; passkey: Passkey } | null {
 /** After checkUse said yes, which proves the address too. */
 const passkeyUsed = (id: string, counter: number, site: Site) => db().prepare("UPDATE passkeys SET counter = ?, last_used = ?, rp_id = ? WHERE id = ?").run(counter, Date.now(), site.rpId, id);
 
+/** Passkey logins that fail are not slowed down, so only so many a minute are written down. */
+const FAILURES_LOGGED = 20;
+let failedPasskeys = { since: 0, count: 0 };
+function auditFailedPasskey(user: string | null): void {
+  const now = Date.now();
+  if (now - failedPasskeys.since > 60_000) failedPasskeys = { since: now, count: 0 };
+  if (++failedPasskeys.count > FAILURES_LOGGED) return;
+  audit(null, "login_failed", { how: "passkey", ...(user ? { user } : {}), ...(failedPasskeys.count === FAILURES_LOGGED ? { more: "not logged for a minute" } : {}) });
+}
+
 export function passkeyLogin(body: Record<string, unknown>, site: Site, req: IncomingMessage, res: ServerResponse): string | null {
   const found = findPasskey(body.id);
   const counter = checkUse(body, found?.passkey, site);
   if (counter === null || !found) {
-    audit(null, "login_failed", { how: "passkey", ...(found ? { user: found.user.name } : {}) });
+    auditFailedPasskey(found?.user.name ?? null);
     return null;
   }
   passkeyUsed(found.passkey.id, counter, site);
@@ -345,6 +358,10 @@ function actionOf(body: Record<string, unknown>): Purpose | null {
     const task = readTask(body.task);
     return task && `launch:${taskKey(task)}`;
   }
+  if (body.for === "sources") {
+    const sources = readSources(body.sources);
+    return sources && `sources:${sourcesKey(sources)}`;
+  }
   return body.for === "remove" && typeof body.passkey === "string" && body.passkey.length <= 32 ? `remove:${body.passkey}` : null;
 }
 
@@ -373,6 +390,9 @@ export function confirmed(who: Who, action: Purpose, proof: unknown, site: Site)
   passkeyUsed(mine.id, counter, site);
   return true;
 }
+
+/** Sending stored tokens to other addresses, confirmed for those very addresses. */
+export const sourcesConfirmed = (who: Who, sources: TokenSources, proof: unknown, site: Site) => confirmed(who, `sources:${sourcesKey(sources)}`, proof, site);
 
 /** A code to add a passkey on another device, for who proves to have one already. */
 export function inviteDevice(who: Who, proof: unknown, site: Site): { code: string; expires: number } | null {

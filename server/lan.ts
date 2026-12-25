@@ -341,7 +341,7 @@ async function ssdpSearch(waitMs: number): Promise<Map<string, UpnpInfo>> {
   const out = new Map<string, UpnpInfo>();
   await pool([...locations], 8, async ([ip, { location, server }]) => {
     const u: UpnpInfo = { server, friendlyName: null, manufacturer: null, model: null };
-    if (location && location.startsWith("http") && new URL(location).hostname === ip) {
+    if (location?.startsWith("http") && URL.parse(location)?.hostname === ip) {
       try {
         const xml = (await httpGet(location, 2500)).body;
         const tag = (t: string) => xml.match(new RegExp(`<${t}>([^<]{1,120})</${t}>`, "i"))?.[1]?.trim() ?? null;
@@ -397,7 +397,10 @@ async function netbiosNames(ips: string[], waitMs: number): Promise<Map<string, 
 
 // --- web and SSH fingerprints -------------------------------------------------------------
 
-function httpGet(url: string, timeoutMs: number): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string; cert: string | null }> {
+// Any device can answer anything here, or never finish: every probe has a size
+// limit and a deadline for the whole of it, not only for the silences.
+
+export function httpGet(url: string, timeoutMs: number): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string; cert: string | null }> {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const req = (u.protocol === "https:" ? httpsRequest : httpRequest)(
@@ -419,6 +422,8 @@ function httpGet(url: string, timeoutMs: number): Promise<{ status: number; head
         res.on("close", finish);
       },
     );
+    const deadline = setTimeout(() => req.destroy(new Error("timeout")), timeoutMs * 2);
+    req.on("close", () => clearTimeout(deadline));
     req.on("timeout", () => req.destroy(new Error("timeout")));
     req.on("error", reject);
     req.end();
@@ -443,36 +448,44 @@ async function webInfo(ip: string, port: number): Promise<LanPort["web"]> {
   }
 }
 
-function sshBanner(ip: string): Promise<string | null> {
+/** RFC 4253: 255 characters at most, maybe after a few lines of something else. */
+const BANNER_MAX = 1024;
+
+export function sshBanner(ip: string, port = 22, timeoutMs = 2000): Promise<string | null> {
   return new Promise((resolve) => {
-    const s = connect({ host: ip, port: 22 });
+    const s = connect({ host: ip, port });
     let data = "";
+    const deadline = setTimeout(() => done(null), timeoutMs);
     const done = (v: string | null) => {
+      clearTimeout(deadline);
       s.destroy();
       resolve(v);
     };
-    s.setTimeout(2000, () => done(null));
     s.on("data", (c) => {
-      data += c.toString("latin1");
+      data += c.toString("latin1", 0, BANNER_MAX);
       if (data.includes("\n")) done(clean(data.split("\n")[0], 80));
+      else if (data.length >= BANNER_MAX) done(null);
     });
     s.on("error", () => done(null));
+    s.on("close", () => done(null));
   });
 }
 
 /** The certificate of a TLS port that is not a web server (or did not answer HTTP). */
-function tlsCert(ip: string, port: number): Promise<string | null> {
+export function tlsCert(ip: string, port: number, timeoutMs = 2000): Promise<string | null> {
   return new Promise((resolve) => {
-    const s = tlsConnect({ host: ip, port, rejectUnauthorized: false, timeout: 2000 }, () => {
+    const done = (v: string | null) => {
+      clearTimeout(deadline);
+      s.destroy();
+      resolve(v);
+    };
+    const s = tlsConnect({ host: ip, port, rejectUnauthorized: false }, () => {
       const c = s.getPeerCertificate();
-      s.destroy();
-      resolve(c?.subject ? [c.subject.CN, c.subject.O].filter(Boolean).join(" · ") || null : null);
+      done(c?.subject ? [c.subject.CN, c.subject.O].filter(Boolean).join(" · ") || null : null);
     });
-    s.on("error", () => resolve(null));
-    s.on("timeout", () => {
-      s.destroy();
-      resolve(null);
-    });
+    const deadline = setTimeout(() => done(null), timeoutMs);
+    s.on("error", () => done(null));
+    s.on("close", () => done(null));
   });
 }
 

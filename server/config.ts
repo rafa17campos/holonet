@@ -25,7 +25,8 @@ export const CONFIG = {
   /** Socket of the launcher (launcher/main.ts), which opens Claude sessions; without it there is no button. */
   launcherSocket: env.HOLONET_LAUNCHER_SOCKET ?? "",
   /** Bearer token the hooks on other machines send. */
-  hookToken: env.HOLONET_HOOK_TOKEN ?? "",
+  // "change-me" was in the example file: anybody can read it there, so it opens nothing
+  hookToken: env.HOLONET_HOOK_TOKEN?.startsWith("change-me") ? "" : (env.HOLONET_HOOK_TOKEN ?? ""),
   /** Claude Code config dirs whose sessions/ registry is read. */
   claudeDirs: list(env.HOLONET_CLAUDE_DIRS, [`${env.HOME}/.claude`, `${env.HOME}/.claude-rc`]),
   /** /proc of the machine the registries belong to (mounted at /host/proc in Docker). */

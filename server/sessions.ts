@@ -357,7 +357,8 @@ export interface HookReport {
 }
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
-const ID_RE = /^[A-Za-z0-9._-]{1,100}$/;
+// not starting with a dash: it ends up after "claude --resume"
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 /** A string field, cut to max; anything else becomes null. */
 function text(value: unknown, max: number): string | null {

@@ -142,6 +142,38 @@ function cidr(v: unknown): string {
   return s;
 }
 
+/** The sources that get a stored token, and the files with the tokens. */
+const TOKEN_FILES = {
+  grafanaUrl: [CONFIG.grafanaTokenFile],
+  vulnwatchUrl: [CONFIG.vulnwatchTokenFile, CONFIG.vulnwatchVexTokenFile],
+  homeAssistantUrl: [CONFIG.haTokenFile],
+};
+export type TokenSources = Pick<Settings, keyof typeof TOKEN_FILES>;
+const TOKEN_SOURCES = Object.keys(TOKEN_FILES) as (keyof TokenSources)[];
+
+const hasToken = (path: string): boolean => {
+  try {
+    return path !== "" && readFileSync(path, "utf8").trim() !== "";
+  } catch {
+    return false;
+  }
+};
+
+/** Would this save send a stored token to an address it does not go to now? */
+export const movesToken = (next: Settings): boolean => TOKEN_SOURCES.some((k) => next[k] !== "" && next[k] !== current[k] && TOKEN_FILES[k].some(hasToken));
+
+/** The addresses that get tokens, written the way they are saved; null when they are not valid. */
+export function readSources(raw: unknown): TokenSources | null {
+  try {
+    const o = obj(raw, "sources");
+    return Object.fromEntries(TOKEN_SOURCES.map((k) => [k, url(o[k], k, true)])) as unknown as TokenSources;
+  } catch (err) {
+    if (err instanceof Invalid) return null;
+    throw err;
+  }
+}
+export const sourcesKey = (s: TokenSources): string => JSON.stringify(TOKEN_SOURCES.map((k) => s[k]));
+
 export function validateSettings(raw: unknown): Settings | string {
   try {
     const o = obj(raw, "settings");

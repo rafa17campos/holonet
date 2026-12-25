@@ -100,7 +100,9 @@ docker exec -it holonet node server/auth.ts set-password <user>
 ```
 
 Open it at its https address, log in, and fill in the sources and the
-machines in **Settings (⚙)**. Everything else (CVEs, pull requests, LAN,
+machines in **Settings (⚙)**. Add a passkey first (see [Accounts](#accounts)):
+the addresses that get a stored token (Grafana's, for one) are only saved with
+it. Everything else (CVEs, pull requests, LAN,
 Telegram, the launcher) is optional and stays off until it is set up.
 
 ## Data sources
@@ -177,6 +179,9 @@ code ships with none of it; a new install starts empty.
   host and an `X-Holonet-Write` header, which no other site can send without
   a CORS preflight the server never answers) and from an owner, see
   Accounts.
+- A save that would send a stored token (Grafana's, vulnwatch's, Home
+  Assistant's) to another address is confirmed with a passkey, for those very
+  addresses, and told on Telegram if that is set up.
 - `localhost`, `127.0.0.1` and the listen address are always accepted, and a
   save that would shut out the name you are using is refused, so a mistake in
   the accepted names cannot lock you out.
@@ -221,7 +226,8 @@ says which address each is for; one made by an older version says it after its
 next use. The same place lists the devices logged in and closes them.
 
 With `HOLONET_TELEGRAM_HOST_FILE` (a file with `TG_BOT_TOKEN=` and
-`TG_CHAT_ID=` lines, and `TG_TOPIC_ID=` for a topic of a group) every passkey added or removed is told on Telegram.
+`TG_CHAT_ID=` lines, and `TG_TOPIC_ID=` for a topic of a group) every passkey added or removed and every
+change of the addresses that get stored tokens is told on Telegram.
 
 Passwords need 8 characters or more and are stored as scrypt hashes in
 `holonet.db` (mode 600) in the data folder, with the public half of the
@@ -457,8 +463,8 @@ tokens (`HOLONET_VULNWATCH_TOKEN_HOST_FILE`,
 `HOLONET_VULNWATCH_VEX_TOKEN_HOST_FILE`; left unset they mount `/dev/null`,
 which turns the CVE list off or read-only), and a GitHub token
 (`HOLONET_GITHUB_TOKEN_HOST_FILE`), which only ever goes to api.github.com. holonet sends the others to the
-Grafana and vulnwatch URLs in the settings, which is one more reason settings
-saves need an owner. Compaction goes
+Grafana and vulnwatch URLs in the settings, which is why settings
+saves need an owner, and changing those URLs a passkey. Compaction goes
 through a temporary file and a rename. The old `events.json` and
 `hook-sessions.json` are imported once and renamed `*.migrated`.
 

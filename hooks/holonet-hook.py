@@ -84,9 +84,16 @@ def build_request():
     )
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the token along to wherever a redirect points."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def send(request) -> None:
     try:
-        urllib.request.urlopen(request, timeout=5).close()
+        urllib.request.build_opener(NoRedirect).open(request, timeout=5).close()
     except Exception:
         pass
 

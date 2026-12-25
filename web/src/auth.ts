@@ -1,7 +1,7 @@
 // Logging in: nothing is shown without a session. With a passkey (fingerprint,
 // face, device PIN) where the browser has them, or user and password.
 
-import type { Account, Job, JobTask, PasskeyHere, Role } from "../../shared/types.ts";
+import type { Account, Job, JobTask, PasskeyHere, Role, Settings } from "../../shared/types.ts";
 import { getLang, t } from "./i18n.ts";
 
 const esc = (s: unknown) =>
@@ -95,7 +95,9 @@ async function usePasskey(o: LoginOptions & { allow?: string[] }) {
 export type NotConfirmed = "unconfirmed" | "noPasskey";
 
 /** Has an action signed with a passkey. */
-async function prove(action: { for: "invite" } | { for: "remove"; passkey: string } | { for: "launch"; task: JobTask }): Promise<{ proof: unknown } | NotConfirmed> {
+export async function prove(
+  action: { for: "invite" } | { for: "remove"; passkey: string } | { for: "launch"; task: JobTask } | { for: "sources"; sources: Pick<Settings, "grafanaUrl" | "vulnwatchUrl" | "homeAssistantUrl"> },
+): Promise<{ proof: unknown } | NotConfirmed> {
   try {
     const asked = await post("api/passkey/confirm/options", action);
     if (asked.status === 401) startOver();
