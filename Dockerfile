@@ -9,6 +9,10 @@ COPY web ./web
 RUN npx vite build web
 
 FROM node:26.14.0-alpine3.23
+# Pick up Alpine security fixes released after the base image, and drop npm:
+# the server has no dependencies, and npm's bundled packages only add findings.
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 WORKDIR /app
 ENV NODE_ENV=production HOLONET_WEB_DIR=/app/web/dist HOLONET_DATA_DIR=/data
 COPY --chown=1000:1000 package.json ./
