@@ -11,7 +11,7 @@ import { makePatch, stableKey } from "./patch.ts";
 import { applyHook, loadHookSessions } from "./sessions.ts";
 import { loadSettings, movesToken, saveSettings, settings, validateSettings } from "./settings.ts";
 import { notify } from "./telegram.ts";
-import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, viaGithub, refreshLan, refreshRoutes, refreshSessions, snapshot, snoozeNow } from "./state.ts";
+import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, viaGithub, refreshLan, refreshPlans, refreshRoutes, refreshSessions, snapshot, snoozeNow } from "./state.ts";
 import { refreshPrs, refreshPulls } from "./github.ts";
 import { closeJob, jobs, launch, settleJobs } from "./jobs.ts";
 import { JobError, launcherReady } from "./launcher.ts";
@@ -21,7 +21,6 @@ import { VulnError, mark, markRequest, unmark, vulnDetails } from "./vulns.ts";
 import { account, accountsExist, addChallenge, addPasskey, audit, confirmChallenge, deviceName, forget, inviteDevice, login, loginChallenge, logout, passkeyHere, passkeyLogin, removePasskey, renewCookie, sourcesConfirmed, whoIs, type Who } from "./auth.ts";
 import { backupDb } from "./db.ts";
 import type { Site } from "./passkeys.ts";
-import { refreshQuotas } from "./quotas.ts";
 import { refreshWorktrees } from "./worktrees.ts";
 
 const MIME: Record<string, string> = {
@@ -565,7 +564,7 @@ loop(refreshTrends, CONFIG.trendsRefreshMs, 3_000);
 loop(() => viaGithub("sessions", () => refreshPrs(currentSessions())), CONFIG.prRefreshMs, 5_000);
 loop(() => viaGithub("pulls", refreshPulls), CONFIG.pullsRefreshMs, 4_000);
 loop(refreshWorktrees, CONFIG.worktreesRefreshMs, 20_000);
-loop(refreshQuotas, CONFIG.quotasRefreshMs, 6_000);
+loop(refreshPlans, CONFIG.quotasRefreshMs, 6_000);
 loadLan();
 // the scan is gentle but not free: let the rest settle first
 loop(refreshLan, CONFIG.lanRefreshMs, 10_000);

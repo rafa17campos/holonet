@@ -11,11 +11,11 @@ export const quotaName = (q: Quota, l?: QuotaLimit) => `${NAME[q.tool]}${l?.scop
 /** "5 h", "week"; anything else by its length. */
 export const quotaWindow = (l: QuotaLimit) => (l.hours === 168 ? t("quotaWeek") : l.hours > 48 ? `${Math.round(l.hours / 24)} d` : `${Math.round(l.hours)} h`);
 /** Rounded down: 0 % is really none, and 100 % is all of it. */
-export const quotaLeft = (l: QuotaLimit) => `${Math.floor(l.left * 100 + 1e-6)}%`;
+export const quotaLeft = (l: QuotaLimit) => (l.left === null ? t("quotaRenewed") : `${Math.floor(l.left * 100 + 1e-6)}%`);
 const untilReset = (l: QuotaLimit) => Math.max(0, (l.resetsAt! - Date.now()) / 1000);
 export const quotaReset = (l: QuotaLimit) => (l.resetsAt ? t("quotaResets").replace("{d}", duration(untilReset(l))) : "");
 /** Why the numbers cannot be trusted, and from when they are. */
-export const quotaError = (q: Quota) => (q.error ? `${t("quotaNoAnswer")}${q.at ? ` · ${t("dataFrom")} ${ago(q.at)}` : ""}` : "");
+export const quotaError = (q: Quota) => (q.error ? `${t("quotaNoAnswer")}${q.at && q.limits.some((l) => l.left !== null) ? ` · ${t("dataFrom")} ${ago(q.at)}` : ""}` : "");
 
 /** "Codex · week: 8% left", one for each limit running out. */
 export const lowQuotaTexts = (st: HoloState): { title: string; note: string }[] =>
@@ -30,8 +30,8 @@ export function quotaPaceText(l: QuotaLimit): string {
 /** The mark on the bar is where an even pace would have it: short of the mark, it is going too fast. */
 const bar = (l: QuotaLimit) => {
   const pace = quotaPace(l, Date.now());
-  const title = [quotaPaceText(l), quotaReset(l)].filter(Boolean).join(" · ");
-  return `<div class="bar" title="${esc(title)}"><span>${esc(quotaWindow(l))}</span><i style="--v:${l.left}${pace === null ? "" : `;--p:${pace.toFixed(2)}`}" class="${quotaLevel(l.left)}${pace === null ? "" : " pace"}"></i><em>${quotaLeft(l)}</em></div>`;
+  const title = [l.left === null ? quotaLeft(l) : "", quotaPaceText(l), quotaReset(l)].filter(Boolean).join(" · ");
+  return `<div class="bar" title="${esc(title)}"><span>${esc(quotaWindow(l))}</span><i style="--v:${l.left ?? 0}${pace === null ? "" : `;--p:${pace.toFixed(2)}`}" class="${quotaLevel(l.left)}${pace === null ? "" : " pace"}"></i><em>${l.left === null ? "↻" : quotaLeft(l)}</em></div>`;
 };
 
 /** A line for each tool, or for each group of models with limits of its own. */

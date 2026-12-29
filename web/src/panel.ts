@@ -33,7 +33,7 @@ type LogFilter = "all" | "sessions" | "droids" | "web";
 
 const TABS: Tab[] = ["fleet", "systems", "threats", "routes", "lan", "log"];
 /** Where the strip leads for each source: the tab that shows its data. */
-const SOURCE_TAB: Record<SourceKey, Tab> = { prometheus: "systems", grafana: "threats", sessions: "fleet", routes: "routes", lan: "lan", github: "fleet" };
+const SOURCE_TAB: Record<SourceKey, Tab> = { prometheus: "systems", grafana: "threats", sessions: "fleet", routes: "routes", lan: "lan", github: "fleet", quotas: "fleet" };
 /** Pages that lie over whatever was open instead of taking its place. */
 const DIALOGS = ["settings", "search", "legend", "digest"];
 
@@ -745,7 +745,7 @@ export class Panel {
   /** A note at the top of the tab when the source behind it is not answering. */
   private sourceNotice(st: HoloState): string {
     const per: Record<Tab, SourceKey[]> = {
-      fleet: ["sessions", "github"],
+      fleet: ["sessions", "github", "quotas"],
       systems: ["prometheus"],
       threats: ["prometheus", "grafana"],
       routes: ["routes"],

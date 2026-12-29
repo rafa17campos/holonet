@@ -128,6 +128,7 @@ const state = (over: Partial<HoloState> = {}): HoloState => ({
     routes: { ok: true, error: null, at: 1 },
     lan: { ok: true, error: null, at: 1 },
     github: { ok: true, error: null, at: null, off: true },
+    quotas: { ok: true, error: null, at: null, off: true },
   },
   ...over,
 });

@@ -321,13 +321,17 @@ With the launcher running and `LAUNCHER_QUOTAS=claude,codex,agy` in
 it is not in the PATH), the **Fleet** tab, the phone's home and the text mode
 show how much is left of each plan's 5-hour and weekly limits and when they
 start again. The mark on each bar is where spending evenly until then would have
-it: a bar that falls short of its mark is being used too fast. From 10 % left on there is a chip about it.
+it: a bar that falls short of its mark is being used too fast. From 10 % left on
+there is a chip about it. The launcher reads its file, and its own code, only
+when it starts: after changing one or updating holonet,
+`systemctl --user restart holonet-launcher` (the open sessions go on).
 
 Every 5 minutes the launcher runs each program and asks it, without sending any
 prompt: it uses none of the quota, and holonet never sees a credential. The
 interfaces are not documented (`get_usage` of Claude Code, `account/rateLimits/read`
 of Codex's app server, `agy usage --json`), so an update may break one: its row
-then says it is not answering and from when the last numbers are.
+then says it is not answering and from when the last numbers are, and there is
+a chip if it goes on for more than a few minutes.
 
 ## CVEs and "not applicable"
 

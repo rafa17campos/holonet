@@ -7,7 +7,7 @@ import type { Quota, QuotaLimit } from "./types.ts";
 export const QUOTA_ENTRYPOINT = "holonet-quota";
 
 /** Orange from a quarter left, red (and worth a chip) from a tenth. */
-export const quotaLevel = (left: number): "" | "warn" | "crit" => (left <= 0.1 ? "crit" : left <= 0.25 ? "warn" : "");
+export const quotaLevel = (left: number | null): "" | "warn" | "crit" => (left === null ? "" : left <= 0.1 ? "crit" : left <= 0.25 ? "warn" : "");
 
 /** What would be left by now, spending the same every hour until it starts again; null when that is not known. */
 export const quotaPace = (l: QuotaLimit, now: number): number | null => (l.resetsAt === null ? null : Math.min(1, Math.max(0, (l.resetsAt - now) / (l.hours * 3600_000))));

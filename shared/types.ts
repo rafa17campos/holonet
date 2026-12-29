@@ -500,8 +500,8 @@ export interface QuotaLimit {
   scope: string | null;
   /** Length of its window. */
   hours: number;
-  /** 0 to 1. */
-  left: number;
+  /** 0 to 1; null when its window started again after it was read. */
+  left: number | null;
   resetsAt: number | null;
 }
 
@@ -541,7 +541,7 @@ export interface SourceStatus {
   off?: boolean;
 }
 
-export type SourceKey = "prometheus" | "grafana" | "sessions" | "routes" | "lan" | "github";
+export type SourceKey = "prometheus" | "grafana" | "sessions" | "routes" | "lan" | "github" | "quotas";
 
 export interface HoloState {
   generatedAt: number;

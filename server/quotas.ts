@@ -15,18 +15,29 @@ export function mergeQuotas(prev: Quota[], found: FoundQuota[], now: number): Qu
   });
 }
 
-export async function refreshQuotas(): Promise<void> {
+/** Failing for less than this is told on its row only: the next try may be good. One that never answered does not get it. */
+const PATIENCE_MS = 12 * 60_000;
+
+/** "codex: not logged in", for each tool with nothing recent to show. */
+export const silentTools = (list: Quota[], now: number): string[] => list.filter((q) => q.error && now - (q.at ?? -Infinity) > PATIENCE_MS).map((q) => `${q.tool}: ${q.error}`);
+
+/** Which tools do not answer; null when there is nobody to ask. Throws if the launcher does not answer. */
+export async function refreshQuotas(): Promise<string[] | null> {
   if (!launcherReady()) {
     known = [];
-    return;
+    return null;
   }
   try {
-    known = mergeQuotas(known, (await ask("/quotas")).quotas as FoundQuota[], Date.now());
+    const now = Date.now();
+    known = mergeQuotas(known, (await ask("/quotas")).quotas as FoundQuota[], now);
+    return known.length ? silentTools(known, now) : null;
   } catch (err) {
-    known = known.map((q) => ({ ...q, error: (err as Error).message }));
-    throw err;
+    const error = (err as Error).message === "not found" ? "the launcher is older than holonet: restart it" : (err as Error).message;
+    known = known.map((q) => ({ ...q, error }));
+    throw new Error(error);
   }
 }
 
-/** A window that has started again since it was read says nothing any more. */
-export const quotaList = (now = Date.now(), list = known): Quota[] => list.map((q) => ({ ...q, limits: q.limits.filter((l) => l.resetsAt === null || l.resetsAt > now) }));
+/** What a window had left says nothing once it has started again. */
+export const quotaList = (now = Date.now(), list = known): Quota[] =>
+  list.map((q) => ({ ...q, limits: q.limits.map((l) => (l.resetsAt !== null && l.resetsAt <= now ? { ...l, left: null, resetsAt: null } : l)) }));

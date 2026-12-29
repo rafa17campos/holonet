@@ -17,7 +17,7 @@ import type { HostSettings, LanDevice, Settings } from "../shared/types.ts";
 const dir = mkdtempSync(join(tmpdir(), "holonet-e2e-"));
 const port = 20000 + Math.floor(Math.random() * 20000);
 const url = `http://localhost:${port}`;
-const env = { PATH: process.env.PATH, HOME: dir, HOLONET_DATA_DIR: dir, HOLONET_PORT: String(port), HOLONET_HOOK_TOKEN: "hook", HOLONET_WEB_DIR: "web/dist" };
+const env = { PATH: process.env.PATH, HOME: dir, HOLONET_DATA_DIR: dir, HOLONET_PORT: String(port), HOLONET_HOOK_TOKEN: "hook", HOLONET_WEB_DIR: "web/dist", HOLONET_LAUNCHER_SOCKET: join(dir, "launcher.sock") };
 
 /** What our Prometheus answers: a machine has a CPU, web a critical CVE with a fix. */
 let cpu: Record<string, number> = { alpha: 0.1, beta: 0.2 };
@@ -33,6 +33,12 @@ const prometheus = createServer((req, res) => {
     : q === "vulnwatch_deployment_vulnerabilities_fixable" ? [sample({ host: "alpha", container: "web", severity: "CRITICAL" }, 1)]
     : [];
   res.writeHead(failing ? 503 : 200, { "Content-Type": "application/json" }).end(JSON.stringify({ status: "success", data: { result } }));
+});
+
+/** A launcher that only knows of quotas: one about to run out, one that never answered. */
+const launcher = createServer((req, res) => {
+  const quotas = [{ tool: "claude", limits: [{ scope: null, hours: 5, left: 0.08, resetsAt: Date.now() + 3600_000 }, { scope: null, hours: 168, left: 0.6, resetsAt: Date.now() + 84 * 3600_000 }] }, { tool: "codex", error: "please log in" }];
+  res.writeHead(req.url === "/quotas" ? 200 : 404).end(JSON.stringify(req.url === "/quotas" ? { quotas } : { error: "not found" }));
 });
 
 const machine = (id: string): HostSettings => ({ id, role: { es: "", en: "" }, place: null, lanIp: null, nodeJob: id, winJob: null, ohmJob: null, wudWatcher: id === "alpha" ? id : null, diskMount: null, memNormal: null });
@@ -58,6 +64,8 @@ before(async () => {
   const seen = [device("00:00:5e:00:53:01", "192.0.2.11", ["Workbench"]), device("00:00:5e:00:53:02", "192.0.2.12", []),
     device("00:00:5e:00:53:03", "192.0.2.13", ["DESKTOP-AB12CD3"], { what: "spotify_speaker", kind: "speaker" })];
   writeFileSync(join(dir, "lan.jsonl"), seen.map((d) => `${JSON.stringify(d)}\n`).join(""));
+  launcher.listen(join(dir, "launcher.sock"));
+  await once(launcher, "listening");
   prometheus.listen(0, "127.0.0.1");
   await once(prometheus, "listening");
   execFileSync(process.execPath, ["server/auth.ts", "set-password", "alice"], { input: "correct horse", env });
@@ -74,6 +82,7 @@ after(async () => {
   await browser?.close();
   server?.kill();
   prometheus.close();
+  launcher.close();
 });
 
 test("logging in, and machines that come and go on an open page", async () => {
@@ -167,13 +176,33 @@ test("text mode: the focus survives new data and links; a form is never of anoth
   assert.equal(await card.isVisible(), false);
 });
 
+test("what is left of the plans: a chip that leads there, bars with their mark, and who does not answer", async () => {
+  await page.goto(url);
+  await page.locator(".strip .chip", { hasText: "Quotas: no signal" }).waitFor();
+  await page.locator(".strip .chip", { hasText: "Claude · 5 h: 8% left" }).click();
+  const list = page.locator(".panel .quotas");
+  await list.waitFor();
+  assert.deepEqual(await list.locator(".bar em").allTextContents(), ["8%", "60%"]);
+  assert.deepEqual(await list.locator(".bar i").evaluateAll((els) => els.map((e) => [e.className, (e as HTMLElement).style.getPropertyValue("--p")])), [["crit pace", "0.20"], [" pace", "0.50"]]);
+  assert.match(await list.locator(".quota-err").innerText(), /Codex.*not answering/s);
+  const phone = await browser.newPage({ locale: "en-US", viewport: { width: 390, height: 844 }, storageState: await page.context().storageState() });
+  await phone.goto(url);
+  await phone.locator(".pk-card", { hasText: "Claude · 5 h: 8% left" }).waitFor();
+  await phone.locator(".pocket .quotas").waitFor();
+  await phone.close();
+  await page.click(".btn.view");
+  await page.locator("#tv-now", { hasText: "8% left" }).waitFor();
+  await page.locator("#tv-quotas tr", { hasText: "please log in" }).waitFor();
+  await page.click(".btn.view");
+});
+
 test("a source that fails is told, also on the phone", async () => {
   failing = true;
   await save({ hosts: [machine("alpha")], factions: { web: "protocol" } });
-  await page.locator(".strip .chip", { hasText: "no signal" }).waitFor();
+  await page.locator(".strip .chip", { hasText: "Prometheus: no signal" }).waitFor();
   const phone = await browser.newPage({ locale: "en-US", viewport: { width: 390, height: 844 }, storageState: await page.context().storageState() });
   await phone.goto(url);
-  await phone.locator(".pk-card", { hasText: "no signal" }).waitFor();
+  await phone.locator(".pk-card", { hasText: "Prometheus: no signal" }).waitFor();
   await phone.locator('.pk-card[data-page="list:threats"]', { hasText: "web" }).waitFor();
   await phone.click('[data-pk="alerts"]');
   assert.equal(await phone.locator(".pk-calm").count(), 0);

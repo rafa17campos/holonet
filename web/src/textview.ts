@@ -286,11 +286,11 @@ export class TextView {
 
   private quotas(st: HoloState): string {
     if (!st.quotas.length) return "";
-    const tone = (left: number) => ({ "": "", warn: "warn", crit: "bad" })[quotaLevel(left)];
+    const tone = (left: number | null) => ({ "": "", warn: "warn", crit: "bad" })[quotaLevel(left)];
     return this.table(
       [t("colName"), t("quotaTitle"), t("colNotes")],
       st.quotas.flatMap((q) => [
-        ...q.limits.map((l) => [`<b>${esc(quotaName(q, l))}</b>`, `${esc(quotaWindow(l))}: <span class="tv-g ${tone(l.left)}">${quotaLeft(l)}</span>`, `<span class="tv-dim">${esc([quotaPaceText(l), quotaReset(l)].filter(Boolean).join(" · "))}</span>`]),
+        ...q.limits.map((l) => [`<b>${esc(quotaName(q, l))}</b>`, `${esc(quotaWindow(l))}: <span class="tv-g ${tone(l.left)}">${esc(quotaLeft(l))}</span>`, `<span class="tv-dim">${esc([quotaPaceText(l), quotaReset(l)].filter(Boolean).join(" · "))}</span>`]),
         ...(q.error ? [[`<b>${esc(quotaName(q))}</b>`, `<span class="tv-warn">${esc(quotaError(q))}</span>`, `<span class="tv-dim">${esc(q.error)}</span>`]] : []),
       ]),
     );

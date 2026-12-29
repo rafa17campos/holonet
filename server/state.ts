@@ -18,7 +18,7 @@ import { collectHealth } from "./health.ts";
 import { githubOn, openPulls, withPrStates } from "./github.ts";
 import { noteImages } from "./images.ts";
 import { dropSpent, snooze, snoozes, withSnoozes } from "./snooze.ts";
-import { quotaList } from "./quotas.ts";
+import { quotaList, refreshQuotas } from "./quotas.ts";
 import { collectRoutes } from "./routes.ts";
 import { collectHookSessions, collectRegistrySessions } from "./sessions.ts";
 import { worktreeList } from "./worktrees.ts";
@@ -49,6 +49,7 @@ const sources: HoloState["sources"] = {
   routes: { ok: false, error: "not yet", at: null },
   lan: { ok: false, error: "not yet", at: null },
   github: { ok: false, error: "not yet", at: null },
+  quotas: { ok: false, error: "not yet", at: null },
 };
 const off = (): SourceStatus => ({ ok: true, error: null, at: null, off: true });
 let primed = { infra: false, routes: false, sessions: false, alerts: false };
@@ -308,6 +309,16 @@ export async function viaGithub(part: string, ask: () => Promise<void>): Promise
   }
   const [error] = githubErrors.values();
   sources.github = error ? fail(error, sources.github) : ok();
+}
+
+/** What is left of the plans of the AI tools. */
+export async function refreshPlans(): Promise<void> {
+  try {
+    const silent = await refreshQuotas();
+    sources.quotas = silent === null ? off() : silent.length ? partial(silent.join("; ")) : ok();
+  } catch (err) {
+    sources.quotas = fail(err, sources.quotas);
+  }
 }
 
 /**
