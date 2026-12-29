@@ -703,7 +703,7 @@ const WINDOWS_NAME = /^(DESKTOP|LAPTOP)-[A-Z0-9]{7}$/;
  * What all the scans together say. A phone announces Google's services only at
  * times: once is enough. And the Spotify app makes a PC look like a speaker.
  */
-function hinted(d: LanDevice): LanDevice {
+export function hinted(d: LanDevice): LanDevice {
   if (d.what === "private_mac" && has(d.past?.services, ANDROID)) return { ...d, what: "android" };
   const speaker = d.what === "spotify_speaker";
   if ((speaker || VAGUE.has(d.what)) && has(d.past?.names, WINDOWS_NAME)) return { ...d, what: "windows_pc", kind: "pc" };
@@ -741,13 +741,14 @@ export function mergeLan(prev: LanDevice[], found: LanDevice[], now: number): { 
   const devices: LanDevice[] = [];
   for (const d of found) {
     const old = byMac.get(d.mac);
-    if (!old) fresh.push(d);
+    const known = { ...hinted(recall(d, old)), firstSeen: old?.firstSeen ?? now, lastSeen: now, online: true };
+    if (!old) fresh.push(known);
     seen.add(d.mac);
-    devices.push({ ...hinted(recall(d, old)), firstSeen: old?.firstSeen ?? now, lastSeen: now, online: true });
+    devices.push(known);
   }
   for (const d of prev) {
     if (seen.has(d.mac) || now - d.lastSeen > LAN_FORGET_MS) continue;
-    devices.push({ ...hinted(d), online: false });
+    devices.push({ ...d, online: false });
   }
   return { devices: sortLan(devices), fresh };
 }

@@ -88,6 +88,10 @@ export class Panel {
   textMode = localStorage.getItem("holonet.view") === "text";
   /** The card being edited (its pick key) and the settings window: both work on `draft`. */
   private editKey: string | null = null;
+  /** The draft as it was when the card's form opened. */
+  private draftBase = "";
+  /** The row of the text page the open card came from. */
+  private cardRow: string | null = null;
   private settingsOpen = false;
   private draft: Settings | null = null;
   /** CVEs of the container card, with "not applicable" marks (OpenVEX, kept by vulnwatch). */
@@ -191,7 +195,13 @@ export class Panel {
       this.textMode = !this.textMode;
       localStorage.setItem("holonet.view", this.textMode ? "text" : "map");
       this.renderStatic();
-      this.renderDetail();
+      // a card is of the view it was opened in, unless there is something half written in it
+      if (!this.editKey) {
+        this.selected = null;
+        this.cardRow = null;
+        cb.onSelect(null);
+      }
+      this.render();
       cb.onTextMode(this.textMode);
     });
     this.els.legend.addEventListener("click", (e) => {
@@ -335,6 +345,8 @@ export class Panel {
       if (pick) this.nav.open(pickKey(pick));
       return;
     }
+    // the map has already moved to the new one
+    if (!this.leaveForm(pick)) return this.cb.onSelect(this.selected);
     this.selected = pick;
     if (pick) {
       const tab = this.tabFor(pick);
@@ -363,6 +375,7 @@ export class Panel {
     const pick = this.resolve(key);
     if (!pick) return;
     if (isPocket()) return this.nav.page === "search" ? this.nav.replace(key) : this.nav.open(key);
+    if (!this.leaveForm(pick)) return;
     if (this.textMode) document.querySelector<HTMLButtonElement>(".hud-top .view")?.click();
     const tab = this.tabFor(pick);
     if (tab) this.setTab(tab, false);
@@ -374,16 +387,23 @@ export class Panel {
   /** A row was chosen in the panel. */
   private choose(pick: Pick | null): void {
     if (isPocket()) return pick ? this.nav.open(pickKey(pick)) : this.nav.back();
+    if (!this.leaveForm(pick)) return;
     if (!pick || !this.selected || pickKey(pick) !== pickKey(this.selected)) this.vulns.reset();
-    const before = this.selected;
     this.selected = pick;
     this.cb.onSelect(pick);
     this.render();
     if (pick) this.els.detail.scrollTop = 0;
     if (!this.textMode) return;
-    // the card is far from its row in the page: take the keyboard there and back
-    if (pick) this.els.detail.querySelector<HTMLElement>(".close")?.focus();
-    else if (before) document.querySelector<HTMLElement>(`.textview [data-pick="${CSS.escape(pickKey(before))}"]`)?.focus({ preventScroll: true });
+    // the card is far from its row in the page: take the keyboard there and
+    // back, also after following a link in the card to something without a row
+    const row = (key: string) => document.querySelector<HTMLElement>(`.textview [data-pick="${CSS.escape(key)}"]`);
+    if (pick) {
+      if (row(pickKey(pick))) this.cardRow = pickKey(pick);
+      this.els.detail.querySelector<HTMLElement>(".close")?.focus();
+    } else {
+      if (this.cardRow) row(this.cardRow)?.focus({ preventScroll: true });
+      this.cardRow = null;
+    }
   }
 
   private setTab(tab: Tab, byUser: boolean): void {
@@ -764,9 +784,19 @@ export class Panel {
   private startEditing(key: string): void {
     if (!this.state) return;
     this.draft = structuredClone(this.state.settings);
+    this.draftBase = JSON.stringify(this.draft);
     this.editKey = key;
     this.renderDetail(true);
     this.els.detail.querySelector<HTMLElement>("[data-form] input, [data-form] select")?.focus();
+  }
+
+  /** Before showing something else: closes the form of the card, asking first if it has changes. False = stay. */
+  private leaveForm(next: Pick | null): boolean {
+    if (!this.editKey || (next && pickKey(next) === this.editKey)) return true;
+    if (this.draft && JSON.stringify(this.draft) !== this.draftBase && !confirm(t("discardConfirm"))) return false;
+    this.editKey = null;
+    if (!this.settingsOpen) this.draft = null;
+    return true;
   }
 
   private stopEditing(): void {
@@ -866,6 +896,7 @@ export class Panel {
         else this.stopEditing();
       } else if (target.closest("[data-reload-draft]") && this.state) {
         this.draft = structuredClone(this.state.settings);
+        this.draftBase = JSON.stringify(this.draft);
         this.redrawDraft();
       } else if (target.closest("[data-forget]")) {
         delete this.draft.lanLabels[target.closest<HTMLElement>("[data-forget]")!.dataset.forget!];
@@ -876,6 +907,7 @@ export class Panel {
         if (this.settingsOpen) this.renderSettings();
         else {
           void this.saveDraft(form);
+          this.editKey = null; // on its way to the server: nothing to ask about
           this.choose(null);
         }
       } else if (target.closest("[data-add-host]")) {

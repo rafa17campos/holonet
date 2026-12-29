@@ -37,9 +37,9 @@ const prometheus = createServer((req, res) => {
 
 const machine = (id: string): HostSettings => ({ id, role: { es: "", en: "" }, place: null, lanIp: null, nodeJob: id, winJob: null, ohmJob: null, wudWatcher: id === "alpha" ? id : null, diskMount: null, memNormal: null });
 /** LAN devices from an earlier scan; nothing is scanned here. */
-const device = (mac: string, ip: string, names: string[]): LanDevice => ({
+const device = (mac: string, ip: string, names: string[], over: Partial<LanDevice> = {}): LanDevice => ({
   mac, ip, names, maker: null, randomMac: false, kind: "pc", what: "computer", brand: null, model: null, host: null, ports: [], services: [],
-  firstSeen: Date.now(), lastSeen: Date.now(), online: true, note: null, labelled: false,
+  firstSeen: Date.now(), lastSeen: Date.now(), online: true, note: null, labelled: false, ...over,
 });
 let server: ReturnType<typeof spawn>;
 let browser: Browser;
@@ -55,7 +55,8 @@ const save = (change: Partial<Settings>) =>
 const row = (id: string, on = page) => on.locator(`.panel .body [data-pick="h:${id}"]`).first();
 
 before(async () => {
-  const seen = [device("00:00:5e:00:53:01", "192.0.2.11", ["Workbench"]), device("00:00:5e:00:53:02", "192.0.2.12", [])];
+  const seen = [device("00:00:5e:00:53:01", "192.0.2.11", ["Workbench"]), device("00:00:5e:00:53:02", "192.0.2.12", []),
+    device("00:00:5e:00:53:03", "192.0.2.13", ["DESKTOP-AB12CD3"], { what: "spotify_speaker", kind: "speaker" })];
   writeFileSync(join(dir, "lan.jsonl"), seen.map((d) => `${JSON.stringify(d)}\n`).join(""));
   prometheus.listen(0, "127.0.0.1");
   await once(prometheus, "listening");
@@ -118,7 +119,52 @@ test("text mode: a LAN device is named from its row, without leaving the page", 
   await page.keyboard.press("Escape");
   await card.waitFor({ state: "hidden" });
   assert.equal(await page.evaluate(() => (document.activeElement as HTMLElement).dataset.pick), "l:00:00:5e:00:53:02", "the focus goes back to the row");
+  assert.match((await page.locator(".textview tr", { hasText: "DESKTOP-AB12CD3" }).textContent())!, /Windows PC/, "saved as a speaker, right before any scan");
+});
+
+test("text mode: the focus survives new data and links; a form is never of another device", async () => {
+  const pick = (n: number) => page.locator(`.textview [data-pick="l:00:00:5e:00:53:0${n}"]`);
+  const card = page.locator(".panel .detail");
+  const focused = () => page.evaluate(() => (document.activeElement as HTMLElement).dataset.pick);
+  const label = (name: string | null, host: string | null) => ({ name, what: null, host, note: null });
+
+  // new data redraws the page while the keyboard is on a row
+  await pick(1).focus();
+  await save({ lanLabels: { "00:00:5e:00:53:01": label(null, "alpha"), "00:00:5e:00:53:02": label("Tablet", null) } });
+  await pick(2).locator("b", { hasText: "Tablet" }).waitFor();
+  assert.equal(await focused(), "l:00:00:5e:00:53:01", "the focus stays");
+
+  // from the card of a device to that of its machine, and back to the page
+  await pick(1).click();
+  await card.locator('[data-pick="h:alpha"]').click();
+  await card.locator("h2", { hasText: "alpha" }).waitFor();
+  await page.keyboard.press("Escape");
+  await card.waitFor({ state: "hidden" });
+  assert.equal(await focused(), "l:00:00:5e:00:53:01", "back to the row it started from");
+
+  // another device while a form is open: at once if nothing was typed, else asking
+  const asked: string[] = [];
+  let answer = false;
+  page.on("dialog", (d) => (asked.push(d.message()), answer ? d.accept() : d.dismiss()));
+  const field = (n: number) => card.locator(`[data-path="lanLabels|00:00:5e:00:53:0${n}|name"]`);
+  await pick(2).click();
+  await card.locator("[data-edit]").click();
+  await pick(3).click();
+  await card.locator("h2", { hasText: "DESKTOP-AB12CD3" }).waitFor();
+  assert.equal(asked.length, 0);
+  await card.locator("[data-edit]").click();
+  await field(3).fill("Half written");
+  await pick(2).click();
+  assert.equal(await field(3).inputValue(), "Half written", "kept when the answer is no");
+  answer = true;
+  await pick(2).click();
+  await card.locator("h2", { hasText: "Tablet" }).waitFor();
+  assert.equal(asked.length, 2);
+  assert.equal(await card.locator("[data-form]").count(), 0);
+
+  // a card does not follow you to the other view
   await page.click(".btn.view");
+  assert.equal(await card.isVisible(), false);
 });
 
 test("a source that fails is told, also on the phone", async () => {

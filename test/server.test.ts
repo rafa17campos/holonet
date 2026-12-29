@@ -12,7 +12,7 @@ const { emptySettings, factionOf, loadSettings, saveSettings, settings, validate
 const { alertId } = await import("../server/infra.ts");
 const { makePatch, stableKey } = await import("../server/patch.ts");
 const { isBlockade } = await import("../server/routes.ts");
-const { applyLanSettings, classify, hostsOf, isRandomMac, mergeLan, parseDns, readArp, tidyName, withHa } = await import("../server/lan.ts");
+const { applyLanSettings, classify, hinted, hostsOf, isRandomMac, mergeLan, parseDns, readArp, tidyName, withHa } = await import("../server/lan.ts");
 const { applyHook, collectHookSessions, notificationState, parseHookBody } = await import("../server/sessions.ts");
 const { debounceDown, diffSessions } = await import("../server/state.ts");
 const { trimEvents, MAX_SESSION_EVENTS } = await import("../shared/events.ts");
@@ -450,8 +450,9 @@ test("LAN clues: signatures, memory of earlier scans, Home Assistant and presenc
   const pc = mergeLan([], [dev({ ...spotify, services: [...spotify.services], names: ["DESKTOP-AB12CD3"] })], 1).devices;
   assert.deepEqual(kindOf(pc), [["windows_pc", "pc"]]);
   assert.deepEqual(kindOf(mergeLan(pc, [dev({ ...spotify, services: [...spotify.services] })], 2).devices), [["windows_pc", "pc"]], "the name was heard before");
-  assert.deepEqual(kindOf(mergeLan([{ ...pc[0], ...spotify, services: [] }], [], 2).devices), [["windows_pc", "pc"]], "one that is off, saved as a speaker");
-  assert.deepEqual(kindOf(mergeLan([], [dev({ ...spotify, services: [...spotify.services], maker: "Intel Corporate" })], 1).devices), [["computer", "pc"]]);
+  assert.deepEqual(kindOf([hinted({ ...pc[0], ...spotify, services: [] })]), [["windows_pc", "pc"]], "saved as a speaker");
+  const intel = mergeLan([], [dev({ ...spotify, services: [...spotify.services], maker: "Intel Corporate" })], 1);
+  assert.deepEqual([kindOf(intel.devices), kindOf(intel.fresh)], [[["computer", "pc"]], [["computer", "pc"]]], "the event says the same as the list");
   assert.deepEqual(kindOf(mergeLan([], [dev({ ...spotify, services: [...spotify.services], maker: "Acme Audio", names: ["Kitchen"] })], 1).devices), [["spotify_speaker", "speaker"]]);
 
   const ha = haByMac(

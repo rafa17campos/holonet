@@ -9,7 +9,7 @@ import { trimEvents } from "../shared/events.ts";
 import { OUTAGE, digest } from "../shared/digest.ts";
 import { CONFIG } from "./config.ts";
 import { collectAlerts, collectInfra, grafanaOn } from "./infra.ts";
-import { LAN_FORGET_MS, LAN_RESAVE_MS, applyLanSettings, lanKey, mergeLan, pastOf, scanLan, sortLan, withHa } from "./lan.ts";
+import { LAN_FORGET_MS, LAN_RESAVE_MS, applyLanSettings, hinted, lanKey, mergeLan, pastOf, scanLan, sortLan, withHa } from "./lan.ts";
 import { collectHa } from "./homeassistant.ts";
 import { countPresence, presenceOf, readPresence, writePresence } from "./presence.ts";
 import type { PresenceBook } from "./presence.ts";
@@ -331,7 +331,7 @@ export function loadLan(): void {
   for (const d of j.read()) byMac.set(d.mac, { ...d, past: pastOf(byMac.get(d.mac)?.past ?? d.past, d) });
   presence = readPresence(presenceFile());
   const now = Date.now();
-  lan = sortLan([...byMac.values()].filter((d) => now - d.lastSeen <= LAN_FORGET_MS).map((d) => ({ ...d, online: false })));
+  lan = sortLan([...byMac.values()].filter((d) => now - d.lastSeen <= LAN_FORGET_MS).map((d) => ({ ...hinted(d), online: false })));
   for (const d of lan) lanSaved.set(d.mac, { key: lanKey(d), at: d.lastSeen });
   // With nothing known yet, the first scan is the baseline: no "new device" for each of them.
   lanBaseline = lan.length > 0;
