@@ -11,7 +11,8 @@
 // - holonet asks for a passkey before each launch; the limits here are for
 //   when something goes wrong there.
 //
-// It also tells which git worktrees were left on this machine, and only tells.
+// It also tells which git worktrees were left on this machine and what is left
+// of the plans of the AI tools installed here, and only tells.
 //
 // Configuration, all in the environment (see deploy/launcher.env.example):
 //   LAUNCHER_WORKDIR    folder the sessions open in (Claude must trust it) [required]
@@ -24,6 +25,9 @@
 //   LAUNCHER_MAX_HOUR   launches per hour [10]
 //   LAUNCHER_REPOS      folders with git repositories, separated by ":", to list
 //                       their worktrees [none]
+//   LAUNCHER_QUOTAS     tools to ask what is left of their plan, separated by ",":
+//                       claude, codex and agy, each with =/path/to/it if it is
+//                       not in PATH [none]
 //   CLAUDE_CONFIG_DIR   passed on to Claude Code
 
 import { execFile } from "node:child_process";
@@ -33,6 +37,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { promptFor } from "./prompt.ts";
+import { parseTools, quotas } from "./quotas.ts";
 import { worktrees } from "./worktrees.ts";
 
 const env = process.env;
@@ -125,12 +130,22 @@ const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
   return next;
 };
 
+let tools: ReturnType<typeof parseTools>;
+try {
+  tools = parseTools(env.LAUNCHER_QUOTAS ?? "", CLAUDE);
+} catch (err) {
+  console.error((err as Error).message);
+  process.exit(2);
+}
+
 const server = createServer((req, res) => {
   const answer = (status: number, body: unknown) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
   if (req.method === "GET" && req.url === "/worktrees") {
     // not in turn: it takes a while and has nothing to do with the sessions
     return void worktrees(REPOS).then((list) => answer(200, { worktrees: list }), (err) => answer(502, { error: (err as Error).message }));
   }
+  // in our own folder: it is about the account, not about any project
+  if (req.method === "GET" && req.url === "/quotas") return void quotas(tools, { cwd: DIR, env: CLEAN }).then((list) => answer(200, { quotas: list }));
   const work: ((body: Record<string, unknown>) => Promise<unknown>) | null = req.method === "POST" && req.url === "/launch" ? launch : req.method === "POST" && req.url === "/stop" ? stop : null;
   if (!work) return void answer(404, { error: "not found" });
   read(req)

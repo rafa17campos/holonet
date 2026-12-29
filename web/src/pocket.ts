@@ -9,6 +9,7 @@ import { esc } from "./editor.ts";
 import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
 import { ago, count, severityText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
 import { hostIssues } from "./issues.ts";
+import { lowQuotaTexts, quotasHtml } from "./quotas.ts";
 import { pullLink, pullNotes, pullsHtml, worktreesHtml } from "./repos.ts";
 import { newLanDevices } from "./landevices.ts";
 import type { Nav } from "./nav.ts";
@@ -135,6 +136,7 @@ export class PocketView {
       ...u.filling.map((f) => card("warn", `h:${f.host}`, `${f.host}: ${t("diskSoon").replace("{d}", String(f.days))}`, f.mount)),
       ...(st.routes.some((r) => r.blocked) ? [card("warn", "g", t("sitesBlocked"), t("blockadeHint"))] : []),
       ...waitingPulls(st).map((p) => `<article class="pk-card warn"><strong>${pullLink(p, `${p.repo.split("/")[1]} #${p.number}`)}</strong><p>${esc(p.title)} · ${pullNotes(p).join(" · ")}</p></article>`),
+      ...lowQuotaTexts(st).map((q) => card("warn", null, q.title, q.note)),
       ...u.fresh.map((d) => card("warn", `l:${d.mac}`, t("lanNewChip").replace(/^./, (c) => c.toUpperCase()), `${d.names[0] ?? d.brand ?? ""} ${d.ip}`.trim())),
       ...u.failing.map((k) => card("warn", null, `${sourceName(k)}: ${t("stale")}`, st.sources[k].error ?? "")),
     ];
@@ -160,6 +162,7 @@ export class PocketView {
       ${digest && !this.panel.digestSeen ? digestCard(digest) : ""}
       <h3>${esc(t("textMachines"))}</h3>
       ${machines.length ? `<ul class="pk-list">${machines.join("")}</ul>` : `<p class="empty">${esc(t("noHostsYet"))}</p>`}
+      ${quotasHtml(st)}
       <h3>${esc(t("pkMore"))}</h3>
       <ul class="pk-list">
         ${st.routes.length ? more("list:routes", t("textSites"), `${up}/${st.routes.length} ${t("routeUp")}`) : ""}

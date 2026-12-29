@@ -18,6 +18,7 @@ import { collectHealth } from "./health.ts";
 import { githubOn, openPulls, withPrStates } from "./github.ts";
 import { noteImages } from "./images.ts";
 import { dropSpent, snooze, snoozes, withSnoozes } from "./snooze.ts";
+import { quotaList } from "./quotas.ts";
 import { collectRoutes } from "./routes.ts";
 import { collectHookSessions, collectRegistrySessions } from "./sessions.ts";
 import { worktreeList } from "./worktrees.ts";
@@ -398,6 +399,7 @@ export function snapshot(): HoloState {
     snoozed: awake.snoozed,
     pulls: openPulls(),
     worktrees: worktreeList(sessions),
+    quotas: quotaList(),
     // a copy: the server compares this state with the next one
     sources: { ...sources },
   };

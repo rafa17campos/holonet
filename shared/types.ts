@@ -492,6 +492,28 @@ export interface Worktree {
   spare: boolean;
 }
 
+export type QuotaTool = "claude" | "codex" | "agy";
+
+/** One limit of a plan: how much is left of it and when it starts again. */
+export interface QuotaLimit {
+  /** The models it is about; null for the plan as a whole. */
+  scope: string | null;
+  /** Length of its window. */
+  hours: number;
+  /** 0 to 1. */
+  left: number;
+  resetsAt: number | null;
+}
+
+export interface Quota {
+  tool: QuotaTool;
+  limits: QuotaLimit[];
+  /** When the limits were read; null = never. */
+  at: number | null;
+  /** Why the last try failed: the limits, if any, are from before. */
+  error: string | null;
+}
+
 /** How long something can be put off, in days. */
 export const SNOOZE_DAYS = { "1d": 1, "1w": 7, "1m": 30, "3m": 90 } as const;
 /** "version": until the next one (updates); "resolved": while it keeps firing (alerts). */
@@ -538,6 +560,8 @@ export interface HoloState {
   /** Newest first; empty without a GitHub token. */
   pulls: OpenPull[];
   worktrees: Worktree[];
+  /** Empty unless the launcher is told which tools to ask. */
+  quotas: Quota[];
   sources: Record<SourceKey, SourceStatus>;
 }
 
@@ -564,6 +588,7 @@ export interface HoloPatch {
   snoozed?: Snoozed[];
   pulls?: OpenPull[];
   worktrees?: Worktree[];
+  quotas?: Quota[];
   newEvents?: HoloEvent[];
   /** Sent instead of newEvents when the log cannot be patched (e.g. after a restart). */
   events?: HoloEvent[];

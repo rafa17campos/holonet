@@ -120,7 +120,7 @@ const state = (over: Partial<HoloState> = {}): HoloState => ({
   lan: [],
   settings: emptySettings(),
   health: [],
-  snoozed: [], pulls: [], worktrees: [],
+  snoozed: [], pulls: [], worktrees: [], quotas: [],
   sources: {
     prometheus: { ok: true, error: null, at: 1 },
     grafana: { ok: true, error: null, at: 1 },
