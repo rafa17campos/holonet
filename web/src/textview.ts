@@ -8,11 +8,12 @@ import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./heal
 import { failingSources, sourceName } from "./sources.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { trendOf } from "./trends.ts";
+import { fill } from "./fill.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { esc, type ListSection, type Tab } from "./panel.ts";
 import { pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes } from "./repos.ts";
 import { snoozeAlert, snoozedHtml } from "./snoozeview.ts";
-import { statusKey } from "./scene.ts";
+import { pickKey, statusKey } from "./scene.ts";
 
 type Section = "now" | "sessions" | "pulls" | "machines" | "sites" | "updates" | "vulns" | "health" | "worktrees" | "lan" | "log";
 
@@ -73,7 +74,7 @@ export class TextView {
     if (!this.visible) return;
     const st = this.state;
     if (!st) {
-      this.el.innerHTML = `<p class="tv-empty">${esc(t("reconnecting"))}</p>`;
+      fill(this.el, `<p class="tv-empty">${esc(t("reconnecting"))}</p>`);
       return;
     }
     const titles: Record<Section, string> = {
@@ -103,10 +104,10 @@ export class TextView {
       log: this.log(st),
     };
     const shown = SECTIONS.filter((s) => bodies[s]);
-    this.el.innerHTML = `<div class="tv-page">
+    fill(this.el, `<div class="tv-page">
       <nav class="tv-toc">${shown.map((s) => `<a href="#tv-${s}" data-sec="${s}">${esc(titles[s])}</a>`).join("")}</nav>
       ${shown.map((s) => `<section id="tv-${s}" class="tv-sec tv-${s}"><h2>${esc(titles[s])}</h2>${bodies[s]}</section>`).join("")}
-    </div>`;
+    </div>`);
   }
 
   // --- what needs doing -------------------------------------------------------------------
@@ -306,7 +307,7 @@ export class TextView {
       ${this.table(
         [t("colName"), t("colWhat"), t("colIp"), t("lanModel"), t("lanServices"), t("colSeen")],
         st.lan.map((d) => [
-          `${lanRealName(d) ? `<b>${esc(lanRealName(d))}</b>` : ""}${fresh.has(d.mac) ? ` <span class="tv-new">${esc(t("lanNew"))}</span>` : ""}${d.host && d.names[0] && d.names[0].toLowerCase() !== d.host ? `<div class="tv-dim tv-small">${esc(d.names[0])}</div>` : ""}`,
+          `<button class="tv-pick" data-pick="${esc(pickKey({ type: "lan", device: d }))}">${lanRealName(d) ? `<b>${esc(lanRealName(d))}</b>` : esc(t("noName"))}</button>${fresh.has(d.mac) ? ` <span class="tv-new">${esc(t("lanNew"))}</span>` : ""}${d.host && d.names[0] && d.names[0].toLowerCase() !== d.host ? `<div class="tv-dim tv-small">${esc(d.names[0])}</div>` : ""}`,
           esc(tWhat(d.what, d.brand)),
           `<code>${esc(d.ip)}</code>`,
           esc(d.model ?? d.ha?.model ?? (d.randomMac ? t("lanRandomMac") : "")),

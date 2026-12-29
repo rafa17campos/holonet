@@ -444,6 +444,16 @@ test("LAN clues: signatures, memory of earlier scans, Home Assistant and presenc
   assert.deepEqual([later.what, later.names, later.past?.names, later.past?.services], ["linux", [], ["Workbench"], ["_x._tcp"]]);
   assert.equal(applyLanSettings(later, emptySettings()).names[0], "Workbench");
 
+  // a PC with the Spotify app open is no speaker, whichever scan heard its name
+  const spotify = { what: "spotify_speaker", kind: "speaker", services: ["_spotify-connect._tcp"] } as const;
+  const kindOf = (list: LanDevice[]) => list.map((d) => [d.what, d.kind]);
+  const pc = mergeLan([], [dev({ ...spotify, services: [...spotify.services], names: ["DESKTOP-AB12CD3"] })], 1).devices;
+  assert.deepEqual(kindOf(pc), [["windows_pc", "pc"]]);
+  assert.deepEqual(kindOf(mergeLan(pc, [dev({ ...spotify, services: [...spotify.services] })], 2).devices), [["windows_pc", "pc"]], "the name was heard before");
+  assert.deepEqual(kindOf(mergeLan([{ ...pc[0], ...spotify, services: [] }], [], 2).devices), [["windows_pc", "pc"]], "one that is off, saved as a speaker");
+  assert.deepEqual(kindOf(mergeLan([], [dev({ ...spotify, services: [...spotify.services], maker: "Intel Corporate" })], 1).devices), [["computer", "pc"]]);
+  assert.deepEqual(kindOf(mergeLan([], [dev({ ...spotify, services: [...spotify.services], maker: "Acme Audio", names: ["Kitchen"] })], 1).devices), [["spotify_speaker", "speaker"]]);
+
   const ha = haByMac(
     [
       { name: "plug", name_by_user: "Fridge", manufacturer: "Acme", model: "P1", area_id: "k", connections: [["mac", "AA"]] },

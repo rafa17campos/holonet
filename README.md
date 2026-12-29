@@ -409,7 +409,8 @@ map for a plain page with the same live state: first what needs doing (who is
 waiting, with the resume command; what is down; firing alerts; stopped
 containers; fixable CVEs; new LAN devices; sources failing), then sessions,
 machines, public sites, pending updates, critical CVEs, the home network and
-the latest events. The map stops drawing while text mode is on.
+the latest events. The name of a LAN device opens its card, with its **Edit**
+button, over the page. The map stops drawing while text mode is on.
 
 ## Phones
 

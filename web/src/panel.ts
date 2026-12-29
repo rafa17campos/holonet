@@ -191,6 +191,7 @@ export class Panel {
       this.textMode = !this.textMode;
       localStorage.setItem("holonet.view", this.textMode ? "text" : "map");
       this.renderStatic();
+      this.renderDetail();
       cb.onTextMode(this.textMode);
     });
     this.els.legend.addEventListener("click", (e) => {
@@ -374,10 +375,15 @@ export class Panel {
   private choose(pick: Pick | null): void {
     if (isPocket()) return pick ? this.nav.open(pickKey(pick)) : this.nav.back();
     if (!pick || !this.selected || pickKey(pick) !== pickKey(this.selected)) this.vulns.reset();
+    const before = this.selected;
     this.selected = pick;
     this.cb.onSelect(pick);
     this.render();
     if (pick) this.els.detail.scrollTop = 0;
+    if (!this.textMode) return;
+    // the card is far from its row in the page: take the keyboard there and back
+    if (pick) this.els.detail.querySelector<HTMLElement>(".close")?.focus();
+    else if (before) document.querySelector<HTMLElement>(`.textview [data-pick="${CSS.escape(pickKey(before))}"]`)?.focus({ preventScroll: true });
   }
 
   private setTab(tab: Tab, byUser: boolean): void {
@@ -1179,6 +1185,7 @@ export class Panel {
   private renderDetail(force = false): void {
     const d = this.els.detail;
     const st = this.state;
+    document.body.classList.toggle("tv-card", this.textMode && this.selected !== null);
     this.els.panel.querySelector(".pk-bar strong")!.textContent = this.pageTitle();
     if (!this.selected || !st) {
       // a page about something that is gone says so instead of staying blank

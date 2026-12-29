@@ -5,14 +5,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { chromium, type Browser, type Page } from "playwright";
-import type { HostSettings, Settings } from "../shared/types.ts";
+import type { HostSettings, LanDevice, Settings } from "../shared/types.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "holonet-e2e-"));
 const port = 20000 + Math.floor(Math.random() * 20000);
@@ -36,6 +36,11 @@ const prometheus = createServer((req, res) => {
 });
 
 const machine = (id: string): HostSettings => ({ id, role: { es: "", en: "" }, place: null, lanIp: null, nodeJob: id, winJob: null, ohmJob: null, wudWatcher: id === "alpha" ? id : null, diskMount: null, memNormal: null });
+/** LAN devices from an earlier scan; nothing is scanned here. */
+const device = (mac: string, ip: string, names: string[]): LanDevice => ({
+  mac, ip, names, maker: null, randomMac: false, kind: "pc", what: "computer", brand: null, model: null, host: null, ports: [], services: [],
+  firstSeen: Date.now(), lastSeen: Date.now(), online: true, note: null, labelled: false,
+});
 let server: ReturnType<typeof spawn>;
 let browser: Browser;
 let page: Page;
@@ -50,6 +55,8 @@ const save = (change: Partial<Settings>) =>
 const row = (id: string, on = page) => on.locator(`.panel .body [data-pick="h:${id}"]`).first();
 
 before(async () => {
+  const seen = [device("00:00:5e:00:53:01", "192.0.2.11", ["Workbench"]), device("00:00:5e:00:53:02", "192.0.2.12", [])];
+  writeFileSync(join(dir, "lan.jsonl"), seen.map((d) => `${JSON.stringify(d)}\n`).join(""));
   prometheus.listen(0, "127.0.0.1");
   await once(prometheus, "listening");
   execFileSync(process.execPath, ["server/auth.ts", "set-password", "alice"], { input: "correct horse", env });
@@ -91,6 +98,27 @@ test("logging in, and machines that come and go on an open page", async () => {
   await save({ hosts: [machine("alpha")] });
   await row("beta").waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
+});
+
+test("text mode: a LAN device is named from its row, without leaving the page", async () => {
+  await page.click(".btn.view");
+  const name = page.locator('.textview [data-pick="l:00:00:5e:00:53:02"]');
+  const card = page.locator(".panel .detail");
+  assert.equal(await name.textContent(), "No name");
+  assert.equal(await card.isVisible(), false);
+  await name.click();
+  await card.locator("[data-edit]").click();
+  assert.equal(await page.locator(".textview").isVisible(), true, "still in text mode");
+  assert.equal(await page.locator(".panel .body").isVisible(), false, "only the card");
+  await card.locator('[data-path$="|name"]').fill("Laptop");
+  await card.locator("[data-save]").click();
+  await name.locator("b", { hasText: "Laptop" }).waitFor();
+  await card.locator("h2", { hasText: "Laptop" }).waitFor();
+  if (process.env.E2E_SHOTS) await page.screenshot({ path: join(process.env.E2E_SHOTS, "text-card.png") });
+  await page.keyboard.press("Escape");
+  await card.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => (document.activeElement as HTMLElement).dataset.pick), "l:00:00:5e:00:53:02", "the focus goes back to the row");
+  await page.click(".btn.view");
 });
 
 test("a source that fails is told, also on the phone", async () => {

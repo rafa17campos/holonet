@@ -696,8 +696,21 @@ export function pastOf(old: LanPast | undefined, d: LanDevice): LanPast {
   };
 }
 
-/** A phone announces Google's services only at times: once is enough. */
-const hinted = (d: LanDevice): LanDevice => (d.what === "private_mac" && has(d.past?.services, ANDROID) ? { ...d, what: "android" } : d);
+/** The name Windows gives itself when nobody chooses one. */
+const WINDOWS_NAME = /^(DESKTOP|LAPTOP)-[A-Z0-9]{7}$/;
+
+/**
+ * What all the scans together say. A phone announces Google's services only at
+ * times: once is enough. And the Spotify app makes a PC look like a speaker.
+ */
+function hinted(d: LanDevice): LanDevice {
+  if (d.what === "private_mac" && has(d.past?.services, ANDROID)) return { ...d, what: "android" };
+  const speaker = d.what === "spotify_speaker";
+  if ((speaker || VAGUE.has(d.what)) && has(d.past?.names, WINDOWS_NAME)) return { ...d, what: "windows_pc", kind: "pc" };
+  // Intel makes network cards for computers, not for speakers
+  if (speaker && /^Intel\b/i.test(d.maker ?? "")) return { ...d, what: "computer", kind: "pc" };
+  return d;
+}
 
 /** Adds to a scanned device what earlier scans knew about it. */
 function recall(d: LanDevice, old: LanDevice | undefined): LanDevice {
