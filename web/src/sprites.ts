@@ -253,6 +253,16 @@ const GRIDS = {
     "...LLLLLL....",
     "....KK.KK....",
   ],
+  // a fuel tanker: three full barrels between the cockpit and the engines
+  tanker: [
+    "...KKKKKKKKKKKK.....",
+    "K.LvvvLvvvLvvvLll...",
+    "eKLvWvLvWvLvWvLlkkl.",
+    "eKLvvvLvvvLvvvLlkkll",
+    "eKLvvvLvvvLvvvLlllll",
+    "K.LVVVLVVVLVVVLlll..",
+    "...KKKKKKKKKKKK.....",
+  ],
   sithLord: [
     "...KKK....r",
     "..KkkkR...r",

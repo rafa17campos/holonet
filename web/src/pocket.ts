@@ -9,7 +9,7 @@ import { esc } from "./editor.ts";
 import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
 import { ago, count, severityText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
 import { hostIssues } from "./issues.ts";
-import { lowQuotaTexts, quotasHtml } from "./quotas.ts";
+import { lowQuotaTexts, nextJobText, quotasHtml } from "./quotas.ts";
 import { pullLink, pullNotes, pullsHtml, worktreesHtml } from "./repos.ts";
 import { newLanDevices } from "./landevices.ts";
 import type { Nav } from "./nav.ts";
@@ -141,6 +141,7 @@ export class PocketView {
       ...u.failing.map((k) => card("warn", null, `${sourceName(k)}: ${t("stale")}`, st.sources[k].error ?? "")),
     ];
     const digest = this.panel.digestData;
+    const tip = nextJobText(st);
     const machines = st.hosts.map((h) => {
       const place = st.settings.hosts.find((x) => x.id === h.id)?.place ?? null;
       const issues = hostIssues(h, st);
@@ -159,6 +160,7 @@ export class PocketView {
     const up = st.routes.filter((r) => r.ok).length;
     const more = (page: string, title: string, sub: string) => `<li class="pk-more" data-page="${page}" tabindex="0" role="button"><strong>${esc(title)}</strong><small>${esc(sub)}</small><i class="pk-go" aria-hidden="true">›</i></li>`;
     return `${cards.length ? `<div class="pk-cards">${cards.join("")}</div>` : `<p class="pk-calm">✓ ${esc(t("nothingPending"))}</p>`}
+      ${tip ? `<article class="pk-card tip" data-pick="q" tabindex="0" role="button"><strong>⛽ ${esc(tip.title)}</strong><p>${esc(tip.note)}</p></article>` : ""}
       ${digest && !this.panel.digestSeen ? digestCard(digest) : ""}
       <h3>${esc(t("textMachines"))}</h3>
       ${machines.length ? `<ul class="pk-list">${machines.join("")}</ul>` : `<p class="empty">${esc(t("noHostsYet"))}</p>`}

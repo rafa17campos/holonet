@@ -1,13 +1,13 @@
 // What is spent of the plans of Claude, Codex and Antigravity: the words and the
 // bars the panel, the phone and the text mode share.
 
-import { lowQuotas, quotaLevel, quotaPace } from "../../shared/quotas.ts";
+import { fuelOf, lowQuotas, nextJob, quotaLevel, quotaPace } from "../../shared/quotas.ts";
 import type { HoloState, Quota, QuotaLimit, QuotaTool } from "../../shared/types.ts";
 import { esc } from "./editor.ts";
 import { ago, duration, t } from "./i18n.ts";
 
 const NAME: Record<QuotaTool, string> = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
-export const quotaName = (q: Quota, l?: QuotaLimit) => `${NAME[q.tool]}${l?.scope ? ` · ${l.scope}` : ""}`;
+export const quotaName = (q: Quota, l?: { scope: string | null }) => `${NAME[q.tool]}${l?.scope ? ` · ${l.scope}` : ""}`;
 /** "5 h", "week"; anything else by its length. */
 export const quotaWindow = (l: QuotaLimit) => (l.hours === 168 ? t("quotaWeek") : l.hours > 48 ? `${Math.round(l.hours / 24)} d` : `${Math.round(l.hours)} h`);
 /** What is spent, as each tool's own page tells it. Rounded up: 0 % is really nothing. */
@@ -20,6 +20,35 @@ export const quotaError = (q: Quota) => (q.error ? `${t("quotaNoAnswer")}${q.at 
 /** "Codex · week: 92% used", one for each limit running out. */
 export const lowQuotaTexts = (st: HoloState): { title: string; note: string }[] =>
   lowQuotas(st.quotas).map(({ quota, limit }) => ({ title: `${quotaName(quota, limit)} · ${quotaWindow(limit)}: ${t("quotaUsed").replace("{n}", quotaUsed(limit))}`, note: quotaReset(limit) }));
+
+/** "88%", what is left as the map tells it: with what is used it adds up to 100. */
+export const leftText = (left: number) => `${Math.floor(left * 100 + 1e-6)}%`;
+
+/** The figure under a tank: "88%"; "45·90" for two groups of models; the lowest when there are more. */
+export function tankText(levels: number[]): string {
+  const texts = [...new Set(levels.map(leftText))];
+  if (texts.length === 2) return texts.map((x) => x.slice(0, -1)).join("·");
+  return levels.length ? leftText(Math.min(...levels)) : "?";
+}
+
+/** The headline: which tool to give the next job to, and why. Null when there is nothing to choose. */
+export function nextJobText(st: HoloState): { title: string; note: string } | null {
+  const best = nextJob(st.quotas, Date.now());
+  if (!best) return null;
+  const { quota, limit } = best;
+  return {
+    title: t("nextJob").replace("{q}", quotaName(quota, limit)),
+    note: [t("quotaLeft").replace("{n}", leftText(limit.left ?? 1)).replace("{w}", quotaWindow(limit)), quotaReset(limit)].filter(Boolean).join(", "),
+  };
+}
+
+/** "Claude: 60% left", one for each level of the tanks on the map. */
+export const fuelTexts = (st: HoloState): { text: string; bad: boolean }[] =>
+  st.quotas.flatMap((q) =>
+    q.error
+      ? [{ text: `${quotaName(q)}: ${quotaError(q)}`, bad: true }]
+      : fuelOf(q).map((f) => ({ text: `${quotaName(q, f)}: ${t("fuelLeft").replace("{n}", leftText(f.left))}`, bad: quotaLevel(f.left) === "crit" })),
+  );
 
 /** "on an even pace, 40% used", to compare with what is. */
 export function quotaPaceText(l: QuotaLimit): string {

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { converse, parseTools, quotas, readAgy, readClaude, readCodex } from "../launcher/quotas.ts";
-import { QUOTA_ENTRYPOINT, lowQuotas, quotaLevel, quotaPace } from "../shared/quotas.ts";
+import { QUOTA_ENTRYPOINT, fuelOf, lowQuotas, nextJob, quotaLevel, quotaPace, refilled } from "../shared/quotas.ts";
 import { applyPatch } from "../shared/patch.ts";
 import type { Quota } from "../shared/types.ts";
 
@@ -19,6 +19,8 @@ process.env.HOLONET_PROC_DIR = "/proc";
 process.env.HOLONET_LAUNCHER_SOCKET = join(dir, "run/launcher.sock");
 const { makePatch } = await import("../server/patch.ts");
 const { refreshPlans, snapshot } = await import("../server/state.ts");
+Object.assign(globalThis, { localStorage: { getItem: () => "en", setItem: () => undefined } });
+const { tankText } = await import("../web/src/quotas.ts");
 const { mergeQuotas, quotaList, silentTools } = await import("../server/quotas.ts");
 const { collectRegistrySessions } = await import("../server/sessions.ts");
 
@@ -115,6 +117,67 @@ test("the even pace goes from all to nothing along the window", () => {
   const h = 3600_000;
   assert.deepEqual([6, 5, 2, 0, -1].map((left) => quotaPace(limit, at - left * h)), [1, 1, 0.4, 0, 0]);
   assert.equal(quotaPace({ ...limit, resetsAt: null }, at), null);
+});
+
+test("the fuel of a tool is what its limits still let it spend, by group when they share none", () => {
+  const l = (scope: string | null, hours: number, left: number | null) => ({ scope, hours, left, resetsAt: null });
+  const fuel = (...limits: ReturnType<typeof l>[]) => fuelOf({ tool: "claude", limits, at: 1, error: null }).map((f) => f.left);
+  assert.deepEqual(fuel(l(null, 5, 0.9), l(null, 168, 0.3)), [0.3], "the tightest limit rules");
+  assert.deepEqual(fuel(l(null, 5, 0.7), l("One", 168, 0)), [0.7], "one model is out, the rest go on");
+  assert.deepEqual(fuel(l("One", 5, 0), l("One", 168, 0.8), l("Two", 5, 0.7), l("Two", 168, 0.6)), [0, 0.6], "groups with nothing in common");
+  assert.deepEqual(fuel(l(null, 5, null)), [1], "started again since it was read");
+  assert.deepEqual(fuel(), []);
+});
+
+test("a tank is filled when a level goes up for real, whatever the order they come in", () => {
+  const f = (...levels: [string | null, number][]) => levels.map(([scope, left]) => ({ scope, left }));
+  assert.equal(refilled([], f([null, 1])), false, "the first reading");
+  assert.equal(refilled(f([null, 0.2]), f([null, 1])), true);
+  assert.equal(refilled(f([null, 0.9]), f([null, 0.2])), false, "spent");
+  assert.deepEqual([0.54, 0.56].map((left) => refilled(f([null, 0.5]), f([null, left]))), [false, true]);
+  assert.equal(refilled(f(["One", 0.5], ["Two", 0.1]), f(["One", 0.4], ["Two", 1])), true, "only the second one");
+  assert.equal(refilled(f(["One", 0.4], ["Two", 0.9]), f(["Two", 0.9], ["One", 0.4])), false, "the same, the other way round");
+  assert.equal(refilled(f(["One", 0.4]), f(["One", 0.4], ["Two", 1])), false, "a new group was not filled");
+});
+
+test("the figure under a tank fits: one, two apart, or the lowest of many", () => {
+  assert.deepEqual([[], [0.881], [1, 1], [0.45, 0.9], [0.5, 0.2, 0.9]].map(tankText), ["?", "88%", "100%", "45·90", "20%"]);
+});
+
+test("the next job goes to whoever would waste the most, and has room now", () => {
+  const now = Date.UTC(2030, 0, 1);
+  const h = 3600_000;
+  const q = (tool: Quota["tool"], five: number, week: number, resets: number | null, over: Partial<Quota> = {}): Quota => ({
+    tool, at: now, error: null, ...over,
+    limits: [{ scope: null, hours: 5, left: five, resetsAt: now + h }, { scope: null, hours: 168, left: week, resetsAt: resets === null ? null : now + resets * h }],
+  });
+  const pick = (...list: Quota[]) => {
+    const best = nextJob(list, now);
+    return best && [best.quota.tool, best.limit.hours, best.limit.left];
+  };
+  // half the week to go: codex is behind an even pace, claude is ahead of it
+  assert.deepEqual(pick(q("claude", 1, 0.4, 84), q("codex", 1, 0.7, 84)), ["codex", 168, 0.7]);
+  // less left, but about to be lost
+  assert.deepEqual(pick(q("claude", 1, 0.5, 12), q("codex", 1, 0.9, 160)), ["claude", 168, 0.5]);
+  assert.deepEqual(pick(q("claude", 0.1, 0.5, 12), q("codex", 1, 0.9, 160)), ["codex", 168, 0.9], "no room in its 5 hours");
+  assert.deepEqual(pick(q("claude", 1, 1, null), q("codex", 1, 0.7, 84)), ["codex", 168, 0.7], "what has not started counting can wait");
+  assert.deepEqual(pick(q("claude", 1, 0.5, 12, { error: "no" }), q("codex", 1, 0.9, 160), q("agy", 1, 0.4, 84)), ["codex", 168, 0.9], "old numbers do not count");
+  assert.equal(pick(q("claude", 1, 0.9, 12)), null, "nobody to compare with");
+  assert.equal(pick(q("claude", 1, 0.9, 12), q("codex", 1, 1, 84, { error: "no" })), null);
+  assert.equal(pick(q("claude", 1, 0.2, 84), q("codex", 0.1, 1, 84)), null, "nobody has room");
+  assert.equal(pick(q("claude", 0.25, 1, 84), q("codex", 1, 0.25, 84)), null, "a quarter is not room");
+  assert.deepEqual(pick(q("claude", 1, 0.3, 84), q("codex", 1, 0.2, 84)), ["claude", 168, 0.3], "just over is");
+  assert.deepEqual(pick(q("claude", 0.6, 1, null), q("codex", 1, 1, null)), ["codex", 168, 1], "same pace: the one with more now");
+  // limits by group of models
+  const week = (scope: string | null, left: number | null, resets: number | null) => ({ scope, hours: 168, left, resetsAt: resets === null ? null : now + resets * h });
+  const claude = q("claude", 1, 0.2, 84);
+  assert.deepEqual(pick({ ...claude, limits: [...claude.limits, week("Big", 0.9, 84)] }, q("codex", 1, 0.5, 84)), ["codex", 168, 0.5], "a model cannot outlive the plan");
+  assert.deepEqual(pick({ ...claude, limits: [week("A", 0.9, 84), week("A", 0.4, 84)] }, q("codex", 1, 0.6, 84)), ["codex", 168, 0.6], "its tightest one counts");
+  // hours to spare, not percent: 0.8 of 5 hours is less than 0.3 of a week
+  assert.deepEqual(pick({ ...claude, limits: [{ scope: null, hours: 5, left: 0.9, resetsAt: now + h / 2 }] }, q("codex", 1, 0.8, 84)), ["codex", 168, 0.8]);
+  // started again since it was read, or about to be read: nothing to lose, but better than one going too fast
+  assert.deepEqual(pick({ ...claude, limits: [week(null, null, null)] }, q("codex", 1, 0.4, 84)), ["claude", 168, null]);
+  assert.deepEqual(pick(q("claude", 1, 0.5, -1), q("codex", 1, 0.7, 84)), ["codex", 168, 0.7]);
 });
 
 test("Claude Code being asked is not a session", () => {

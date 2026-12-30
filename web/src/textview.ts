@@ -12,7 +12,7 @@ import { fill } from "./fill.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { esc, type ListSection, type Tab } from "./panel.ts";
 import { quotaLevel } from "../../shared/quotas.ts";
-import { lowQuotaTexts, quotaError, quotaUsed, quotaName, quotaPaceText, quotaReset, quotaWindow } from "./quotas.ts";
+import { lowQuotaTexts, nextJobText, quotaError, quotaUsed, quotaName, quotaPaceText, quotaReset, quotaWindow } from "./quotas.ts";
 import { pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes } from "./repos.ts";
 import { snoozeAlert, snoozedHtml } from "./snoozeview.ts";
 import { pickKey, statusKey } from "./scene.ts";
@@ -174,7 +174,8 @@ export class TextView {
       item("warn", `<b>${esc(sourceName(k))}: ${esc(t("stale"))}</b> <span class="tv-dim">${esc(v.error ?? "")}${v.at ? ` · ${esc(t("dataFrom"))} ${esc(ago(v.at))}` : ""}</span>`);
     }
     if (!st.settings.hosts.length) item("warn", esc(t("noHostsYet")));
-    return `${items.length ? `<ul class="tv-now">${items.join("")}</ul>` : `<p class="tv-ok">✓ ${esc(t("nothingPending"))}</p>`}${snoozedHtml(st.snoozed)}`;
+    const tip = nextJobText(st);
+    return `${tip ? `<p class="tv-tip">⛽ <b>${esc(tip.title)}</b> <span class="tv-dim">${esc(tip.note)}</span></p>` : ""}${items.length ? `<ul class="tv-now">${items.join("")}</ul>` : `<p class="tv-ok">✓ ${esc(t("nothingPending"))}</p>`}${snoozedHtml(st.snoozed)}`;
   }
 
   // --- areas ---------------------------------------------------------------------------------
