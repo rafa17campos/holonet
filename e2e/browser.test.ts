@@ -176,22 +176,22 @@ test("text mode: the focus survives new data and links; a form is never of anoth
   assert.equal(await card.isVisible(), false);
 });
 
-test("what is left of the plans: a chip that leads there, bars with their mark, and who does not answer", async () => {
+test("what is spent of the plans: a chip that leads there, bars with their mark, and who does not answer", async () => {
   await page.goto(url);
   await page.locator(".strip .chip", { hasText: "Quotas: no signal" }).waitFor();
-  await page.locator(".strip .chip", { hasText: "Claude · 5 h: 8% left" }).click();
+  await page.locator(".strip .chip", { hasText: "Claude · 5 h: 92% used" }).click();
   const list = page.locator(".panel .quotas");
   await list.waitFor();
-  assert.deepEqual(await list.locator(".bar em").allTextContents(), ["8%", "60%"]);
-  assert.deepEqual(await list.locator(".bar i").evaluateAll((els) => els.map((e) => [e.className, (e as HTMLElement).style.getPropertyValue("--p")])), [["crit pace", "0.20"], [" pace", "0.50"]]);
+  assert.deepEqual(await list.locator(".bar em").allTextContents(), ["92%", "40%"]);
+  assert.deepEqual(await list.locator(".bar i").evaluateAll((els) => els.map((e) => [e.className, (e as HTMLElement).style.getPropertyValue("--p")])), [["crit pace", "0.80"], [" pace", "0.50"]]);
   assert.match(await list.locator(".quota-err").innerText(), /Codex.*not answering/s);
   const phone = await browser.newPage({ locale: "en-US", viewport: { width: 390, height: 844 }, storageState: await page.context().storageState() });
   await phone.goto(url);
-  await phone.locator(".pk-card", { hasText: "Claude · 5 h: 8% left" }).waitFor();
+  await phone.locator(".pk-card", { hasText: "Claude · 5 h: 92% used" }).waitFor();
   await phone.locator(".pocket .quotas").waitFor();
   await phone.close();
   await page.click(".btn.view");
-  await page.locator("#tv-now", { hasText: "8% left" }).waitFor();
+  await page.locator("#tv-now", { hasText: "92% used" }).waitFor();
   await page.locator("#tv-quotas tr", { hasText: "please log in" }).waitFor();
   await page.click(".btn.view");
 });

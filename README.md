@@ -137,8 +137,8 @@ All read-only.
   to it.
 - **Worktrees** (optional, through the launcher): what each Claude session left
   behind on disk, see "Forgotten worktrees".
-- **Quotas** (optional, through the launcher): what is left of the plans of
-  Claude Code, Codex and Antigravity, see "Quota left".
+- **Quotas** (optional, through the launcher): what is spent of the plans of
+  Claude Code, Codex and Antigravity, see "Quota used".
 - **Hooks** on other machines post session events to `/api/hook`.
 - **vulnwatch API** (optional, `vulnwatchUrl` in the settings): the CRITICAL
   and HIGH findings of each container with their fixed versions, and the
@@ -314,14 +314,14 @@ in 3 days. Files git ignores, a local `.env` for instance, are not looked at:
 check before deleting. From 5 GB on there is a chip about it. holonet only
 tells; `git worktree remove <folder>` is yours to run.
 
-## Quota left
+## Quota used
 
 With the launcher running and `LAUNCHER_QUOTAS=claude,codex,agy` in
 `~/.config/holonet/launcher.env` (the ones you use; `codex=/path/to/codex` when
 it is not in the PATH), the **Fleet** tab, the phone's home and the text mode
-show how much is left of each plan's 5-hour and weekly limits and when they
+show how much is spent of each plan's 5-hour and weekly limits and when they
 start again. The mark on each bar is where spending evenly until then would have
-it: a bar that falls short of its mark is being used too fast. From 10 % left on
+it: a bar that goes past its mark is being used too fast. From 90 % used on
 there is a chip about it. The launcher reads its file, and its own code, only
 when it starts: after changing one or updating holonet,
 `systemctl --user restart holonet-launcher` (the open sessions go on).
