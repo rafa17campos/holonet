@@ -1,10 +1,16 @@
 # holonet. Listens on a private address (HOLONET_LISTEN_HOST) behind a reverse
 # proxy of your own; nothing here is exposed to the internet.
-# Build and start: deploy/deploy.sh (tags the image with the commit, keeps holonet:previous).
+# The image is published by the CI on every change to main that passes its tests.
+# Update: docker compose pull && docker compose up -d
 services:
   holonet:
-    image: holonet:local
+    # another one: HOLONET_IMAGE=ghcr.io/rafa17campos/holonet:sha-<commit> (or holonet:local,
+    # built by deploy/deploy.sh)
+    image: ${HOLONET_IMAGE:-ghcr.io/rafa17campos/holonet:main}
     container_name: holonet
+    labels:
+      # main moves with every change: WUD has to compare digests
+      wud.watch.digest: "true"
     restart: unless-stopped
     # a real PID 1 that forwards SIGTERM, so the server saves its state on stop
     init: true

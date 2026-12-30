@@ -86,8 +86,8 @@ Remote Control is on, and its pull request.
 
 ## Quick start
 
-You need Docker with Compose, Node 26 (the deploy script runs the checks and
-the tests before it builds the image), a Prometheus that scrapes your machines (node_exporter or
+You need Docker with Compose (the image is `ghcr.io/rafa17campos/holonet`, for
+amd64), a Prometheus that scrapes your machines (node_exporter or
 windows_exporter, and [WUD](https://getwud.github.io/wud/) for the
 containers), a Grafana for the alerts, and a reverse proxy with https in front.
 
@@ -100,7 +100,7 @@ mkdir -p ~/docker/holonet/data ~/docker/docker-compose/holonet
 cp deploy/docker-compose.yml ~/docker/docker-compose/holonet/
 cp deploy/env.example ~/docker/docker-compose/holonet/.env   # edit it: listen address, the name you will open it by, tokens, time zone
 chmod 600 ~/docker/docker-compose/holonet/.env
-npm ci && deploy/deploy.sh
+docker compose --project-directory ~/docker/docker-compose/holonet up -d
 docker exec -it holonet node server/auth.ts set-password <user>
 ```
 
@@ -482,13 +482,21 @@ in the settings.
 ## Deployment
 
 ```sh
-deploy/deploy.sh   # typecheck + tests, builds holonet:<commit>, keeps holonet:previous, restarts
+docker compose pull && docker compose up -d   # in ~/docker/docker-compose/holonet
 ```
+
+Every change to `main` that passes the CI is published as
+`ghcr.io/rafa17campos/holonet:main` and as `:sha-<commit>`, so updating is
+pulling. If you use the launcher, update its checkout too and
+`systemctl --user restart holonet-launcher`. `deploy/deploy.sh` builds and
+starts the checkout you are in instead (it needs Node 26), to try a change
+before it is merged.
 
 The compose project lives in `~/docker/docker-compose/holonet`
 (`docker-compose.yml` from `deploy/`, `.env` from `deploy/env.example`, chmod
-600; the data folder is `~/docker/holonet/data`). Roll back with `docker tag holonet:previous holonet:local && docker
-compose up -d`.
+600; the data folder is `~/docker/holonet/data`). Roll back with
+`HOLONET_IMAGE=ghcr.io/rafa17campos/holonet:sha-<commit> docker compose up -d`
+(the last five are kept).
 
 State on disk (`HOLONET_DATA_DIR`) is append-only JSON lines: `events.jsonl`
 (every log event, kept back to the last 10,000 when it passes 4 MB) and
