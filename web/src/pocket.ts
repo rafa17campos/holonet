@@ -3,11 +3,12 @@
 // panel's own cards and lists, see Panel.showPage).
 
 import { waitingPulls } from "../../shared/pulls.ts";
+import { fixUrgent, fixWaiting } from "../../shared/fix.ts";
 import type { Alert, HoloState, Session } from "../../shared/types.ts";
 import type { Digest } from "../../shared/digest.ts";
 import { esc } from "./editor.ts";
 import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
-import { ago, count, severityText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
+import { ago, count, fixText, severityText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
 import { hostIssues } from "./issues.ts";
 import { lowQuotaTexts, nextJobText, quotasHtml } from "./quotas.ts";
 import { pullLink, pullNotes, pullsHtml, worktreesHtml } from "./repos.ts";
@@ -209,6 +210,7 @@ export class PocketView {
     const u = urgent(st);
     const all = st.hosts.flatMap((h) => h.containers);
     const fixable = [...u.fixable].sort((a, b) => b.vulns!.fixableCritical - a.vulns!.fixableCritical);
+    const waitingFix = all.filter(fixWaiting);
     const unfixable = all.filter((c) => c.vulns?.critical && !c.vulns.fixableCritical).length;
     const updates = all.filter((c) => c.update);
     const pending = st.hosts.flatMap((h) => h.alerts).filter((a) => !firing(a) || a.level === "info");
@@ -227,7 +229,8 @@ export class PocketView {
       ${section(t("disk"), "warn-text", u.filling.map((f) => row(`h:${f.host}`, "high", f.host, `${t("diskSoon").replace("{d}", String(f.days))} · ${f.mount}`)))}
       ${snoozedHtml(st.snoozed)}
       ${p.healthHtml(st.health)}
-      ${section(t("textVulns"), "bad-text", fixable.map((c) => row(`c:${c.host}/${c.name}`, "crit", c.name, `${c.host} · ${severityText({ ...c.vulns!, high: 0, medium: 0, low: 0 })}`)))}
+      ${section(t("textVulns"), "bad-text", fixable.map((c) => row(`c:${c.host}/${c.name}`, "crit", c.name, `${c.host} · ${severityText({ ...c.vulns!, high: 0, medium: 0, low: 0 })} · ${fixText(c)}`)))}
+      ${section(t("fixWaitTitle"), "warn-text", waitingFix.map((c) => row(`c:${c.host}/${c.name}`, "high", c.name, `${c.host} · ${severityText({ ...c.vulns!, high: 0, medium: 0, low: 0 })} · ${fixText(c)}`)))}
       ${unfixable ? `<p class="pk-rest" data-page="list:threats" tabindex="0" role="button">${esc(t("pkUnfixable").replace("{n}", String(unfixable)))} ›</p>` : ""}
       ${updates.length ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${p.taskButton(updatesTask(updates), { kind: "updates" })}<ul class="list">${updates.map((c) => row(`c:${c.host}/${c.name}`, "upd", c.name, `${c.host} · ${c.tag} → ${c.update!.tag} · ${updateKind(c.update!.kind)}`)).join("")}</ul>` : ""}`;
   }
@@ -243,7 +246,7 @@ function urgent(st: HoloState) {
     down,
     quiet: st.hosts.filter((h) => h.tunnelStale !== null),
     failing: failingSources(st),
-    fixable: st.hosts.flatMap((h) => h.containers).filter((c) => c.vulns?.fixableCritical),
+    fixable: st.hosts.flatMap((h) => h.containers).filter(fixUrgent),
     tunnels: st.hosts.filter((h) => h.tunnelConnections === 0),
     silent: st.hosts.filter((h) => h.up !== false && h.containersStale !== null),
     sites: st.routes.filter((r) => r.ok === false && !r.blocked),

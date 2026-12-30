@@ -2,6 +2,7 @@
 // planets, hyperspace lanes, the Outer Rim gate and every unit on them.
 
 import { seats } from "./seats.ts";
+import { fixUrgent } from "../../shared/fix.ts";
 import type { Alert, Container, Faction, HoloState, HostState, LanDevice, Place, Quota, QuotaTool, Route, Session } from "../../shared/types.ts";
 import { FUEL_PLACES, fuelOf, quotaLevel, type Fuel, type FuelPlace } from "../../shared/quotas.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
@@ -10,7 +11,7 @@ import { NEBULA, nebulaArt, roomArt, windowArt, type RoomTheme } from "./rooms.t
 import { staleText } from "./health.ts";
 import { trendOf } from "./trends.ts";
 import { CELL, FALCON, LAN_ICON, RACK, TABLE, TANK, eyeArt, falconArt, gateArt, lampArt, lanIconArt, podArt, podGlowArt, rackArt, rackHeight, tableArt, tankArt } from "./art.ts";
-import { ago, count, t, tFactionShort, tSessionState, tWhatShort } from "./i18n.ts";
+import { ago, fixShort, t, tFactionShort, tSessionState, tWhatShort } from "./i18n.ts";
 import { lanRealName, newLanDevices, sortForMap } from "./landevices.ts";
 import { drawPixels, drawSprite, planet, spriteSize, type SpriteName, type Variant } from "./sprites.ts";
 
@@ -171,9 +172,9 @@ function lordSpots(): Partial<Record<Place, { x: number; y: number }>> {
   };
 }
 
-/** What makes a container worth more than its name: stopped, a fixable critical CVE, an update. */
+/** What makes a container worth more than its name: stopped, a patched critical CVE, an update. */
 const needsLook = (c: Container) => c.status !== "running" || (c.vulns?.fixableCritical ?? 0) > 0 || c.update !== null;
-const lookRank = (c: Container) => (c.status !== "running" ? 0 : (c.vulns?.fixableCritical ?? 0) > 0 ? 1 : 2);
+const lookRank = (c: Container) => (c.status !== "running" ? 0 : fixUrgent(c) ? 1 : c.update ? 2 : 3);
 
 /** Where the lanes from the gate end, per place. */
 function placeAnchor(): Partial<Record<Place | "edge", { x: number; y: number }>> {
@@ -1476,7 +1477,7 @@ export class Scene {
     const px = this.cellFor(FACTION_SPRITE[c.faction], rowH - 2 * k);
     const { name, lift } = this.unitFrame(c, time, i, px);
     drawSprite(this.ctx, name, x + 11 * k, y + rowH - 1 * k - lift, px, "normal", false, 0);
-    const unfixable = (c.vulns?.critical ?? 0) > 0; // critical, but there is nothing to install yet
+    const unfixable = (c.vulns?.critical ?? 0) > 0; // critical, and nobody has patched it yet
     this.fitText(c.busy ? `${c.name} ⚙` : c.name, x + 23 * k, y + rowH / 2 + 4 * k, w - 25 * k, c.busy ? HOLO : "#cfd8e6", font);
     if (unfixable) {
       this.ctx.fillStyle = "#ff8a80";
@@ -1485,13 +1486,14 @@ export class Scene {
     this.hit({ x, y, w: w - 4 * k, h: rowH }, { type: "container", container: c });
   }
 
-  /** A container with something to do: what it is and why, with a Sith fighter on it for fixable criticals. */
+  /** A container with something to do: what it is and why, with a Sith fighter on it for the criticals that can be dealt with. */
   private drawLookCard(c: Container, b: Box, time: number, i: number, down: boolean): void {
     const { ctx } = this;
     const k = this.ts;
     const running = c.status === "running";
-    const crit = c.vulns?.fixableCritical ?? 0;
-    const tone = !running ? "255,176,46" : crit ? "239,59,48" : "127,227,255";
+    const crit = fixUrgent(c);
+    const waits = !crit && Boolean(c.vulns?.fixableCritical); // amber: there is no image to install yet
+    const tone = !running || waits ? "255,176,46" : crit ? "239,59,48" : "127,227,255";
     ctx.fillStyle = `rgba(${tone},0.1)`;
     this.snapRect(b.x, b.y, b.w, b.h);
     ctx.fillStyle = `rgba(${tone},0.85)`;
@@ -1512,10 +1514,10 @@ export class Scene {
     }
     const why = [
       !running ? t(statusKey(c.status)) : "",
-      crit ? count(crit, "critFix", "critFixN") : "",
+      fixShort(c),
       c.update ? `▲ ${c.update.tag === "digest" ? t("digest") : c.update.tag}` : "",
     ].filter(Boolean).join(" · ");
-    const color = !running ? "#ffb02e" : crit ? "#ff8a80" : HOLO;
+    const color = !running || waits ? "#ffb02e" : crit ? "#ff8a80" : HOLO;
     const tx = b.x + 32 * k;
     if (b.h >= 27 * k) {
       this.fitText(c.name, tx, b.y + b.h / 2 - 2 * k, right - tx, "#ffffff", 12, 800);

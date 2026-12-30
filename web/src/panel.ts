@@ -1,9 +1,10 @@
 // HTML overlay: header, priority strip, side panel (full-screen pages on
 // phones, see showPage) with tabs and detail cards, tooltip, ticker, map controls and the legend.
 
+import { fixUrgent, fixWaiting } from "../../shared/fix.ts";
 import type { Alert, Container, Faction, HealthItem, HoloEvent, HoloState, HostState, JobTask, LanDevice, Route, Session, Settings, SourceKey } from "../../shared/types.ts";
 import { addRow, containerForm, deleteHost, hostForm, lanForm, newHost, putSettings, removeRow, setPath, settingsHtml, settlePlaces } from "./editor.ts";
-import { ago, duration, getLang, setLang, severityText, t, tEvent, tFaction, tFactionRole, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
+import { ago, duration, getLang, setLang, fixText, severityText, t, tEvent, tFaction, tFactionRole, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
 import { LAN_KIND_ORDER, lanName, lanTitles, newLanDevices } from "./landevices.ts";
 import { legendHtml } from "./legend.ts";
 import { factionColor, pickKey, statusKey, type Pick } from "./scene.ts";
@@ -47,7 +48,6 @@ const SESSION_ORDER = { waiting: 0, busy: 1, idle: 2, offline: 3, ended: 4 } as 
 
 const isDown = (h: HostState) => h.up === false;
 const isStopped = (c: Container) => c.status !== "running";
-const fixableCrit = (c: Container) => (c.vulns?.fixableCritical ?? 0) > 0;
 const firing = (a: Alert) => a.state === "Alerting";
 const firingAt = (level: Alert["level"]) => (a: Alert) => firing(a) && a.level === level;
 const LEVEL_ORDER = { critical: 0, warning: 1, info: 2 } as const;
@@ -426,7 +426,7 @@ export class Panel {
     switch (p.type) {
       case "session": return "fleet";
       case "host": return "systems";
-      case "container": return fixableCrit(p.container) ? "threats" : "systems";
+      case "container": return fixUrgent(p.container) || fixWaiting(p.container) ? "threats" : "systems";
       case "route": case "gate": return "routes";
       case "quotas": return "fleet";
       case "alerts": return "threats";
@@ -659,7 +659,8 @@ export class Panel {
     const waiting = this.waitingSessions();
     const down = hosts.filter(isDown);
     const stopped = containers.filter((c) => isStopped(c) && !down.some((h) => h.id === c.host));
-    const fixable = containers.filter(fixableCrit);
+    const fixable = containers.filter(fixUrgent);
+    const waitingFix = containers.filter(fixWaiting);
     const allAlerts = [...hosts.flatMap((h) => h.alerts), ...st.strayAlerts];
     const critAlerts = allAlerts.filter(firingAt("critical"));
     const warnAlerts = allAlerts.filter(firingAt("warning"));
@@ -677,7 +678,7 @@ export class Panel {
     const tabs: [Tab, string, [number, string][]][] = [
       ["fleet", t("tabFleet"), [[waiting.length, "gold"]]],
       ["systems", t("tabSystems"), [[down.length + stopped.length, "bad"], [ailing.length + filling.length, "warn"]]],
-      ["threats", t("tabThreats"), [[fixable.length + critAlerts.length, "bad"], [warnAlerts.length, "warn"]]],
+      ["threats", t("tabThreats"), [[fixable.length + critAlerts.length, "bad"], [warnAlerts.length + waitingFix.length, "warn"]]],
       ["routes", t("tabRoutes"), [[routesDown.length || routesBlocked.length, routesDown.length ? "bad" : "warn"]]],
       ["lan", t("tabLan"), [[lanNew.length, "warn"]]],
       ["log", t("tabLog"), []],
@@ -1037,7 +1038,7 @@ export class Panel {
   }
 
   private hostProblems(h: HostState): number {
-    return (isDown(h) ? 100 : 0) + h.containers.filter(isStopped).length * 10 + h.alerts.filter(firingAt("critical")).length * 8 + h.alerts.filter(firingAt("warning")).length * 3 + h.containers.filter(fixableCrit).length;
+    return (isDown(h) ? 100 : 0) + h.containers.filter(isStopped).length * 10 + h.alerts.filter(firingAt("critical")).length * 8 + h.alerts.filter(firingAt("warning")).length * 3 + h.containers.filter(fixUrgent).length;
   }
 
   private systemsHtml(st: HoloState, stopped: Container[], updates: Container[]): string {
@@ -1096,9 +1097,10 @@ export class Panel {
     const v = c.vulns!;
     return this.row(
       `c:${c.host}/${c.name}`,
-      `<i class="state ${v.fixableCritical ? "crit" : "high"}"></i>
+      `<i class="state ${fixUrgent(c) ? "crit" : "high"}"></i>
       <div class="grow"><strong>${esc(c.name)}</strong><small>${esc(c.host)} · ${esc(c.image)}:${esc(c.tag)}</small>
-      <small class="sev-text">${esc(severityText({ ...v, medium: 0, low: 0 }))}</small></div>`,
+      <small class="sev-text">${esc(severityText({ ...v, medium: 0, low: 0 }))}</small>
+      ${v.fixableCritical ? `<small class="wrap ${fixUrgent(c) ? "bad-text" : "warn-text"}">${esc(fixText(c))}</small>` : ""}</div>`,
     );
   }
 
@@ -1112,7 +1114,7 @@ export class Panel {
     const vuln = st.hosts
       .flatMap((h) => h.containers)
       .filter((c) => (c.vulns?.critical ?? 0) > 0)
-      .sort((a, b) => (b.vulns!.fixableCritical - a.vulns!.fixableCritical) || (b.vulns!.critical - a.vulns!.critical) || (b.vulns!.fixableHigh - a.vulns!.fixableHigh));
+      .sort((a, b) => Number(fixUrgent(b)) - Number(fixUrgent(a)) || (b.vulns!.fixableCritical - a.vulns!.fixableCritical) || (b.vulns!.critical - a.vulns!.critical) || (b.vulns!.fixableHigh - a.vulns!.fixableHigh));
     const alerts = st.hosts.flatMap((h) => h.alerts).sort(byUrgency);
     const later = snoozedHtml(st.snoozed);
     if (!vuln.length && !alerts.length && !st.strayAlerts.length) return `<p class="empty">${esc(t("noThreats"))}</p>${later}`;
@@ -1275,7 +1277,7 @@ export class Panel {
       const sub = wrong.length ? wrong.map((i) => `<span class="pk-${i.tone}">${esc(i.text)}</span>`).join(" · ") : `${esc(c.image)}:${esc(c.tag)}`;
       return this.row(`c:${c.host}/${c.name}`, `<img class="pk-unit${isStopped(c) ? " off" : ""}" src="${spriteUrl(c.faction)}" alt=""><div class="grow"><strong>${esc(c.name)}</strong><small>${sub}</small></div>`);
     };
-    const look = h.containers.filter((c) => containerIssues(c).length).sort((a, b) => Number(isStopped(b)) - Number(isStopped(a)) || (b.vulns?.fixableCritical ?? 0) - (a.vulns?.fixableCritical ?? 0));
+    const look = h.containers.filter((c) => containerIssues(c).length).sort((a, b) => Number(isStopped(b)) - Number(isStopped(a)) || Number(fixUrgent(b)) - Number(fixUrgent(a)) || (b.vulns?.fixableCritical ?? 0) - (a.vulns?.fixableCritical ?? 0));
     const calm = FACTIONS.map((f) => [f, h.containers.filter((c) => c.faction === f && !containerIssues(c).length)] as const).filter(([, l]) => l.length);
     const facts = [
       h.uptimeS !== null ? `${t("uptime")} ${duration(h.uptimeS)}` : "",
@@ -1331,7 +1333,7 @@ export class Panel {
         return `<h2>${esc(c.name)}</h2>
           <p class="tag" style="--c:${factionColor(c.faction)}">${esc(tFaction(c.faction))} · ${esc(tFactionRole(c.faction))}</p>
           ${c.process ? "" : this.editBlock(p, () => containerForm(this.draft!, c))}
-          ${v?.fixableCritical ? `<p class="needs bad">${esc(severityText({ ...v, high: 0, medium: 0, low: 0 }))}</p>` : ""}
+          ${v?.fixableCritical ? `<p class="needs${fixUrgent(c) ? " bad" : ""}"><b>${esc(severityText({ ...v, high: 0, medium: 0, low: 0 }))}</b>. ${esc(fixText(c))}.</p>` : ""}
           ${this.kv([
             ["Host", esc(c.host)],
             [t("status"), `<span class="${isStopped(c) ? "warn-text" : ""}">${esc(t(statusKey(c.status)))}</span>`],
@@ -1367,7 +1369,7 @@ export class Panel {
           ${routes.length ? `<h3>${esc(t("tabRoutes"))}</h3><ul class="list">${routes.map((r) => this.routeRow(r)).join("")}</ul>` : ""}
           ${h?.containers.length ? `<h3>${esc(t("containers"))}</h3><ul class="list compact">${[...h.containers]
             .sort((a, b) => Number(isStopped(b)) - Number(isStopped(a)))
-            .map((c) => this.containerRow(c, `${esc(c.image)}:${esc(c.tag)}`, `${c.update ? "<span class=upd>▲</span>" : ""}${c.vulns?.fixableCritical ? `<b class="sev c" title="${esc(severityText(c.vulns))}">!</b>` : ""}${isStopped(c) ? `<span class="pill bad">${esc(t(statusKey(c.status)))}</span>` : ""}`))
+            .map((c) => this.containerRow(c, `${esc(c.image)}:${esc(c.tag)}`, `${c.update ? "<span class=upd>▲</span>" : ""}${c.vulns?.fixableCritical ? `<b class="sev ${fixUrgent(c) ? "c" : "h"}" title="${esc(`${severityText(c.vulns)}. ${fixText(c)}`)}">!</b>` : ""}${isStopped(c) ? `<span class="pill bad">${esc(t(statusKey(c.status)))}</span>` : ""}`))
             .join("")}</ul>` : ""}`;
       }
       case "route": {

@@ -86,7 +86,8 @@ export class VulnView {
     const kevLow = d.findings.filter((f) => f.kev && f.severity !== "CRITICAL" && f.severity !== "HIGH");
     const key = keyOf(c);
     const fixable = d.findings.some((f) => f.fixed);
-    const hint = fixable ? (c.update ? t("vulnUpdateHint").replace("{tag}", c.update.tag) : t("vulnNoUpdateHint")) : "";
+    // with a patched critical, the card already says at the top what to do
+    const hint = !fixable || c.vulns.fixableCritical || c.updateSnoozed ? "" : c.update ? t("vulnUpdateHint").replace("{tag}", c.update.tag === "digest" ? t("digest") : c.update.tag) : t(c.built ? "vulnRebuildHint" : "vulnNoUpdateHint");
     const rows = (list: VulnFinding[]) => list.map((f) => this.row(key, f, d.canMark)).join("");
     return `${head}
       <p class="dim small">${esc(t("vulnScanned"))} ${d.scannedAt ? esc(ago(Date.parse(d.scannedAt))) : "?"}${entry.error ? ` · <span class="bad-text">${esc(t("vulnUnavailable"))}</span>` : ""}</p>

@@ -1,6 +1,7 @@
 // UI strings in Spanish and English.
 
-import type { AlertLevel, EventKind, Faction, LanKind, LanWhat, PasskeyHere, SessionState, VexJustification } from "../../shared/types.ts";
+import { fixAction } from "../../shared/fix.ts";
+import type { AlertLevel, Container, EventKind, Faction, LanKind, LanWhat, PasskeyHere, SessionState, VexJustification } from "../../shared/types.ts";
 
 export type Lang = "es" | "en";
 
@@ -81,7 +82,17 @@ const es = {
   sitesDown: "web caída",
   sitesDownN: "webs caídas",
   sitesBlocked: "bloqueo LaLiga",
-  fixableCves: "con CVE crítico arreglable",
+  fixableCves: "con CVE crítico por atender",
+  fixWaitTitle: "CVE críticos esperando imagen nueva",
+  fixUpdate: "Actualiza a {tag}: puede traer el arreglo",
+  fixUpdateDigest: "Hay imagen nueva del mismo tag: puede traer el arreglo",
+  fixRebuild: "Se construye en la máquina: reconstruye la imagen para que coja el arreglo",
+  fixSnoozed: "Has aplazado su actualización, que puede traer el arreglo",
+  fixWait: "Toca esperar: ya tienes la última imagen y todavía no trae el arreglo",
+  fixExploited: "Hay una que se está explotando activamente (KEV)",
+  fixRebuildShort: "reconstruir",
+  fixSnoozedShort: "aplazado",
+  fixWaitShort: "esperando imagen",
   updatesShort: "actualizaciones",
   stoppedShort: "parados",
   stopped: "Parados",
@@ -133,8 +144,8 @@ const es = {
   mediumN: "medias",
   low: "baja",
   lowN: "bajas",
-  fixableOne: "arreglable",
-  fixableN: "arreglables",
+  fixableOne: "con parche",
+  fixableN: "con parche",
   major: "mayor",
   minor: "menor",
   patch: "parche",
@@ -289,6 +300,7 @@ const es = {
   vulnKevTitle: "CISA la tiene en su catálogo de vulnerabilidades explotadas activamente: va primero",
   vulnCritical: "Críticas",
   vulnUpdateHint: "Hay actualización ({tag}): actualizar quita las que ya tienen versión arreglada si la imagen nueva la trae.",
+  vulnRebuildHint: "La imagen se construye en la máquina: al reconstruirla se van las que ya tienen versión arreglada, si la base y los paquetes la traen.",
   vulnNoUpdateHint: "Las que tienen versión arreglada desaparecen cuando el proyecto publique una imagen con ella.",
   vulnMark: "No aplica",
   vulnAssessed: "Marcadas como no aplica",
@@ -557,7 +569,17 @@ const en: Dict = {
   sitesDown: "site down",
   sitesDownN: "sites down",
   sitesBlocked: "LaLiga blocking",
-  fixableCves: "with a fixable critical CVE",
+  fixableCves: "with a critical CVE to deal with",
+  fixWaitTitle: "Critical CVEs waiting for a new image",
+  fixUpdate: "Update to {tag}: it may bring the fix",
+  fixUpdateDigest: "There is a new image for the same tag: it may bring the fix",
+  fixRebuild: "Built on the machine: rebuild the image to pick up the fix",
+  fixSnoozed: "You put off its update, which may bring the fix",
+  fixWait: "Wait: this is the newest image and it does not have the fix yet",
+  fixExploited: "One of them is being exploited in the wild (KEV)",
+  fixRebuildShort: "rebuild",
+  fixSnoozedShort: "put off",
+  fixWaitShort: "waiting for an image",
   updatesShort: "updates",
   stoppedShort: "stopped",
   stopped: "Stopped",
@@ -609,8 +631,8 @@ const en: Dict = {
   mediumN: "medium",
   low: "low",
   lowN: "low",
-  fixableOne: "fixable",
-  fixableN: "fixable",
+  fixableOne: "patched",
+  fixableN: "patched",
   major: "major",
   minor: "minor",
   patch: "patch",
@@ -765,6 +787,7 @@ const en: Dict = {
   vulnKevTitle: "In CISA's catalog of vulnerabilities exploited in the wild: fix or assess it first",
   vulnCritical: "Critical",
   vulnUpdateHint: "An update is available ({tag}): updating removes the ones with a fixed version if the new image ships it.",
+  vulnRebuildHint: "The image is built on the machine: rebuilding it removes the ones with a fixed version, if its base and packages ship it.",
   vulnNoUpdateHint: "The ones with a fixed version go away when the project publishes an image that ships it.",
   vulnMark: "Not applicable",
   vulnAssessed: "Marked not applicable",
@@ -1256,6 +1279,24 @@ export function severityText(v: { critical: number; high: number; medium: number
   if (v.medium) parts.push(count(v.medium, "medium", "mediumN"));
   if (v.low) parts.push(count(v.low, "low", "lowN"));
   return parts.join(" · ") || t("none");
+}
+
+/** What to do about its patched critical CVEs, in a sentence. */
+export function fixText(c: Container): string {
+  const action = fixAction(c);
+  if (!action) return "";
+  const what =
+    action === "update" ? (c.update!.tag === "digest" ? t("fixUpdateDigest") : t("fixUpdate").replace("{tag}", c.update!.tag))
+    : t(({ rebuild: "fixRebuild", snoozed: "fixSnoozed", wait: "fixWait" } as const)[action]);
+  return c.vulns!.exploited ? `${t("fixExploited")}. ${what}` : what;
+}
+
+/** The same in two words, after the count; an update is said by its own ▲. */
+export function fixShort(c: Container): string {
+  const action = fixAction(c);
+  if (!action) return "";
+  const how = action === "update" ? "" : t(({ rebuild: "fixRebuildShort", snoozed: "fixSnoozedShort", wait: "fixWaitShort" } as const)[action]);
+  return [count(c.vulns!.fixableCritical, "critFix", "critFixN"), c.vulns!.exploited ? "KEV" : "", how].filter(Boolean).join(" · ");
 }
 
 /** major / minor / patch / new image. */

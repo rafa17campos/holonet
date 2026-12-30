@@ -34,7 +34,7 @@ and in text mode, and its pilots stand next to the pod.
 | Bounty hunter | scrapers and downloaders |
 | BB-8 | Hermes |
 | Jawa | anything no rule matches (see `FACTION_RULES` in `server/settings.ts`; pick a type for a container from its card) |
-| Sith fighter | a container with a **fixable** critical CVE (parked on its card) |
+| Sith fighter | a container with a critical CVE **you can deal with** (parked on its card; see below) |
 | Sith lord | firing Grafana alerts on that host |
 | Sith ship adrift by the gate | firing alerts that belong to no machine (no `host` or `instance` label that names one); they have a group of their own in the panel |
 | Yellow ▲ | an image update is available (WUD) |
@@ -45,6 +45,20 @@ CVE, an update) get a card that says what it is; the healthy ones stand
 below in formation, one row per kind, always with their names. When a
 machine's WUD stops reporting, its last known containers stay, greyed out,
 with how old the data is.
+
+A critical CVE with a patched package is not always something to do: what
+counts is whether there is an image that has it (`shared/fix.ts`).
+
+| Case | Shown | What it says |
+|---|---|---|
+| WUD knows a newer image | red, Sith fighter | update; it *may* bring the fix (the new image is not scanned) |
+| The image is built on the machine | red, Sith fighter | rebuild it |
+| Already on the newest image | amber | wait for a new image |
+| Its update is put off | amber | the update is put off |
+| Any of these, with a CVE in CISA's KEV catalogue | red, Sith fighter | it is being exploited |
+
+An image counts as built on the machine when vulnwatch had to read it there
+(`vulnwatch_sbom_image_size_bytes`) and WUD finds it in no registry.
 
 What moves means something: a shuttle flies from the gate to a machine when a
 container is deployed or comes back, smoke rises from a machine above 90 %
@@ -357,7 +371,7 @@ WUD offers an update. **Not applicable** opens a short form:
 holonet stores nothing: vulnwatch keeps the marks as a standard OpenVEX
 document (the same file works with `trivy --vex`) and applies them itself,
 so a marked CVE leaves its counts, its metrics (the Sith fighters and the
-"fixable critical" chip here), its Grafana alerts and the summary Hermes
+critical CVE chip here), its Grafana alerts and the summary Hermes
 reads. Marked CVEs are listed apart in the card with the reason, who marked
 them and when; **Undo** removes the statement. Counts on the map follow once
 Prometheus scrapes vulnwatch again (a minute or two); the card changes at
@@ -435,7 +449,7 @@ whose `Host` is not an accepted name get 421 (DNS rebinding).
 The **Texto/Text** button in the header (remembered per browser) swaps the
 map for a plain page with the same live state: first what needs doing (who is
 waiting, with the resume command; what is down; firing alerts; stopped
-containers; fixable CVEs; new LAN devices; sources failing), then sessions,
+containers; critical CVEs to deal with; new LAN devices; sources failing), then sessions,
 machines, public sites, pending updates, critical CVEs, the home network and
 the latest events. The name of a LAN device opens its card, with its **Edit**
 button, over the page. The map stops drawing while text mode is on.
@@ -452,7 +466,7 @@ instead of the map with a panel, in four tabs:
   the session on claude.ai, or copies the resume command without Remote
   Control.
 - **Alerts**: outages, alerts, stopped containers, backups and expiries,
-  fixable critical CVEs and updates.
+  critical CVEs (to deal with, and waiting for an image) and updates.
 - **Map**: the galaxy, stacked in one column.
 
 Whatever you tap opens full screen, and the phone's back button or gesture

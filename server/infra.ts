@@ -71,6 +71,9 @@ export const QUERIES = {
   wud: "wud_containers",
   vulns: "vulnwatch_deployment_vulnerabilities",
   fixable: "vulnwatch_deployment_vulnerabilities_fixable",
+  exploited: "vulnwatch_deployment_vulnerabilities_kev",
+  // the images vulnwatch had to read on the machine itself
+  onMachine: "vulnwatch_sbom_image_size_bytes",
 } as const;
 type QueryName = keyof typeof QUERIES;
 
@@ -94,7 +97,7 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
   });
   if (failed.includes("up")) throw (settled[names.indexOf("up")] as PromiseRejectedResult).reason;
   const lost = (...q: QueryName[]) => q.some((n) => failed.includes(n));
-  const { up, cpu, mem, disk, diskByMount, uptime, winCpu, winMemFree, winMemTotal, winDisk, winBoot, gpuLoad, gpuTemp, tunnels, wud, vulns, fixable } = r;
+  const { up, cpu, mem, disk, diskByMount, uptime, winCpu, winMemFree, winMemTotal, winDisk, winBoot, gpuLoad, gpuTemp, tunnels, wud, vulns, fixable, exploited, onMachine } = r;
 
   const upByJob = byLabel(up, "job");
   const cpuByJob = byLabel(cpu, "job");
@@ -135,6 +138,11 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
     if (s.metric.severity === "HIGH") v.fixableHigh = num(s);
     vulnIndex.set(vulnKey(s), v);
   }
+  for (const s of exploited) {
+    const v = vulnIndex.get(vulnKey(s));
+    if (v && num(s) > 0) v.exploited = num(s);
+  }
+  const readOnMachine = new Set(onMachine.map(vulnKey));
 
   const containersByHost = new Map<string, Container[]>();
   for (const s of wud) {
@@ -158,6 +166,8 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
         ? { tag: candidate && candidate !== current ? candidate : "digest", kind: undef(m.update_kind_semver_diff) ?? undef(m.update_kind_kind) ?? "unknown" }
         : null,
       vulns: vulnIndex.get(`${host}/${name}`) ?? null,
+      // one that WUD does find in a registry was only read there for convenience
+      ...(readOnMachine.has(`${host}/${name}`) && !undef(m.result_digest) ? { built: true } : {}),
       ...(undef(m.image_id) ? { imageId: m.image_id.replace(/^sha256:/, "").slice(0, 16) } : {}),
     };
     const list = containersByHost.get(host) ?? [];
@@ -216,8 +226,11 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
         // Keep the old Docker containers, with the fresh host processes.
         const fresh = containers.filter((c) => c.process);
         containers = [...old.containers.filter((c) => !c.process), ...fresh].sort((a, b) => a.name.localeCompare(b.name));
-      } else if (lost("vulns", "fixable")) {
-        containers = containers.map((c) => ({ ...c, vulns: old.containers.find((o) => o.name === c.name)?.vulns ?? c.vulns }));
+      } else if (lost("vulns", "fixable", "exploited", "onMachine")) {
+        containers = containers.map((c) => {
+          const was = old.containers.find((o) => o.name === c.name);
+          return was ? { ...c, vulns: was.vulns ?? c.vulns, ...(was.built ? { built: true } : {}) } : c;
+        });
       }
       if (h.nodeJob ? lost("cpu") : lost("winCpu")) cpuV = old.cpu;
       if (h.nodeJob ? lost("mem") : lost("winMemFree", "winMemTotal")) memV = old.mem;
