@@ -33,8 +33,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      # no provenance: it would be two more versions of the package for each image, and the
+      # cleanup below counts versions
       - run: |
-          docker build -t holonet:ci \
+          docker build -t holonet:ci --provenance=false \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --label org.opencontainers.image.revision=${{ github.sha }} .
       - name: The image starts and answers
@@ -79,6 +81,8 @@ jobs:
             docker tag holonet:ci "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
           done
+      - name: It is one version of the package
+        run: docker manifest inspect "$IMAGE:main" | jq -e 'has("manifests") | not'
       # enough to go back a few changes; older ones can be built again from their commit
       - name: Keep the last five
         uses: actions/delete-package-versions@v5
