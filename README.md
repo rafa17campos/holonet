@@ -155,7 +155,8 @@ All read-only.
   Claude Code, Codex and Antigravity, see "Quota used".
 - **Hooks** on other machines post session events to `/api/hook`.
 - **vulnwatch API** (optional, `vulnwatchUrl` in the settings): the CRITICAL
-  and HIGH findings of each container with their fixed versions, and the
+  and HIGH findings of each container with what each one is (its title, in
+  English) and their fixed versions, and the
   "not applicable" marks (`/v1/report`, cached 20 s). Marks are the only
   writes holonet sends anywhere (see below).
 - **Site probes**: a GET to each watched URL every 2 minutes. Anything below

@@ -366,6 +366,7 @@ h4 { margin: 8px 0 2px; font-size: 11px; color: var(--holo-dim); font-weight: 60
 .list.vulns a { color: var(--holo); }
 .list.vulns code { color: #e6e8ec; word-break: break-all; }
 .list.vulns small { color: var(--muted); flex-basis: 100%; word-break: break-word; }
+.list.vulns .what { flex-basis: 100%; font-size: 12px; overflow-wrap: anywhere; }
 .list.vulns li.na { opacity: 0.8; }
 .list.vulns b.sev { font-size: 10px; padding: 0 4px; }
 .list.vulns b.sev.c { background: rgba(239, 59, 48, 0.25); color: #ff8a80; }
