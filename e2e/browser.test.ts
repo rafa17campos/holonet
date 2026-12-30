@@ -209,7 +209,16 @@ test("the fuel on the map leads to the quotas, and the summary of what happened 
     for (let x = map.width * 0.2; x < map.width * 0.6; x += 25) {
       for (let y = map.height * 0.75; y < map.height * 0.97; y += 30) {
         await page.mouse.move(x, y);
-        if (await fuel.isVisible()) return page.mouse.click(x, y);
+        if (!(await fuel.isVisible())) continue;
+        // the store is next to the tanks, with a gap between them
+        const edge = async (from: number, seen: boolean) => {
+          for (let at = from; at < from + 150; at += 3) {
+            await page.mouse.move(at, y);
+            if ((await fuel.isVisible()) === seen) return at;
+          }
+          return assert.fail(seen ? "no store next to the tanks" : "the tanks have no end");
+        };
+        return page.mouse.click((await edge(await edge(x, false), true)) + 5, y);
       }
     }
     assert.fail("no fuel depot on the map");

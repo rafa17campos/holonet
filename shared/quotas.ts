@@ -27,20 +27,32 @@ const plansOf = (q: Quota): { scope: string | null; limits: QuotaLimit[]; left: 
     return { scope, limits, left: Math.min(...limits.map((l) => l.left ?? 1)) };
   });
 
-/** A level of a tank: what a group of models (null: all of them) has left before some limit stops it. */
+/** Where the fuel is: the tanks hold what is left of the short windows (5 hours), the store what is left of the long ones (the week). Either can stop a tool. */
+export const FUEL_PLACES = ["tanks", "store"] as const;
+export type FuelPlace = (typeof FUEL_PLACES)[number];
+/** Longer windows than this are for the store. */
+export const TANK_HOURS = 48;
+
+/** A level: what a group of models (null: the whole tool) has left of its tightest limit in one of the places, and the window of that limit. */
 export interface Fuel {
   scope: string | null;
   left: number;
+  hours: number;
 }
 
-/** The fuel of a tool: one level, or one for each group of models when they share no limit; none when it never said. */
-export function fuelOf(q: Quota): Fuel[] {
-  const plans = plansOf(q);
-  const all = plans.filter((p) => p.scope === null);
-  return (all.length ? all : plans).map(({ scope, left }) => ({ scope, left }));
+/**
+ * The fuel of a tool in one of the places: one level, or one for each group of
+ * models when the tool has no limit for all of them; none when it has no such
+ * limit or never said. The limit of a single model is not the tool's.
+ */
+export function fuelOf(q: Quota, place: FuelPlace): Fuel[] {
+  const whole = q.limits.some((l) => l.scope === null);
+  return plansOf({ ...q, limits: q.limits.filter((l) => (l.hours > TANK_HOURS) === (place === "store")) })
+    .filter((p) => !whole || p.scope === null)
+    .map(({ scope, limits, left }) => ({ scope, left, hours: limits.find((l) => (l.left ?? 1) === left)!.hours }));
 }
 
-/** A tank that goes up by less than this was not filled: the reading moved. */
+/** What goes up by less than this was not filled: the reading moved. */
 const REFUEL_AT = 0.05;
 
 /** True when a level is clearly higher than in the reading before: one of its limits started again. */

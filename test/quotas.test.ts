@@ -10,7 +10,7 @@ import { after, before, test } from "node:test";
 import { converse, parseTools, quotas, readAgy, readClaude, readCodex } from "../launcher/quotas.ts";
 import { QUOTA_ENTRYPOINT, fuelOf, lowQuotas, nextJob, quotaLevel, quotaPace, refilled } from "../shared/quotas.ts";
 import { applyPatch } from "../shared/patch.ts";
-import type { Quota } from "../shared/types.ts";
+import type { HoloState, Quota } from "../shared/types.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "holonet-quotas-"));
 process.env.HOLONET_DATA_DIR = dir;
@@ -20,7 +20,7 @@ process.env.HOLONET_LAUNCHER_SOCKET = join(dir, "run/launcher.sock");
 const { makePatch } = await import("../server/patch.ts");
 const { refreshPlans, snapshot } = await import("../server/state.ts");
 Object.assign(globalThis, { localStorage: { getItem: () => "en", setItem: () => undefined } });
-const { tankText } = await import("../web/src/quotas.ts");
+const { fuelTexts, fuelTitle, refills, tankText } = await import("../web/src/quotas.ts");
 const { mergeQuotas, quotaList, silentTools } = await import("../server/quotas.ts");
 const { collectRegistrySessions } = await import("../server/sessions.ts");
 
@@ -119,18 +119,50 @@ test("the even pace goes from all to nothing along the window", () => {
   assert.equal(quotaPace({ ...limit, resetsAt: null }, at), null);
 });
 
-test("the fuel of a tool is what its limits still let it spend, by group when they share none", () => {
+test("the tanks have what the 5 hours let a tool spend and the store what the week does, by group when they share no limit", () => {
   const l = (scope: string | null, hours: number, left: number | null) => ({ scope, hours, left, resetsAt: null });
-  const fuel = (...limits: ReturnType<typeof l>[]) => fuelOf({ tool: "claude", limits, at: 1, error: null }).map((f) => f.left);
-  assert.deepEqual(fuel(l(null, 5, 0.9), l(null, 168, 0.3)), [0.3], "the tightest limit rules");
-  assert.deepEqual(fuel(l(null, 5, 0.7), l("One", 168, 0)), [0.7], "one model is out, the rest go on");
-  assert.deepEqual(fuel(l("One", 5, 0), l("One", 168, 0.8), l("Two", 5, 0.7), l("Two", 168, 0.6)), [0, 0.6], "groups with nothing in common");
-  assert.deepEqual(fuel(l(null, 5, null)), [1], "started again since it was read");
-  assert.deepEqual(fuel(), []);
+  const fuel = (...limits: ReturnType<typeof l>[]) => (["tanks", "store"] as const).map((place) => fuelOf({ tool: "claude", limits, at: 1, error: null }, place).map((f) => f.left));
+  assert.deepEqual(fuel(l(null, 5, 0.9), l(null, 168, 0.3)), [[0.9], [0.3]]);
+  assert.deepEqual(fuel(l(null, 5, 0.7), l(null, 168, 0.6), l("One", 168, 0)), [[0.7], [0.6]], "one model is out, the rest go on");
+  assert.deepEqual(fuel(l(null, 5, 0.7), l("One", 168, 0)), [[0.7], []], "nor is its week the week of the tool");
+  assert.deepEqual(fuel(l(null, 48, 0.7), l(null, 49, 0.6)), [[0.7], [0.6]], "two days are still for the tanks");
+  assert.deepEqual(fuel(l("One", 5, 0), l("One", 168, 0.8), l("Two", 5, 0.7), l("Two", 168, 0.6)), [[0, 0.7], [0.8, 0.6]], "groups with nothing in common");
+  assert.deepEqual(fuel(l(null, 168, 0.4), l(null, 720, 0.2)), [[], [0.2]], "nothing by the hour; the tightest of the long ones");
+  assert.deepEqual(fuel(l(null, 5, null)), [[1], []], "started again since it was read");
+  assert.deepEqual(fuel(), [[], []]);
+});
+
+test("the words for the fuel name the window each level is of", () => {
+  const l = (scope: string | null, hours: number, left: number) => ({ scope, hours, left, resetsAt: null });
+  const q = (tool: Quota["tool"], limits: ReturnType<typeof l>[], error: string | null = null): Quota => ({ tool, limits, at: 1, error });
+  const texts = (...quotas: Quota[]) => fuelTexts({ quotas } as HoloState).map((f) => [f.text, f.bad]);
+  assert.deepEqual(texts(q("claude", [l(null, 5, 0.9), l(null, 168, 0.05)])), [["Claude: 90% (5 h), 5% (week) left", true]]);
+  assert.deepEqual(texts(q("agy", [l("One", 5, 1), l("One", 168, 0.5), l("Two", 168, 0.8)])), [["Antigravity · One: 100% (5 h), 50% (week) left", false], ["Antigravity · Two: 80% (week) left", false]]);
+  assert.deepEqual(texts(q("codex", [l(null, 720, 0.4), l(null, 168, 0.7)])), [["Codex: 40% (30 d) left", false]], "the tightest one, by its name");
+  assert.deepEqual(texts(q("codex", [], "no")), [["Codex: not answering", true]]);
+
+  const week = q("claude", [l(null, 5, 0.9), l(null, 168, 0.5)]);
+  assert.deepEqual([fuelTitle([week], "tanks"), fuelTitle([week], "store")], ["TANKS · 5 h", "STORE · week"]);
+  assert.equal(fuelTitle([week, q("codex", [l(null, 720, 0.4)])], "store"), "STORE", "a week and a month");
+  assert.equal(fuelTitle([q("codex", [l(null, 168, 0.4)])], "tanks"), "TANKS", "nobody has one");
+});
+
+test("a tanker goes to what was filled, the tanks or the store", () => {
+  const q = (tool: Quota["tool"], five: number, week: number, error: string | null = null): Quota => ({ tool, at: 1, error, limits: [{ scope: null, hours: 5, left: five, resetsAt: null }, { scope: null, hours: 168, left: week, resetsAt: null }] });
+  const known = new Map();
+  const next = (...list: Quota[]) => refills(known, list).map((f) => [f.tool, f.place, f.from[0].left]);
+  assert.deepEqual(next(q("claude", 0.1, 0.2), q("codex", 0.3, 0.4)), [], "the first reading");
+  assert.deepEqual(next(q("claude", 1, 0.2), q("codex", 0.3, 1)), [["claude", "tanks", 0.1], ["codex", "store", 0.4]]);
+  assert.deepEqual(next(q("claude", 1, 0.2), q("codex", 0.3, 1)), [], "once");
+  assert.deepEqual(next(q("claude", 0.5, 0.1)), []);
+  assert.deepEqual(next(q("claude", 1, 1, "no")), [], "old numbers fill nothing");
+  assert.deepEqual(next(q("claude", 1, 1)), [["claude", "tanks", 0.5], ["claude", "store", 0.1]], "both, from what they had when it last answered");
+  next(q("claude", 0.1, 0.1), q("codex", 0.1, 0.1));
+  assert.deepEqual(next(q("claude", 1, 1), q("codex", 1, 1)).map(([tool, place]) => `${place} ${tool}`), ["tanks claude", "tanks codex", "store claude", "store codex"], "from left to right");
 });
 
 test("a tank is filled when a level goes up for real, whatever the order they come in", () => {
-  const f = (...levels: [string | null, number][]) => levels.map(([scope, left]) => ({ scope, left }));
+  const f = (...levels: [string | null, number][]) => levels.map(([scope, left]) => ({ scope, left, hours: 5 }));
   assert.equal(refilled([], f([null, 1])), false, "the first reading");
   assert.equal(refilled(f([null, 0.2]), f([null, 1])), true);
   assert.equal(refilled(f([null, 0.9]), f([null, 0.2])), false, "spent");
@@ -141,7 +173,7 @@ test("a tank is filled when a level goes up for real, whatever the order they co
 });
 
 test("the figure under a tank fits: one, two apart, or the lowest of many", () => {
-  assert.deepEqual([[], [0.881], [1, 1], [0.45, 0.9], [0.5, 0.2, 0.9]].map(tankText), ["?", "88%", "100%", "45·90", "20%"]);
+  assert.deepEqual([[], [0.881], [1, 1], [0.45, 0.9], [0.5, 0.2, 0.9]].map(tankText), ["–", "88%", "100%", "45·90", "20%"]);
 });
 
 test("the next job goes to whoever would waste the most, and has room now", () => {

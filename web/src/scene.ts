@@ -3,13 +3,13 @@
 
 import { seats } from "./seats.ts";
 import type { Alert, Container, Faction, HoloState, HostState, LanDevice, Place, Quota, QuotaTool, Route, Session } from "../../shared/types.ts";
-import { fuelOf, quotaLevel, refilled, type Fuel } from "../../shared/quotas.ts";
+import { FUEL_PLACES, fuelOf, quotaLevel, type Fuel, type FuelPlace } from "../../shared/quotas.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
-import { tankText } from "./quotas.ts";
+import { fuelKey, fuelTitle, refills, tankText, type Refill } from "./quotas.ts";
 import { NEBULA, nebulaArt, roomArt, windowArt, type RoomTheme } from "./rooms.ts";
 import { staleText } from "./health.ts";
 import { trendOf } from "./trends.ts";
-import { CELL, FALCON, LAN_ICON, TABLE, TANK, eyeArt, falconArt, gateArt, lampArt, lanIconArt, podArt, podGlowArt, tableArt, tankArt } from "./art.ts";
+import { CELL, FALCON, LAN_ICON, RACK, TABLE, TANK, eyeArt, falconArt, gateArt, lampArt, lanIconArt, podArt, podGlowArt, rackArt, rackHeight, tableArt, tankArt } from "./art.ts";
 import { ago, count, t, tFactionShort, tSessionState, tWhatShort } from "./i18n.ts";
 import { lanRealName, newLanDevices, sortForMap } from "./landevices.ts";
 import { drawPixels, drawSprite, planet, spriteSize, type SpriteName, type Variant } from "./sprites.ts";
@@ -66,9 +66,13 @@ const WALK_SPEED = 45;
 const SMOKE_AT = 0.9;
 /** Seconds a supply ship takes from the gate to where something was deployed. */
 const FLIGHT_S = 7;
-/** Seconds a tanker takes from the gate to the depot, and then to fill the tank. */
+/** Seconds a tanker takes from the gate to the depot or the store, and then to fill the tank or rack. */
 const TANKER_S = 6;
 const FILLING_S = 3;
+/** Seconds between tankers: the one before has unloaded and gone. */
+const TANKER_GAP_S = FILLING_S + 1;
+/** The fuel and its light side, by how much is left. */
+const FUEL_COLORS = { crit: ["#ef3b30", "#ff8a80"], warn: ["#ffb02e", "#ffe27a"], "": ["#3fcf6e", "#5cff8a"], unknown: ["#4a5468", "#6b7482"] };
 /** How much a tank may grow for its cells to be whole pixels. */
 const TANK_FIT = 0.1;
 const FONT = 'ui-monospace, "JetBrains Mono", Menlo, monospace';
@@ -106,16 +110,17 @@ const LANDSCAPE = {
   tatooinePilots: { x: 1430, y: 625, w: 165, h: 160 },
   gate: { x: 1084, y: 612, r: 24 },
   stray: { x: 1078, y: 480 },
-  depot: { x: 556, y: 1052, w: 208, h: 164 },
-  lan: { x: 785, y: 1036, w: 805, h: 180 },
-  lanRadar: { x: 842, y: 1133, r: 46 },
-  lanRoster: { x: 902, y: 1064, w: 680, h: 146 },
+  depot: { x: 556, y: 1052, w: 118, h: 164 },
+  store: { x: 688, y: 1052, w: 118, h: 164 },
+  lan: { x: 821, y: 1036, w: 769, h: 180 },
+  lanRadar: { x: 878, y: 1133, r: 46 },
+  lanRoster: { x: 938, y: 1064, w: 644, h: 146 },
 };
 
 type Layout = typeof LANDSCAPE;
 
 const PORTRAIT: Layout = {
-  world: { w: 640, h: 4580 },
+  world: { w: 640, h: 4730 },
   home: { x: 8, y: 20, w: 624, h: 2360 },
   base: { x: 18, y: 40, w: 604, h: 1170 },
   bridge: { x: 32, y: 150, w: 576, h: 1045 },
@@ -137,18 +142,19 @@ const PORTRAIT: Layout = {
   groguPilots: { x: 135, y: 2400, w: 485, h: 130 },
   falconRoster: { x: 30, y: 2150, w: 582, h: 80 },
   hangarPilots: { x: 30, y: 2240, w: 582, h: 120 },
-  naboo: { x: 235, y: 2820, r: 80 },
-  nabooRoster: { x: 20, y: 2930, w: 600, h: 440 },
-  nabooPilots: { x: 335, y: 2740, w: 290, h: 170 },
-  tatooine: { x: 235, y: 3490, r: 80 },
-  tatooineRoster: { x: 20, y: 3600, w: 600, h: 500 },
-  tatooinePilots: { x: 335, y: 3410, w: 290, h: 170 },
+  naboo: { x: 235, y: 2970, r: 80 },
+  nabooRoster: { x: 20, y: 3080, w: 600, h: 440 },
+  nabooPilots: { x: 335, y: 2890, w: 290, h: 170 },
+  tatooine: { x: 235, y: 3640, r: 80 },
+  tatooineRoster: { x: 20, y: 3750, w: 600, h: 500 },
+  tatooinePilots: { x: 335, y: 3560, w: 290, h: 170 },
   gate: { x: 360, y: 2600, r: 24 },
   stray: { x: 500, y: 2600 },
   depot: { x: 18, y: 2584, w: 228, h: 136 },
-  lan: { x: 18, y: 4150, w: 604, h: 410 },
-  lanRadar: { x: 540, y: 4220, r: 40 },
-  lanRoster: { x: 30, y: 4266, w: 582, h: 286 },
+  store: { x: 18, y: 2734, w: 228, h: 136 },
+  lan: { x: 18, y: 4300, w: 604, h: 410 },
+  lanRadar: { x: 540, y: 4370, r: 40 },
+  lanRoster: { x: 30, y: 4416, w: 582, h: 286 },
 };
 
 let L: Layout = LANDSCAPE;
@@ -223,12 +229,12 @@ export class Scene {
   /** Supply ships on their way: something was just deployed or came back. */
   private flights: { place: Place; start: number }[] = [];
   private lastEventAt = 0;
-  /** What each tank held the last time the map was seen with its tool answering, to notice when it is filled. */
-  private fuel = new Map<QuotaTool, Fuel[]>();
-  /** The tanks may have changed since the last frame. */
+  /** What each tank and rack held the last time the map was seen with its tool answering, to notice when it is filled. */
+  private fuel = new Map<string, Fuel[]>();
+  /** The tanks and racks may have changed since the last frame. */
   private fuelNews = false;
   /** Tankers on their way or unloading. */
-  private tankers = new Map<QuotaTool, { from: Fuel[]; start: number }>();
+  private tankers = new Map<string, Refill & { start: number }>();
 
   private canvas: HTMLCanvasElement;
   private cb: SceneCallbacks;
@@ -275,18 +281,18 @@ export class Scene {
   }
 
   /**
-   * A tanker for every tool that has more left than before: one of its limits
-   * started again. Called from a frame, so what is filled while nobody is
-   * looking waits for the map to be seen.
+   * A tanker for every tank or rack with more in it than before: one of its
+   * limits started again. They leave one after another. Called from a frame, so
+   * what is filled while nobody is looking waits for the map to be seen.
    */
   private refuel(): void {
     this.fuelNews = false;
-    for (const q of this.state?.quotas ?? []) {
-      const now = q.error ? [] : fuelOf(q);
-      if (!now.length) continue;
-      const before = this.fuel.get(q.tool) ?? [];
-      this.fuel.set(q.tool, now);
-      if (!this.reduced && refilled(before, now)) this.tankers.set(q.tool, { from: before, start: performance.now() });
+    const now = performance.now();
+    let start = Math.max(now, ...[...this.tankers.values()].map((trip) => trip.start + TANKER_GAP_S * 1000));
+    for (const fill of refills(this.fuel, this.state?.quotas ?? [])) {
+      if (this.reduced) continue;
+      this.tankers.set(fuelKey(fill.tool, fill.place), { ...fill, start });
+      start += TANKER_GAP_S * 1000;
     }
   }
 
@@ -612,7 +618,7 @@ export class Scene {
     this.drawHome(time);
     this.drawPipes();
     this.drawTankers();
-    this.drawDepot(time);
+    for (const place of FUEL_PLACES) this.drawFuel(place, time);
     this.drawPlanets(time);
     this.drawLanRoom(time);
 
@@ -928,11 +934,23 @@ export class Scene {
     }
   }
 
-  /** The middle of each tank's floor in the depot, by tool. */
-  private tankSpots(): { quota: Quota; x: number; y: number }[] {
-    const { x, y, w, h } = L.depot;
+  private fuelBox(place: FuelPlace): Box {
+    return place === "tanks" ? L.depot : L.store;
+  }
+
+  /** The middle of the floor under each tank or rack, by tool. */
+  private fuelSpots(place: FuelPlace): { quota: Quota; x: number; y: number }[] {
+    const { x, y, w, h } = this.fuelBox(place);
     const list = this.state?.quotas ?? [];
-    return list.map((quota, i) => ({ quota, x: x + (w * (i + 0.5)) / list.length, y: y + h - 27 * this.ts }));
+    return list.map((quota, i) => ({ quota, x: x + 4 + ((w - 8) * (i + 0.5)) / list.length, y: y + h - 27 * this.ts }));
+  }
+
+  /** The size of a cell of a tank or rack as `drawPixels` will draw it, in world units. */
+  private tankCell(): number {
+    const s = this.scale * this.dpr;
+    const exact = CELL * s;
+    const whole = Math.max(1, Math.round(exact));
+    return (Math.abs(whole - exact) / exact > TANK_FIT ? exact : whole) / s;
   }
 
   /** The pipes from the depot up to the bridge, whose pilots spend it; to home's floor on phones. */
@@ -945,17 +963,25 @@ export class Scene {
       this.ctx.fillStyle = "#6b7482";
       this.snapRect(px, from, 5, y - from);
     };
+    // and from the store to the depot
+    this.ctx.fillStyle = "#6b7482";
+    if (L === PORTRAIT) this.snapRect(x + 109, y + L.depot.h, 5, L.store.y - y - L.depot.h);
+    else for (const f of [0.4, 0.55]) this.snapRect(x + L.depot.w, y + L.depot.h * f, L.store.x - x - L.depot.w, 5);
     if (L === PORTRAIT) return pipe(x + 109, L.home.y + L.home.h); // between the pod's gauges and its pilots
     for (const px of [x + 52, x + 72]) pipe(px, L.bridge.y + L.bridge.h + 2);
   }
 
-  /** The fuel depot: a tank per AI tool that goes down as its quota is spent. */
-  private drawDepot(time: number): void {
-    const spots = this.tankSpots();
+  /**
+   * The fuel of each AI tool, which goes down as its quota is spent: the depot
+   * has a tank for its 5 hours; the store, a rack of ten barrels for its week. Grey
+   * when it does not answer or has no such limit.
+   */
+  private drawFuel(place: FuelPlace, time: number): void {
+    const spots = this.fuelSpots(place);
     if (!spots.length) return;
     const { ctx } = this;
     const k = this.ts;
-    const { x, y, w, h } = L.depot;
+    const { x, y, w, h } = this.fuelBox(place);
     ctx.fillStyle = "#0b1222";
     this.snapRect(x, y, w, h);
     ctx.fillStyle = "#4a5468";
@@ -963,41 +989,23 @@ export class Scene {
     this.snapRect(x - 2, y + h - 1, w + 4, 3);
     this.snapRect(x - 2, y - 2, 3, h + 4);
     this.snapRect(x + w - 1, y - 2, 3, h + 4);
-    this.label(t("fuel"), x + w / 2, y + 14 * k, HOLO, 10, "center", 800);
+    this.label(fuelTitle(this.state?.quotas ?? [], place), x + w / 2, y + 14 * k, HOLO, 9, "center", 800);
 
-    const cells = Math.floor((h - 47 * k) / (CELL * (1 + TANK_FIT)));
+    // tanks and racks are as high as ten whole shelves that fit
+    const shelf = Math.max(3, Math.floor(((h - 47 * k) / this.tankCell() - rackHeight(0)) / RACK.shelves));
     const now = performance.now();
     for (const { quota, x: tx, y: ty } of spots) {
       const known = !quota.error;
-      const box = drawPixels(ctx, tankArt(cells, known), tx, ty, CELL, { fit: TANK_FIT });
-      const cell = box.w / TANK.w;
-      const { glass } = TANK;
-      const rows = cells - 5 - glass.y;
       // what it held, until the tanker unloads
-      const trip = this.tankers.get(quota.tool);
+      const trip = this.tankers.get(fuelKey(quota.tool, place));
       const done = trip ? Math.min(1, Math.max(0, (now - trip.start) / 1000 - TANKER_S) / FILLING_S) : 1;
-      const levels = fuelOf(quota).map(({ scope, left }) => {
+      const levels = fuelOf(quota, place).map(({ scope, left }) => {
         const from = trip?.from.find((f) => f.scope === scope)?.left ?? left;
         return from + (left - from) * done;
       });
-      const colW = (glass.w * cell) / Math.max(1, levels.length);
-      levels.forEach((level, i) => {
-        const lit = level > 0 ? Math.max(1, Math.round(level * rows)) : 0;
-        if (!lit) return;
-        const [color, light] = !known ? ["#4a5468", "#6b7482"] : { crit: ["#ef3b30", "#ff8a80"], warn: ["#ffb02e", "#ffe27a"], "": ["#3fcf6e", "#5cff8a"] }[quotaLevel(level)];
-        const gx = box.x + glass.x * cell + i * colW;
-        const top = box.y + (glass.y + rows - lit) * cell;
-        ctx.fillStyle = color;
-        this.snapRect(gx, top, colW, lit * cell);
-        ctx.fillStyle = light;
-        // the surface laps from side to side
-        const lap = this.reduced || !known ? 0 : Math.floor(time * 1.5 + i) % 2;
-        this.snapRect(gx + (lap * colW) / 2, top, colW / 2, cell);
-        this.snapRect(gx + cell, top, cell, lit * cell);
-      });
-      // a wall between groups of models
-      ctx.fillStyle = "#14141c";
-      for (let i = 1; i < levels.length; i++) this.snapRect(box.x + glass.x * cell + i * colW - cell / 2, box.y + glass.y * cell, cell, rows * cell);
+      const lit = known && levels.length > 0;
+      if (place === "tanks") this.drawTank(tx, ty, rackHeight(shelf), levels, lit, time);
+      else this.drawRack(tx, ty, shelf, levels, lit);
       const low = known && levels.some((v) => quotaLevel(v) === "crit");
       const text = known ? tankText(levels) : "?";
       this.label(text, tx, ty + 21 * k, text === "?" ? "#ffb02e" : low ? (this.blink(time, 2) ? "#ff8a80" : "rgba(255,138,128,0.5)") : "#e6e8ec", 9, "center", 800);
@@ -1006,33 +1014,96 @@ export class Scene {
     this.hit({ x, y, w, h }, { type: "quotas" });
   }
 
-  /** A tanker comes from the gate, stops over its tank while it unloads, and leaves the way it came. */
+  /** A tank `cells` high standing on (x, y), with a column for each level. */
+  private drawTank(x: number, y: number, cells: number, levels: number[], known: boolean, time: number): void {
+    const { ctx } = this;
+    const box = drawPixels(ctx, tankArt(cells, known), x, y, CELL, { fit: TANK_FIT });
+    const cell = box.w / TANK.w;
+    const { glass } = TANK;
+    const rows = cells - 5 - glass.y;
+    const colW = (glass.w * cell) / Math.max(1, levels.length);
+    levels.forEach((level, i) => {
+      const lit = level > 0 ? Math.max(1, Math.round(level * rows)) : 0;
+      if (!lit) return;
+      const [color, light] = FUEL_COLORS[known ? quotaLevel(level) : "unknown"];
+      const gx = box.x + glass.x * cell + i * colW;
+      const top = box.y + (glass.y + rows - lit) * cell;
+      ctx.fillStyle = color;
+      this.snapRect(gx, top, colW, lit * cell);
+      ctx.fillStyle = light;
+      // the surface laps from side to side
+      const lap = this.reduced || !known ? 0 : Math.floor(time * 1.5 + i) % 2;
+      this.snapRect(gx + (lap * colW) / 2, top, colW / 2, cell);
+      this.snapRect(gx + cell, top, cell, lit * cell);
+    });
+    // a wall between groups of models
+    ctx.fillStyle = "#14141c";
+    for (let i = 1; i < levels.length; i++) this.snapRect(box.x + glass.x * cell + i * colW - cell / 2, box.y + glass.y * cell, cell, rows * cell);
+  }
+
+  /** A rack with shelves of `shelf` cells standing on (x, y): a barrel for each tenth left, a column for each level. */
+  private drawRack(x: number, y: number, shelf: number, levels: number[], known: boolean): void {
+    const { ctx } = this;
+    const { inner, shelves } = RACK;
+    const box = drawPixels(ctx, rackArt(shelf, known), x, y, CELL, { fit: TANK_FIT });
+    const cell = box.w / RACK.w;
+    const colW = (inner.w * cell) / Math.max(1, levels.length);
+    levels.forEach((level, i) => {
+      const [color, light] = FUEL_COLORS[known ? quotaLevel(level) : "unknown"];
+      const bx = box.x + inner.x * cell + i * colW + cell / 2;
+      const bw = colW - cell;
+      for (let n = 0; n < Math.ceil(level * shelves - 1e-6); n++) {
+        const by = box.y + (inner.y + (shelves - 1 - n) * shelf) * cell;
+        ctx.fillStyle = color;
+        this.snapRect(bx, by, bw, (shelf - 1) * cell);
+        ctx.fillStyle = light;
+        this.snapRect(bx, by, bw, cell);
+        // the hoops
+        ctx.fillStyle = "rgba(20,20,28,0.55)";
+        for (const f of [0.25, 0.75]) this.snapRect(bx + bw * f - cell / 2, by, cell, (shelf - 1) * cell);
+      }
+    });
+  }
+
+  /** Where a tanker stops to fill a tank or rack: over it, or beside the store on phones, where the depot is on top; and its hose. */
+  private dock(place: FuelPlace, spotX: number): { x: number; y: number; hose: Box } {
+    if (L === PORTRAIT && place === "store") {
+      const side = L.store.x + L.store.w;
+      // each tool at its own height, so that one can come while another unloads
+      const y = L.store.y + (L.store.h * (spotX - L.store.x)) / L.store.w;
+      return { x: side + 48, y, hose: { x: side, y: y - 12, w: 20, h: 3 } };
+    }
+    const y = this.fuelBox(place).y - 12;
+    return { x: spotX, y, hose: { x: spotX - 1.5, y: y - 2, w: 3, h: 14 } };
+  }
+
+  /** A tanker comes from the gate, stops by its tank or rack while it unloads, and leaves the way it came, a bit higher. */
   private drawTankers(): void {
+    const { ctx } = this;
     const now = performance.now();
-    for (const [tool, trip] of this.tankers) {
-      const spot = this.tankSpots().find((s) => s.quota.tool === tool);
+    for (const [key, trip] of this.tankers) {
+      const spot = this.fuelSpots(trip.place).find((s) => s.quota.tool === trip.tool);
       const s = (now - trip.start) / 1000;
       if (!spot || s > TANKER_S * 2 + FILLING_S) {
-        this.tankers.delete(tool);
+        this.tankers.delete(key);
         continue;
       }
+      if (s < 0) continue; // waiting for its turn
       const going = s < TANKER_S;
       const away = Math.max(0, s - TANKER_S - FILLING_S) / TANKER_S;
       const e = going ? 1 - (1 - s / TANKER_S) ** 2 : 1 - away ** 2;
-      const over = L.depot.y - 12;
+      const to = this.dock(trip.place, spot.x);
       // first along home, then under it: never over a room
-      const down = Math.abs(over - L.gate.y);
-      const gone = (down + Math.abs(spot.x - L.gate.x)) * e;
-      const y = L.gate.y + Math.sign(over - L.gate.y) * Math.min(down, gone);
-      const x = L.gate.x + Math.sign(spot.x - L.gate.x) * Math.max(0, gone - down);
-      const { ctx } = this;
+      const down = Math.abs(to.y - L.gate.y);
+      const gone = (down + Math.abs(to.x - L.gate.x)) * e;
+      const y = L.gate.y + Math.sign(to.y - L.gate.y) * Math.min(down, gone) - 20 * Math.min(1, away * 5);
+      const x = L.gate.x + Math.sign(to.x - L.gate.x) * Math.max(0, gone - down);
       ctx.globalAlpha = Math.min(1, s * 2, (1 - away) * 5);
       if (!going && !away) {
-        // the hose
         ctx.fillStyle = Math.floor(now / 150) % 2 ? "#5cff8a" : "#3fcf6e";
-        this.snapRect(spot.x - 1.5, y - 2, 3, 22 * this.ts);
+        this.snapRect(to.hose.x, to.hose.y, to.hose.w, to.hose.h);
       }
-      drawSprite(ctx, "tanker", x, y, 3, "normal", going ? spot.x < L.gate.x : spot.x >= L.gate.x);
+      drawSprite(ctx, "tanker", x, y, 3, "normal", going ? to.x < L.gate.x : to.x >= L.gate.x);
       ctx.globalAlpha = 1;
     }
   }
