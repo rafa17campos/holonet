@@ -1,6 +1,7 @@
-// What can be done about a container's critical CVEs. "Fixable" only says that
-// a patched package exists somewhere; what matters is whether there is an image
-// with it to install, and that depends on where the image comes from.
+// What can be done about the CVEs of a container that call for something: the
+// critical ones somebody has patched, and any that is being exploited. That a
+// patched package exists is not enough; what matters is whether there is an
+// image with it to install, and that depends on where the image comes from.
 
 import type { Container } from "./types.ts";
 
@@ -12,15 +13,15 @@ export type FixAction =
 
 type Fixable = Pick<Container, "vulns" | "update" | "built" | "updateSnoozed">;
 
-/** The way out of its patched critical CVEs, or null when it has none. */
+/** The way out, or null when no CVE of it calls for anything. */
 export function fixAction(c: Fixable): FixAction | null {
-  if (!c.vulns?.fixableCritical) return null;
+  if (!c.vulns?.fixableCritical && !c.vulns?.exploited) return null;
   if (c.update) return "update";
   if (c.updateSnoozed) return "snoozed";
   return c.built ? "rebuild" : "wait";
 }
 
-/** Worth a red mark: something to do today, or a CVE that is being exploited while it waits. */
+/** Worth a red mark: something to do today, or a CVE that is being exploited, whatever its severity. */
 export function fixUrgent(c: Fixable): boolean {
   const action = fixAction(c);
   return action === "update" || action === "rebuild" || (action !== null && Boolean(c.vulns!.exploited));

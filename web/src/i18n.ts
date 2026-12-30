@@ -82,14 +82,14 @@ const es = {
   sitesDown: "web caída",
   sitesDownN: "webs caídas",
   sitesBlocked: "bloqueo LaLiga",
-  fixableCves: "con CVE crítico por atender",
+  fixableCves: "con CVE por atender",
   fixWaitTitle: "CVE críticos esperando imagen nueva",
   fixUpdate: "Actualiza a {tag}: puede traer el arreglo",
   fixUpdateDigest: "Hay imagen nueva del mismo tag: puede traer el arreglo",
-  fixRebuild: "Se construye en la máquina: reconstruye la imagen para que coja el arreglo",
+  fixRebuild: "Se construye en la máquina: al reconstruir la imagen puede coger el arreglo",
   fixSnoozed: "Has aplazado su actualización, que puede traer el arreglo",
   fixWait: "Toca esperar: ya tienes la última imagen y todavía no trae el arreglo",
-  fixExploited: "Hay una que se está explotando activamente (KEV)",
+  fixExploited: "Tiene alguna CVE que se está explotando activamente (KEV)",
   fixRebuildShort: "reconstruir",
   fixSnoozedShort: "aplazado",
   fixWaitShort: "esperando imagen",
@@ -569,14 +569,14 @@ const en: Dict = {
   sitesDown: "site down",
   sitesDownN: "sites down",
   sitesBlocked: "LaLiga blocking",
-  fixableCves: "with a critical CVE to deal with",
+  fixableCves: "with a CVE to deal with",
   fixWaitTitle: "Critical CVEs waiting for a new image",
   fixUpdate: "Update to {tag}: it may bring the fix",
   fixUpdateDigest: "There is a new image for the same tag: it may bring the fix",
-  fixRebuild: "Built on the machine: rebuild the image to pick up the fix",
+  fixRebuild: "Built on the machine: rebuilding the image may pick up the fix",
   fixSnoozed: "You put off its update, which may bring the fix",
   fixWait: "Wait: this is the newest image and it does not have the fix yet",
-  fixExploited: "One of them is being exploited in the wild (KEV)",
+  fixExploited: "It has a CVE that is being exploited in the wild (KEV)",
   fixRebuildShort: "rebuild",
   fixSnoozedShort: "put off",
   fixWaitShort: "waiting for an image",
@@ -1281,7 +1281,15 @@ export function severityText(v: { critical: number; high: number; medium: number
   return parts.join(" · ") || t("none");
 }
 
-/** What to do about its patched critical CVEs, in a sentence. */
+/** The CVEs that call for something in these containers: "2 CVE críticos · 1 KEV". */
+export function fixCount(list: Container[]): string {
+  const sum = (key: "fixableCritical" | "exploited") => list.reduce((n, c) => n + (c.vulns?.[key] ?? 0), 0);
+  const crit = sum("fixableCritical");
+  const kev = sum("exploited");
+  return [crit ? count(crit, "critFix", "critFixN") : "", kev ? `${kev} KEV` : ""].filter(Boolean).join(" · ");
+}
+
+/** What to do about them, in a sentence. */
 export function fixText(c: Container): string {
   const action = fixAction(c);
   if (!action) return "";
@@ -1296,7 +1304,7 @@ export function fixShort(c: Container): string {
   const action = fixAction(c);
   if (!action) return "";
   const how = action === "update" ? "" : t(({ rebuild: "fixRebuildShort", snoozed: "fixSnoozedShort", wait: "fixWaitShort" } as const)[action]);
-  return [count(c.vulns!.fixableCritical, "critFix", "critFixN"), c.vulns!.exploited ? "KEV" : "", how].filter(Boolean).join(" · ");
+  return [fixCount([c]), how].filter(Boolean).join(" · ");
 }
 
 /** major / minor / patch / new image. */
