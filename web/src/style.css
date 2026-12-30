@@ -445,6 +445,15 @@ body:not(.pocket-view) .panel .row [data-snooze] .lbl { display: none; }
 .snoozed .row small { white-space: normal; overflow: visible; }
 .h-ok.snoozed > summary { color: var(--muted); }
 .h-ok > summary { cursor: pointer; color: var(--ok); font-size: 12px; padding: 4px 0; }
+.quotas { list-style: none; margin: 0; padding: 0 6px; }
+.quotas li { padding: 4px 0; }
+.quota-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.quota-head small { color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.pocket-view .quota-head small { font-size: 12.5px; }
+.quotas b { font-size: 12px; font-weight: 600; }
+.quota-bars { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.quota-bars .bar i.pace::before { content: ""; position: absolute; z-index: 1; inset: -3px auto -3px calc(var(--p) * (100% - 2px)); width: 2px; background: var(--text); box-shadow: 0 0 0 1px rgba(5, 8, 18, 0.8); }
+.quota-bars .bar { grid-template-columns: 46px 1fr 34px; }
 .wt > summary { cursor: pointer; font-size: 12px; padding: 4px 0; }
 .wt[data-wt="spare"] > summary { color: var(--gold); }
 .wt .row small { white-space: normal; overflow-wrap: anywhere; }

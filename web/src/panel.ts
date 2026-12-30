@@ -17,6 +17,7 @@ import { allAsked, failingSources, sourceName, sourceNote, sourceShort, sourceSt
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { Search } from "./search.ts";
 import { sparkline, trendOf } from "./trends.ts";
+import { lowQuotaTexts, quotasHtml } from "./quotas.ts";
 import { pullsChip, pullsHtml, worktreesChip, worktreesHtml } from "./repos.ts";
 import { alertTask, containerTask, updatesTask } from "./tasks.ts";
 import { VulnView } from "./vulnview.ts";
@@ -27,12 +28,12 @@ import { JobsView } from "./jobsview.ts";
 
 export type Tab = "fleet" | "systems" | "threats" | "routes" | "lan" | "log";
 /** A list inside a tab that a chip can lead to; the text mode has the same ones. */
-export type ListSection = "pulls" | "worktrees" | "updates";
+export type ListSection = "quotas" | "pulls" | "worktrees" | "updates";
 type LogFilter = "all" | "sessions" | "droids" | "web";
 
 const TABS: Tab[] = ["fleet", "systems", "threats", "routes", "lan", "log"];
 /** Where the strip leads for each source: the tab that shows its data. */
-const SOURCE_TAB: Record<SourceKey, Tab> = { prometheus: "systems", grafana: "threats", sessions: "fleet", routes: "routes", lan: "lan", github: "fleet" };
+const SOURCE_TAB: Record<SourceKey, Tab> = { prometheus: "systems", grafana: "threats", sessions: "fleet", routes: "routes", lan: "lan", github: "fleet", quotas: "fleet" };
 /** Pages that lie over whatever was open instead of taking its place. */
 const DIALOGS = ["settings", "search", "legend", "digest"];
 
@@ -696,6 +697,7 @@ export class Panel {
     for (const f of filling) chips.push(chip("warn", `<b>${esc(f.host)}</b>: ${esc(t("diskSoon").replace("{d}", String(f.days)))}`, `systems|h:${f.host}`));
     const pulls = pullsChip(st);
     if (pulls) chips.push(chip("warn", pulls, "fleet|#pulls"));
+    for (const q of lowQuotaTexts(st)) chips.push(chip("warn", esc(q.title), "fleet|#quotas"));
     const forgotten = worktreesChip(st);
     if (forgotten) chips.push(chip("warn", forgotten, "systems|#worktrees"));
     if (routesBlocked.length) chips.push(chip("warn", `⛔ ${esc(t("sitesBlocked"))}`, "routes|"));
@@ -743,7 +745,7 @@ export class Panel {
   /** A note at the top of the tab when the source behind it is not answering. */
   private sourceNotice(st: HoloState): string {
     const per: Record<Tab, SourceKey[]> = {
-      fleet: ["sessions", "github"],
+      fleet: ["sessions", "github", "quotas"],
       systems: ["prometheus"],
       threats: ["prometheus", "grafana"],
       routes: ["routes"],
@@ -955,11 +957,11 @@ export class Panel {
   }
 
   private fleetHtml(st: HoloState): string {
-    if (!st.sessions.length) return `<p class="empty">${esc(t("noSessions"))}</p>${pullsHtml(st)}`;
+    if (!st.sessions.length) return `<p class="empty">${esc(t("noSessions"))}</p>${quotasHtml(st)}${pullsHtml(st)}`;
     const list = [...st.sessions].sort((a, b) => SESSION_ORDER[a.state] - SESSION_ORDER[b.state] || (b.stateSince ?? 0) - (a.stateSince ?? 0));
     const rc = st.sessions.filter((s) => s.rc).length;
     return `<p class="summary">${st.sessions.length} ${esc(t("rebels").toLowerCase())} · <span class="rc on">RC</span> ${rc} · <span class="rc off">RC</span> ${st.sessions.filter((s) => s.rc === false).length}</p>
-      <ul class="list">${list.map((s) => this.sessionRow(s)).join("")}</ul>${pullsHtml(st)}`;
+      <ul class="list">${list.map((s) => this.sessionRow(s)).join("")}</ul>${quotasHtml(st)}${pullsHtml(st)}`;
   }
 
   private bars(h: HostState): string {

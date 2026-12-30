@@ -43,6 +43,7 @@ export const CONFIG = {
   prRefreshMs: 60_000,
   pullsRefreshMs: 60_000,
   worktreesRefreshMs: 10 * 60_000,
+  quotasRefreshMs: 5 * 60_000,
   /** Hook sessions with no event for this long are shown as offline... */
   hookOfflineMs: 6 * 3600_000,
   /** ...and dropped after this long. */

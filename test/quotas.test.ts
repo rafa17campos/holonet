@@ -1,0 +1,194 @@
+// What is left of the plans of the AI tools.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { converse, parseTools, quotas, readAgy, readClaude, readCodex } from "../launcher/quotas.ts";
+import { QUOTA_ENTRYPOINT, lowQuotas, quotaLevel, quotaPace } from "../shared/quotas.ts";
+import { applyPatch } from "../shared/patch.ts";
+import type { Quota } from "../shared/types.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "holonet-quotas-"));
+process.env.HOLONET_DATA_DIR = dir;
+process.env.HOLONET_CLAUDE_DIRS = join(dir, "claude");
+process.env.HOLONET_PROC_DIR = "/proc";
+process.env.HOLONET_LAUNCHER_SOCKET = join(dir, "run/launcher.sock");
+const { makePatch } = await import("../server/patch.ts");
+const { refreshPlans, snapshot } = await import("../server/state.ts");
+const { mergeQuotas, quotaList, silentTools } = await import("../server/quotas.ts");
+const { collectRegistrySessions } = await import("../server/sessions.ts");
+
+const at = Date.parse("2030-05-06T07:00:00Z");
+
+test("Claude: the plan's limits and those of one model", () => {
+  const limit = (over: object) => ({ kind: "k", group: "weekly", percent: 40, percent_precise: 39.5, resets_at: "2030-05-06T07:00:00+00:00", scope: null, ...over });
+  const out = readClaude({ rate_limits_available: true, rate_limits: { limits: [
+    limit({ group: "session", percent: 30, percent_precise: undefined, resets_at: null }), limit({}),
+    limit({ percent_precise: 100, scope: { model: { display_name: "Big" } } }), limit({ group: "something new" }),
+    limit({ scope: { model: null, surface: { display_name: "Chat" } } }), limit({ scope: { model: null, surface: null, team: "x" } }),
+  ] } });
+  assert.deepEqual(out.map((l) => [l.scope, l.hours, Number(l.left!.toFixed(3)), l.resetsAt]), [[null, 5, 0.7, null], [null, 168, 0.605, at], ["Big", 168, 0, at], ["Chat", 168, 0.605, at]]);
+  assert.throws(() => readClaude({ rate_limits_available: false }), /subscription/);
+  assert.throws(() => readClaude({ rate_limits_available: true, rate_limits: {} }), /no limits/);
+});
+
+test("Codex: both windows of every limit it has", () => {
+  const w = (usedPercent: number, windowDurationMins: number) => ({ usedPercent, windowDurationMins, resetsAt: at / 1000 });
+  const main = { limitName: null, primary: w(50, 300), secondary: w(25, 10080) };
+  const read = (r: object) => readCodex(r).map((l) => [l.scope, l.hours, Number(l.left!.toFixed(2)), l.resetsAt]);
+  assert.deepEqual(read({ rateLimits: main, rateLimitsByLimitId: null }), [[null, 5, 0.5, at], [null, 168, 0.75, at]]);
+  assert.deepEqual(read({ rateLimits: main, rateLimitsByLimitId: { codex: main, other: { limitName: "Spark", primary: w(120, 300), secondary: null } } }).at(-1), ["Spark", 5, 0, at]);
+  assert.throws(() => readCodex({ rateLimits: null }), /no limits/);
+});
+
+test("Antigravity: a limit without a fraction has nothing left", () => {
+  const out = readAgy({ command: { data: { groups: [
+    { name: "Gemini Models", buckets: [{ window: "weekly", remaining_fraction: 0.6, reset_time: "2030-05-06T07:00:00Z" }, { window: "5h", reset_time: "2030-05-06T07:00:00Z" }] },
+    { name: "Claude and GPT models", buckets: [{ window: "5h", remaining_fraction: 1 }] },
+  ] } } });
+  assert.deepEqual(out, [
+    { scope: "Gemini", hours: 5, left: 0, resetsAt: at },
+    { scope: "Gemini", hours: 168, left: 0.6, resetsAt: at },
+    { scope: "Claude and GPT", hours: 5, left: 1, resetsAt: null },
+  ]);
+  assert.throws(() => readAgy({}), /no limits/);
+  const renamed = (b: object) => ({ command: { data: { groups: [{ name: "Gemini Models", buckets: [{ window: "5h", ...b }] }] } } });
+  assert.throws(() => readAgy(renamed({ remainingFraction: 0.9 })), /does not say/, "a new name is not an empty quota");
+  assert.throws(() => readAgy(renamed({ remaining_fraction: "0.9" })), /does not say/);
+});
+
+test("LAUNCHER_QUOTAS names the tools and, if needed, where they are", () => {
+  assert.deepEqual(parseTools(" claude, codex=/opt/a=b ,agy", "/bin/claude"), [{ tool: "claude", cmd: "/bin/claude" }, { tool: "codex", cmd: "/opt/a=b" }, { tool: "agy", cmd: "agy" }]);
+  assert.deepEqual(parseTools("", "claude"), []);
+  assert.throws(() => parseTools("toString", "claude"), /not one of/);
+});
+
+test("asking a program: its answer, a refusal, silence and one that is not there", async () => {
+  const opts = { cwd: dir, env: { PATH: process.env.PATH } };
+  // says something else first, answers in two pieces, and never closes by itself
+  const script = `process.stdin.on("data", () => { process.stdout.write('starting\\n{"id":1}\\n{"id":2,"res'); setTimeout(() => process.stdout.write('ult":7}\\n'), 20); }); setInterval(() => {}, 1000);`;
+  const say = (js: string, pick: Parameters<typeof converse>[3], ms?: number) => converse(process.execPath, ["-e", js], [{ hello: 1 }], pick, opts, ms);
+  assert.deepEqual(await say(script, (m) => (m.id === 2 ? m : undefined)), { id: 2, result: 7 });
+  await assert.rejects(say(script, () => { throw new Error("not logged in"); }), /not logged in/);
+  await assert.rejects(say(script, () => undefined, 300), /in time/);
+  await assert.rejects(say("process.exit(3)", () => undefined), /without an answer \(3\)/);
+  await assert.rejects(say('console.error("\\nplease log in\\nmore"); process.exit(1)', () => undefined), /^Error: please log in$/);
+  assert.deepEqual(await say(`process.stdout.write('null\\n{"id":2}')`, (m) => (m.id === 2 ? m : undefined)), { id: 2 }, "a last line without its end");
+  assert.deepEqual(await quotas([{ tool: "agy", cmd: "/nonexistent/agy" }], opts), [{ tool: "agy", error: "agy not found" }]);
+});
+
+test("a program that does not want to go after answering is made to", async () => {
+  const js = `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); console.log(JSON.stringify({ pid: process.pid }));`;
+  const { pid } = await converse(process.execPath, ["-e", js], [], (m) => m, { cwd: dir, env: {} });
+  const alive = () => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  assert.ok(alive());
+  for (let i = 0; alive() && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!alive());
+});
+
+test("a tool that fails keeps its last numbers until their window starts again", () => {
+  const limits = [{ scope: null, hours: 5, left: 0.05, resetsAt: 2000 }, { scope: null, hours: 168, left: 0.5, resetsAt: 9000 }];
+  const good = mergeQuotas([], [{ tool: "codex", limits }], 1000);
+  const bad = mergeQuotas(good, [{ tool: "codex", error: "x" }, { tool: "agy", error: "y" }], 1500);
+  assert.deepEqual(bad, [{ tool: "codex", limits, at: 1000, error: "x" }, { tool: "agy", limits: [], at: null, error: "y" }]);
+  assert.deepEqual(lowQuotas(bad).map((q) => q.limit.hours), [5]);
+  const later: Quota[] = quotaList(3000, bad);
+  assert.deepEqual(later[0].limits.map((l) => [l.hours, l.left, l.resetsAt]), [[5, null, null], [168, 0.5, 9000]], "started again: not known until it is read");
+  assert.deepEqual(lowQuotas(later), []);
+  assert.deepEqual(silentTools(bad, 1500 + 60_000), ["agy: y"], "for the other it may be a moment");
+  assert.deepEqual(silentTools(bad, 20 * 60_000), ["codex: x", "agy: y"]);
+  assert.deepEqual([1, 0.26, 0.25, 0.11, 0.1, 0, null].map(quotaLevel), ["", "", "warn", "warn", "crit", "crit", ""]);
+});
+
+test("the even pace goes from all to nothing along the window", () => {
+  const limit = { scope: null, hours: 5, left: 0.9, resetsAt: at };
+  const h = 3600_000;
+  assert.deepEqual([6, 5, 2, 0, -1].map((left) => quotaPace(limit, at - left * h)), [1, 1, 0.4, 0, 0]);
+  assert.equal(quotaPace({ ...limit, resetsAt: null }, at), null);
+});
+
+test("Claude Code being asked is not a session", () => {
+  const sessions = join(dir, "claude", "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const stat = readFileSync("/proc/self/stat", "utf8");
+  const procStart = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  const entry = (id: string, entrypoint: string) => writeFileSync(join(sessions, `${id}.json`), JSON.stringify({ pid: process.pid, procStart, sessionId: id, cwd: "/w/app", entrypoint }));
+  entry("real", "cli");
+  entry("asked", QUOTA_ENTRYPOINT);
+  assert.deepEqual(collectRegistrySessions().map((s) => s.id), ["real"]);
+});
+
+// --- the launcher, asking stand-ins -----------------------------------------------------
+
+/** Each one notes down how it was run and what it was told, and answers as the real one does. */
+const bin = join(dir, "bin");
+mkdirSync(bin);
+for (const tool of ["claude", "codex", "agy"]) {
+  writeFileSync(join(bin, tool), `#!${process.execPath}
+const fs = require("node:fs"), dir = ${JSON.stringify(dir)}, tool = ${JSON.stringify(tool)};
+fs.appendFileSync(dir + "/runs", tool + "\\n");
+fs.writeFileSync(dir + "/" + tool + ".json", JSON.stringify({ args: process.argv.slice(2), env: process.env, cwd: process.cwd() }));
+const say = (o) => console.log(JSON.stringify(o)), resets = "2030-05-06T07:00:00Z";
+const logout = fs.existsSync(dir + "/logged-out");
+if (tool === "agy") say(logout ? { status: "ERROR", error: "please log in" } : { status: "SUCCESS", command: { data: { groups: [{ name: "Gemini Models", buckets: [{ window: "5h", remaining_fraction: 0.6, reset_time: resets }] }] } } });
+else require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.request?.subtype === "get_usage") say({ type: "control_response", response: logout ? { subtype: "error", request_id: m.request_id, error: "please log in" } : { subtype: "success", request_id: m.request_id, response: { rate_limits_available: true, rate_limits: { limits: [{ group: "session", percent: 95, resets_at: resets }] } } } });
+  if (m.method === "initialize") say({ id: m.id, result: {} });
+  if (m.method === "account/rateLimits/read") say(logout ? { id: m.id, error: { message: "please log in" } } : { id: m.id, result: { rateLimits: { primary: { usedPercent: 50, windowDurationMins: 300, resetsAt: Date.parse(resets) / 1000 } } } });
+});
+`);
+  chmodSync(join(bin, tool), 0o755);
+}
+const socket = process.env.HOLONET_LAUNCHER_SOCKET!;
+const launcher = spawn(process.execPath, ["launcher/main.ts"], { stdio: "ignore", env: { PATH: process.env.PATH, HOME: dir, SECRET: "no", LAUNCHER_WORKDIR: dir, LAUNCHER_DIR: join(dir, "run"), LAUNCHER_CLAUDE: join(bin, "claude"), LAUNCHER_QUOTAS: `claude,codex=${join(bin, "codex")},agy=${join(bin, "agy")}` } });
+after(() => launcher.kill());
+before(async () => {
+  for (let i = 0; !existsSync(socket) && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
+});
+
+test("from the programs to an open page", async () => {
+  const before = snapshot();
+  await Promise.all([refreshPlans(), refreshPlans()]);
+  assert.deepEqual(readFileSync(join(dir, "runs"), "utf8").trim().split("\n").sort(), ["agy", "claude", "codex"], "asked once, however many want to know");
+  const page = applyPatch(before, makePatch(before, snapshot()));
+  assert.deepEqual(page.quotas.map((q) => [q.tool, q.error, ...q.limits.map((l) => Number(l.left!.toFixed(2)))]), [["claude", null, 0.05], ["codex", null, 0.5], ["agy", null, 0.6]]);
+  assert.equal(page.sources.quotas.ok, true);
+
+  const run = (tool: string) => JSON.parse(readFileSync(join(dir, `${tool}.json`), "utf8"));
+  const claude = run("claude");
+  for (const flag of ["--safe-mode", "--no-session-persistence"]) assert.ok(claude.args.includes(flag), flag);
+  assert.equal(claude.args[claude.args.indexOf("--setting-sources") + 1], "");
+  assert.equal(claude.env.CLAUDE_CODE_ENTRYPOINT, QUOTA_ENTRYPOINT);
+  for (const tool of ["claude", "codex", "agy"]) assert.deepEqual([run(tool).env.SECRET, run(tool).cwd.endsWith("/run")], [undefined, true]);
+
+  writeFileSync(join(dir, "logged-out"), "");
+  await refreshPlans();
+  assert.deepEqual(snapshot().quotas.map((q) => [q.error, q.limits.length]), Array(3).fill(["please log in", 1]), "the last numbers stay");
+  rmSync(join(dir, "logged-out"));
+});
+
+test("a launcher that does not know, and none at all", async () => {
+  launcher.kill();
+  await new Promise((r) => launcher.once("exit", r));
+  const old = createServer((_, res) => res.writeHead(404).end('{"error":"not found"}'));
+  await new Promise<void>((r) => old.listen(socket, r));
+  await refreshPlans();
+  const { ok, off, error } = snapshot().sources.quotas;
+  assert.deepEqual([ok, off, error], [false, undefined, "the launcher is older than holonet: restart it"]);
+  assert.ok(snapshot().quotas.every((q) => q.error && q.limits.length));
+  await new Promise((r) => old.close(r));
+  rmSync(socket, { force: true });
+  await refreshPlans();
+  assert.deepEqual([snapshot().quotas, snapshot().sources.quotas.off], [[], true]);
+});

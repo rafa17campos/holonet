@@ -15,8 +15,8 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 export function makePatch(prev: HoloState | null, next: HoloState): HoloPatch {
   if (!prev) return { ...next, newEvents: undefined };
   const patch: HoloPatch = { generatedAt: next.generatedAt };
-  const prevSources = stableKey({ ...prev, hosts: [], sessions: [], routes: [], events: [], strayAlerts: [], lan: [], health: [], snoozed: [], pulls: [], worktrees: [], settings: null as never });
-  const nextSources = stableKey({ ...next, hosts: [], sessions: [], routes: [], events: [], strayAlerts: [], lan: [], health: [], snoozed: [], pulls: [], worktrees: [], settings: null as never });
+  const prevSources = stableKey({ ...prev, hosts: [], sessions: [], routes: [], events: [], strayAlerts: [], lan: [], health: [], snoozed: [], pulls: [], worktrees: [], quotas: [], settings: null as never });
+  const nextSources = stableKey({ ...next, hosts: [], sessions: [], routes: [], events: [], strayAlerts: [], lan: [], health: [], snoozed: [], pulls: [], worktrees: [], quotas: [], settings: null as never });
   if (prevSources !== nextSources) patch.sources = next.sources;
 
   // Gauges change on every refresh, containers rarely: leave the list out when it is the same.
@@ -43,6 +43,7 @@ export function makePatch(prev: HoloState | null, next: HoloState): HoloPatch {
   if (!same(prev.snoozed, next.snoozed)) patch.snoozed = next.snoozed;
   if (!same(prev.pulls, next.pulls)) patch.pulls = next.pulls;
   if (!same(prev.worktrees, next.worktrees)) patch.worktrees = next.worktrees;
+  if (!same(prev.quotas, next.quotas)) patch.quotas = next.quotas;
 
   if (!same(prev.events, next.events)) {
     // New events go in front; the client trims the tail the same way the server did.

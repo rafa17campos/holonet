@@ -4,6 +4,7 @@
 
 import { existsSync, openSync, readFileSync, readSync, readdirSync, closeSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { QUOTA_ENTRYPOINT } from "../shared/quotas.ts";
 import type { Session, SessionState } from "../shared/types.ts";
 import { CONFIG } from "./config.ts";
 import { Journal, takeLegacy } from "./journal.ts";
@@ -257,7 +258,8 @@ export function collectRegistrySessions(): Session[] {
       } catch {
         continue;
       }
-      if (!entry.sessionId || !isAlive(entry.pid, entry.procStart)) continue;
+      // the launcher asking Claude Code what is left of the plan is not a session
+      if (!entry.sessionId || entry.entrypoint === QUOTA_ENTRYPOINT || !isAlive(entry.pid, entry.procStart)) continue;
       seenKeys.add(`${configDir}|${entry.sessionId}`);
       const transcript = findTranscript(configDir, entry.sessionId);
       if (transcript) seenTranscripts.add(transcript);

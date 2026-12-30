@@ -11,13 +11,15 @@ import { trendOf } from "./trends.ts";
 import { fill } from "./fill.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { esc, type ListSection, type Tab } from "./panel.ts";
+import { quotaLevel } from "../../shared/quotas.ts";
+import { lowQuotaTexts, quotaError, quotaLeft, quotaName, quotaPaceText, quotaReset, quotaWindow } from "./quotas.ts";
 import { pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes } from "./repos.ts";
 import { snoozeAlert, snoozedHtml } from "./snoozeview.ts";
 import { pickKey, statusKey } from "./scene.ts";
 
-type Section = "now" | "sessions" | "pulls" | "machines" | "sites" | "updates" | "vulns" | "health" | "worktrees" | "lan" | "log";
+type Section = "now" | "sessions" | "quotas" | "pulls" | "machines" | "sites" | "updates" | "vulns" | "health" | "worktrees" | "lan" | "log";
 
-const SECTIONS: Section[] = ["now", "sessions", "pulls", "machines", "sites", "updates", "vulns", "health", "worktrees", "lan", "log"];
+const SECTIONS: Section[] = ["now", "sessions", "quotas", "pulls", "machines", "sites", "updates", "vulns", "health", "worktrees", "lan", "log"];
 const SESSION_ORDER = { waiting: 0, busy: 1, idle: 2, offline: 3, ended: 4 } as const;
 const LEVEL_ORDER = { critical: 0, warning: 1, info: 2 } as const;
 /** Where a chip of the priority strip leads in text mode. */
@@ -80,6 +82,7 @@ export class TextView {
     const titles: Record<Section, string> = {
       now: t("now"),
       sessions: t("textSessions"),
+      quotas: t("quotaTitle"),
       pulls: t("pullsTitle"),
       worktrees: t("wtTitle"),
       machines: t("textMachines"),
@@ -93,6 +96,7 @@ export class TextView {
     const bodies: Record<Section, string> = {
       now: this.now(st),
       sessions: this.sessions(st),
+      quotas: this.quotas(st),
       pulls: this.pulls(st),
       worktrees: this.worktrees(st),
       machines: this.machines(st),
@@ -142,6 +146,7 @@ export class TextView {
       );
     }
     for (const p of waitingPulls(st)) item("warn", `<b>${pullLink(p, `${p.repo} #${p.number}`)}</b> ${esc(p.title)} · ${pullNotes(p).join(" · ")}`);
+    for (const q of lowQuotaTexts(st)) item("warn", `<b>${esc(q.title)}</b> <span class="tv-dim">${esc(q.note)}</span>`);
     for (const h of st.hosts.filter((x) => x.tunnelConnections === 0)) item("bad", `<b>${esc(t("tunnel"))} ${esc(h.id)}</b> ×0`);
     for (const h of st.hosts.filter((x) => x.tunnelStale !== null)) item("warn", `<b>${esc(h.id)}</b>: ${esc(tunnelText(h))}`);
     for (const h of st.hosts.filter((x) => x.up !== false && x.containersStale !== null)) item("warn", `<b>${esc(h.id)}</b>: ${esc(staleText(h))}`);
@@ -276,6 +281,18 @@ export class TextView {
     return this.table(
       [t("colName"), "PR", t("colState"), t("colSeen")],
       st.pulls.map((p) => [`<b>${esc(p.title)}</b>`, pullLink(p, `${p.repo} #${p.number}`), pullNotes(p).join(" · "), `<span class="tv-dim">${esc(ago(p.updatedAt))}</span>`]),
+    );
+  }
+
+  private quotas(st: HoloState): string {
+    if (!st.quotas.length) return "";
+    const tone = (left: number | null) => ({ "": "", warn: "warn", crit: "bad" })[quotaLevel(left)];
+    return this.table(
+      [t("colName"), t("quotaTitle"), t("colNotes")],
+      st.quotas.flatMap((q) => [
+        ...q.limits.map((l) => [`<b>${esc(quotaName(q, l))}</b>`, `${esc(quotaWindow(l))}: <span class="tv-g ${tone(l.left)}">${esc(quotaLeft(l))}</span>`, `<span class="tv-dim">${esc([quotaPaceText(l), quotaReset(l)].filter(Boolean).join(" · "))}</span>`]),
+        ...(q.error ? [[`<b>${esc(quotaName(q))}</b>`, `<span class="tv-warn">${esc(quotaError(q))}</span>`, `<span class="tv-dim">${esc(q.error)}</span>`]] : []),
+      ]),
     );
   }
 
