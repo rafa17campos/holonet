@@ -175,6 +175,25 @@ export function lampArt(color: string): HTMLCanvasElement {
   );
 }
 
+/** A fuel tank with a glass front; what it holds is drawn over the glass. */
+export const TANK = { w: 16, glass: { x: 4, y: 4, w: 8 } };
+
+export function tankArt(h: number, known: boolean): HTMLCanvasElement {
+  return once(`tank:${h}:${known}`, () =>
+    withOutline(TANK.w, h, (x, y) => {
+      const { glass: g } = TANK;
+      if (x === 0 || x === TANK.w - 1) return null;
+      if (y === 0) return x >= 6 && x <= 9 ? "#a9b2bf" : null; // the valve
+      if (y >= h - 2) return y < h - 1 && (x === 3 || x === 12) ? "#6b7482" : null; // feet
+      const corner = (y === 1 || y === h - 3) && (x <= 2 || x >= TANK.w - 3);
+      if (corner) return null;
+      if (x >= g.x && x < g.x + g.w && y >= g.y && y < h - 5) return known ? "#07131f" : "#22283a";
+      if (y === 3 || y === h - 4) return "#4a5468"; // the bands
+      return x <= 2 ? "#a9b2bf" : x >= TANK.w - 3 ? "#4a5468" : "#6b7482";
+    }),
+  );
+}
+
 // --- home LAN devices ---------------------------------------------------------------
 
 /** 9x9 icons of what each kind of device looks like. */

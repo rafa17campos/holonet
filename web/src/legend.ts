@@ -2,7 +2,7 @@
 // Ordered by usefulness: pilots (what needs you) first, then threats, marks, units, places.
 
 import type { Faction } from "../../shared/types.ts";
-import { eyeArt, gateArt, lampArt, lanIconArt } from "./art.ts";
+import { eyeArt, gateArt, lampArt, lanIconArt, TANK, tankArt } from "./art.ts";
 import { getLang, tFaction, whoIsAt } from "./i18n.ts";
 import { planet, sprite, type SpriteName, type Variant } from "./sprites.ts";
 
@@ -16,6 +16,17 @@ const critImg = (name: SpriteName, scale = 3) => {
   const outline = sprite(name, "crit");
   const body = sprite(name);
   return `<span class="stack" style="width:${outline.width * scale}px;height:${outline.height * scale}px">${canvasImg(outline, scale)}<img class="px" src="${body.toDataURL()}" width="${body.width * scale}" height="${body.height * scale}" style="left:${scale}px;top:${scale}px" alt=""></span>`;
+};
+/** A tank of `h` cells, half full. */
+const halfTank = (h: number) => {
+  const c = document.createElement("canvas");
+  c.width = TANK.w;
+  c.height = h;
+  const ctx = c.getContext("2d")!;
+  ctx.drawImage(tankArt(h, true), 0, 0);
+  ctx.fillStyle = "#3fcf6e";
+  ctx.fillRect(TANK.glass.x, h / 2, TANK.glass.w, h / 2 - 5);
+  return c;
 };
 const swatch = (css: string) => `<span class="sw" style="${css}"></span>`;
 const rc = (cls: string) => `<span class="rc ${cls}">RC</span>`;
@@ -36,6 +47,7 @@ const FACTIONS: [Faction, SpriteName][] = [
 function text() {
   const planetImg = canvasImg(planet("naboo", 12), 2);
   const gateImg = canvasImg(gateArt(0, false), 1.2);
+  const tankImg = canvasImg(halfTank(22), 2);
   const eyeImg = canvasImg(eyeArt(2), 1.6);
   const lamps = ["#5cff8a", "#ffb02e", "#ef3b30"].map((c) => canvasImg(lampArt(c), 3)).join(" ");
   const lanIcons = ["router", "nas", "tv", "phone", "iot"].map((k) => canvasImg(lanIconArt(k, true), 2)).join("");
@@ -107,6 +119,8 @@ function text() {
         [`${bar(0.95, "crit")}`, "…rojo por encima del 90 %. En Ajustes puedes decir qué RAM es normal en cada máquina."],
         [swatch("background:radial-gradient(#aab0be,transparent 70%)"), "Humo: la CPU está por encima del 90 %."],
         [img("shuttle", "normal", 2), "Una lanzadera sale de la puerta: se acaba de desplegar o recuperar algo en esa máquina."],
+        [tankImg, "<b>Combustible</b>: lo que queda de la cuota de cada IA; baja según la gastas. Naranja con un 25 % o menos, rojo con un 10 %. «?» y gris: no responde."],
+        [img("tanker", "normal", 2), "Un carguero llega de la puerta: se ha renovado una cuota y llena su depósito."],
       ] as Row[],
       controls: "Controles",
       controlText: touch()
@@ -175,6 +189,8 @@ function text() {
         [`${bar(0.95, "crit")}`, "…red above 90 %. The settings can say what RAM use is normal on each machine."],
         [swatch("background:radial-gradient(#aab0be,transparent 70%)"), "Smoke: the CPU is above 90 %."],
         [img("shuttle", "normal", 2), "A shuttle leaves the gate: something was just deployed or came back on that machine."],
+        [tankImg, "<b>Fuel</b>: what is left of each AI's quota; it goes down as you spend it. Orange at 25 % or less, red at 10 %. “?” and grey: not answering."],
+        [img("tanker", "normal", 2), "A tanker comes from the gate: a quota started again and it fills its tank."],
       ] as Row[],
       controls: "Controls",
       controlText: touch()

@@ -35,9 +35,9 @@ const prometheus = createServer((req, res) => {
   res.writeHead(failing ? 503 : 200, { "Content-Type": "application/json" }).end(JSON.stringify({ status: "success", data: { result } }));
 });
 
-/** A launcher that only knows of quotas: one about to run out, one that never answered. */
+/** A launcher that only knows of quotas: one about to run out, one that never answered and one with plenty left. */
 const launcher = createServer((req, res) => {
-  const quotas = [{ tool: "claude", limits: [{ scope: null, hours: 5, left: 0.08, resetsAt: Date.now() + 3600_000 }, { scope: null, hours: 168, left: 0.6, resetsAt: Date.now() + 84 * 3600_000 }] }, { tool: "codex", error: "please log in" }];
+  const quotas = [{ tool: "claude", limits: [{ scope: null, hours: 5, left: 0.08, resetsAt: Date.now() + 3600_000 }, { scope: null, hours: 168, left: 0.6, resetsAt: Date.now() + 84 * 3600_000 }] }, { tool: "codex", error: "please log in" }, { tool: "agy", limits: [{ scope: "Gemini", hours: 168, left: 0.7, resetsAt: Date.now() + 42 * 3600_000 }] }];
   res.writeHead(req.url === "/quotas" ? 200 : 404).end(JSON.stringify(req.url === "/quotas" ? { quotas } : { error: "not found" }));
 });
 
@@ -182,18 +182,53 @@ test("what is spent of the plans: a chip that leads there, bars with their mark,
   await page.locator(".strip .chip", { hasText: "Claude · 5 h: 92% used" }).click();
   const list = page.locator(".panel .quotas");
   await list.waitFor();
-  assert.deepEqual(await list.locator(".bar em").allTextContents(), ["92%", "40%"]);
-  assert.deepEqual(await list.locator(".bar i").evaluateAll((els) => els.map((e) => [e.className, (e as HTMLElement).style.getPropertyValue("--p")])), [["crit pace", "0.80"], [" pace", "0.50"]]);
+  assert.deepEqual(await list.locator(".bar em").allTextContents(), ["92%", "40%", "30%"]);
+  assert.deepEqual(await list.locator(".bar i").evaluateAll((els) => els.map((e) => [e.className, (e as HTMLElement).style.getPropertyValue("--p")])), [["crit pace", "0.80"], [" pace", "0.50"], [" pace", "0.75"]]);
+  await page.locator(".strip .chip.tip", { hasText: "Give the next job to Antigravity · Gemini: 70% free (week), resets in 1 d" }).waitFor();
   assert.match(await list.locator(".quota-err").innerText(), /Codex.*not answering/s);
   const phone = await browser.newPage({ locale: "en-US", viewport: { width: 390, height: 844 }, storageState: await page.context().storageState() });
   await phone.goto(url);
   await phone.locator(".pk-card", { hasText: "Claude · 5 h: 92% used" }).waitFor();
   await phone.locator(".pocket .quotas").waitFor();
+  await phone.locator(".pk-card.tip", { hasText: "Antigravity · Gemini" }).click();
+  await phone.locator(".detail .quotas").waitFor();
   await phone.close();
   await page.click(".btn.view");
   await page.locator("#tv-now", { hasText: "92% used" }).waitFor();
+  await page.locator("#tv-now .tv-tip", { hasText: "Antigravity · Gemini" }).waitFor();
   await page.locator("#tv-quotas tr", { hasText: "please log in" }).waitFor();
   await page.click(".btn.view");
+});
+
+test("the fuel on the map leads to the quotas, and the summary of what happened opens with the headline", async () => {
+  await page.goto(url);
+  const fuel = page.locator(".tooltip", { hasText: "FUEL" });
+  await page.locator(".strip .chip.tip").waitFor();
+  const map = (await page.locator("#map").boundingBox())!;
+  const over = async () => {
+    for (let x = map.width * 0.3; x < map.width * 0.7; x += 25) {
+      for (let y = map.height * 0.15; y < map.height * 0.5; y += 40) {
+        await page.mouse.move(x, y);
+        if (await fuel.isVisible()) return page.mouse.click(x, y);
+      }
+    }
+    assert.fail("no fuel depot on the map");
+  };
+  await page.click('[data-tab="log"]');
+  await over();
+  await page.locator(".panel .body .quotas").waitFor();
+  assert.equal(await page.locator(".panel .detail").isVisible(), false);
+
+  await page.route("**/api/digest*", (r) => r.fulfill({ json: { from: Date.now() - 7200_000, to: Date.now(), outages: [], alerts: [], done: [{ subject: "tidy up", project: "app", at: Date.now(), times: 1 }], deployed: [], gone: [], updates: [], lan: [], vulns: { worse: [], better: 0 } } }));
+  // leaving the page writes the last visit down: set it when the next one starts
+  await page.addInitScript(() => localStorage.setItem("holonet.lastSeen", String(Date.now() - 7200_000)));
+  await page.reload();
+  const headline = page.locator(".digest .headline");
+  await headline.filter({ hasText: "Give the next job to Antigravity · Gemini" }).waitFor();
+  await page.click('[data-tab="log"]');
+  await headline.click();
+  await page.locator(".panel .body .quotas").waitFor();
+  await page.click(".digest .close");
 });
 
 test("a source that fails is told, also on the phone", async () => {

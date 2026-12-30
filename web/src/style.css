@@ -279,6 +279,7 @@ h4 { margin: 8px 0 2px; font-size: 11px; color: var(--holo-dim); font-weight: 60
 .tv-sec { margin: 18px 0 8px; }
 .tv-sec h2 { font-size: 13px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--holo); margin: 0 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .tv-now { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.tv-tip { margin: 0 0 8px; padding: 9px 12px; border-left: 3px solid var(--ok); background: rgba(92, 255, 138, 0.06); }
 .tv-now li { padding: 9px 12px; border-left: 3px solid var(--line); background: rgba(127, 227, 255, 0.04); }
 .tv-now li.tv-gold { border-color: var(--gold); background: rgba(255, 226, 122, 0.07); }
 .tv-now li.tv-bad { border-color: var(--bad); background: rgba(239, 59, 48, 0.07); }
@@ -419,6 +420,10 @@ h4 { margin: 8px 0 2px; font-size: 11px; color: var(--holo-dim); font-weight: 60
 .digest li.link { cursor: pointer; }
 .digest li.link:hover { background: rgba(127, 227, 255, 0.08); }
 .dim { color: var(--muted); }
+.chip.tip { border-color: rgba(92, 255, 138, 0.4); color: var(--ok); }
+.digest .headline { margin: 8px 0; padding: 8px 10px; border-left: 3px solid var(--ok); background: rgba(92, 255, 138, 0.07); font-size: 13px; cursor: pointer; }
+.digest .headline:hover { background: rgba(92, 255, 138, 0.12); }
+.digest .headline small { display: block; color: var(--muted); }
 .chip.since { color: var(--holo); border-style: dashed; }
 
 /* --- search ------------------------------------------------------------------------ */
@@ -511,6 +516,7 @@ body:not(.pocket-view) .panel .row [data-snooze] .lbl { display: none; }
 .pk-card p { margin: 4px 0 0; font-size: 13px; color: #b4c0d3; overflow-wrap: anywhere; }
 .pk-card.bad { border-left-color: var(--bad); background: rgba(70, 14, 16, 0.6); }
 .pk-card.warn { border-left-color: var(--warn); }
+.pk-card.tip { border-left-color: var(--ok); margin-top: 10px; }
 .pk-card.since { border-style: dashed; border-left-style: solid; margin-top: 10px; }
 .pk-calm { margin: 0; padding: 14px 12px; border: 1px solid rgba(92, 255, 138, 0.3); color: var(--ok); background: rgba(92, 255, 138, 0.06); }
 .pk-calm + .since { margin-top: 10px; }

@@ -17,7 +17,7 @@ import { allAsked, failingSources, sourceName, sourceNote, sourceShort, sourceSt
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { Search } from "./search.ts";
 import { sparkline, trendOf } from "./trends.ts";
-import { lowQuotaTexts, quotasHtml } from "./quotas.ts";
+import { fuelTexts, lowQuotaTexts, nextJobText, quotasHtml } from "./quotas.ts";
 import { pullsChip, pullsHtml, worktreesChip, worktreesHtml } from "./repos.ts";
 import { alertTask, containerTask, updatesTask } from "./tasks.ts";
 import { VulnView } from "./vulnview.ts";
@@ -209,7 +209,7 @@ export class Panel {
       if (e.target === this.els.legend || (e.target as HTMLElement).closest(".legend-card .close")) this.showLegend(false);
     });
     this.els.legend.addEventListener("keydown", (e) => this.trapFocus(e));
-    this.digest = new DigestView(root, () => this.render(), () => this.leave("digest", () => this.digest.show(false)));
+    this.digest = new DigestView(root, () => this.state && nextJobText(this.state), () => this.render(), () => this.leave("digest", () => this.digest.show(false)));
     this.search = new Search(root, () => this.state, (key) => this.jump(key), () => this.leave("search", () => this.search.close()));
     q(".find").addEventListener("click", () => (isPocket() ? nav.open("search") : this.search.open(this.state)));
     q(".gear").addEventListener("click", () => this.openSettings(true));
@@ -348,6 +348,7 @@ export class Panel {
     }
     // the map has already moved to the new one
     if (!this.leaveForm(pick)) return this.cb.onSelect(this.selected);
+    if (pick?.type === "quotas") return this.showQuotas();
     this.selected = pick;
     if (pick) {
       const tab = this.tabFor(pick);
@@ -377,6 +378,7 @@ export class Panel {
     if (!pick) return;
     if (isPocket()) return this.nav.page === "search" ? this.nav.replace(key) : this.nav.open(key);
     if (!this.leaveForm(pick)) return;
+    if (pick.type === "quotas") return this.showQuotas();
     if (this.textMode) document.querySelector<HTMLButtonElement>(".hud-top .view")?.click();
     const tab = this.tabFor(pick);
     if (tab) this.setTab(tab, false);
@@ -426,6 +428,7 @@ export class Panel {
       case "host": return "systems";
       case "container": return fixableCrit(p.container) ? "threats" : "systems";
       case "route": case "gate": return "routes";
+      case "quotas": return "fleet";
       case "alerts": return "threats";
       case "lan": return "lan";
     }
@@ -439,6 +442,17 @@ export class Panel {
   }
 
   /** A list further down a tab: without the flash, one already in view looks like a dead click. */
+  /** The quotas have no card of their own next to the list that has them all: take the person there. */
+  private showQuotas(): void {
+    if (this.textMode) return this.cb.onTextGo("fleet", "quotas");
+    document.body.classList.remove("panel-hidden");
+    this.selected = null;
+    this.cb.onSelect(null);
+    this.setTab("fleet", false);
+    this.render();
+    this.scrollToSection("quotas");
+  }
+
   private scrollToSection(section: ListSection): void {
     const title = this.els.body.querySelector<HTMLElement>(`[data-section="${section}"]`);
     title?.scrollIntoView({ block: "start" });
@@ -589,6 +603,8 @@ export class Panel {
         return { type: "alerts", host: rest || null, alerts: rest ? st.hosts.find((h) => h.id === rest)?.alerts ?? [] : st.strayAlerts };
       case "g":
         return { type: "gate" };
+      case "q":
+        return { type: "quotas" };
       case "l": {
         const d = st.lan.find((x) => x.mac === rest);
         return d ? { type: "lan", device: d } : null;
@@ -705,7 +721,10 @@ export class Panel {
     if (lanNew.length) chips.push(chip("warn", `<b>${lanNew.length}</b> ${esc(t(lanNew.length === 1 ? "lanNewChip" : "lanNewChipN"))}`, `lan|l:${lanNew[0].mac}`));
     // what does not answer cannot be said to be fine
     for (const k of failingSources(st)) chips.push(chip("warn", `<b>${esc(sourceName(k))}</b>: ${esc(t("stale"))}`, `${SOURCE_TAB[k]}|`));
-    fill(this.els.strip, (chips.length ? chips.join("") : allAsked(st) ? `<span class="chip ok">✓ ${esc(t("allClear"))}</span>` : "") + this.digest.chip());
+    const tip = nextJobText(st);
+    fill(this.els.strip, (chips.length ? chips.join("") : allAsked(st) ? `<span class="chip ok">✓ ${esc(t("allClear"))}</span>` : "") +
+      (tip ? `<button class="chip tip" data-go="fleet|#quotas" title="${esc(tip.note)}">⛽ <b>${esc(tip.title)}</b><span class="names">: ${esc(tip.note)}</span></button>` : "") + this.digest.chip());
+    this.digest.render();
 
     const notice = this.sourceNotice(st);
     fill(this.els.body, notice +
@@ -1367,6 +1386,8 @@ export class Panel {
           <ul class="list">${[...p.alerts].sort(byUrgency).map((a) => this.alertRow(a)).join("")}</ul>${p.host && p.alerts.some(firing) ? this.taskButton(alertTask(p.host, p.alerts.filter(firing)), { kind: "alert", host: p.host }) : ""}`;
       case "gate":
         return `<h2>${esc(t("gate"))}</h2>${this.routesHtml(st)}`;
+      case "quotas":
+        return quotasHtml(st) || `<p class="empty">${esc(sourceName("quotas"))}: ${esc(t("stale"))}</p>`; // phones only: see showQuotas
       case "lan":
         return lanDetailHtml(p.device, (k) => this.kv(k)) + this.editBlock(p, () => lanForm(this.draft!, p.device));
     }
@@ -1392,6 +1413,8 @@ export class Panel {
       }
       case "gate":
         return `<strong>${esc(t("gate"))}</strong>`;
+      case "quotas":
+        return `<strong>${esc(t("fuel"))}</strong>${fuelTexts(this.state!).map((f) => `<small class="${f.bad ? "warn-text" : ""}">${esc(f.text)}</small>`).join("")}`;
       case "lan":
         return `<strong>${esc(lanName(p.device))}</strong><small>${esc(tWhat(p.device.what, p.device.brand))} · ${esc(p.device.ip)}</small>`;
     }

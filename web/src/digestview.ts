@@ -4,6 +4,7 @@
 import { digestWorthy, type Digest, type Outage } from "../../shared/digest.ts";
 import { ago, duration, t, tLevel, tLanDetail } from "./i18n.ts";
 import { esc } from "./editor.ts";
+import { fill } from "./fill.ts";
 import { isPocket } from "./nav.ts";
 
 const KEY = "holonet.lastSeen";
@@ -11,16 +12,21 @@ const KEY = "holonet.lastSeen";
 const AWAY_MS = 30 * 60_000;
 const SHOW = 6;
 
+/** What to do now, over what happened. */
+type Headline = { title: string; note: string } | null;
+
 export class DigestView {
   private el: HTMLElement;
   data: Digest | null = null;
   /** Opened at least once since it was loaded. */
   seen = false;
   private onChange: () => void;
+  private headline: () => Headline;
   /** Start of the stretch being summed up: the end of the visit before this one. */
   private from: number | null = null;
 
-  constructor(root: HTMLElement, onChange: () => void, dismiss: () => void) {
+  constructor(root: HTMLElement, headline: () => Headline, onChange: () => void, dismiss: () => void) {
+    this.headline = headline;
     this.onChange = onChange;
     root.insertAdjacentHTML("beforeend", `<section class="digest" role="dialog" hidden></section>`);
     this.el = root.querySelector<HTMLElement>(".digest")!;
@@ -53,7 +59,7 @@ export class DigestView {
   }
 
   render(): void {
-    if (this.data && this.open) this.el.innerHTML = digestHtml(this.data);
+    if (this.data && this.open) fill(this.el, digestHtml(this.data, this.headline()));
   }
 
   private leave(): void {
@@ -99,12 +105,13 @@ function outageText(o: Outage): string {
   return `<b>${esc(name)}</b>${o.kind === "container" ? where(o.host) : ""} · ${span}${o.times > 1 ? ` <span class="times">×${o.times}</span>` : ""}`;
 }
 
-export function digestHtml(d: Digest): string {
+export function digestHtml(d: Digest, tip: Headline): string {
   const pick = (key: string, inner: string) => `<li data-pick="${esc(key)}" class="link" tabindex="0" role="button">${inner}</li>`;
   const li = (inner: string) => `<li>${inner}</li>`;
   const container = (c: { subject: string; host: string | null }, inner: string) => pick(`c:${c.host}/${c.subject}`, inner);
   return `<button class="close" aria-label="${esc(t("close"))}" title="${esc(t("close"))}">✕</button>
     <h2>${esc(t("sinceVisit"))} <small>${esc(ago(d.from))}</small></h2>
+    ${tip ? `<p class="headline link" data-pick="q" tabindex="0" role="button">⛽ <b>${esc(tip.title)}</b><small>${esc(tip.note)}</small></p>` : ""}
     <div class="digest-cols">
     ${section(d.outages.some((o) => o.to === null) ? "bad-text" : "", t("dgOutages"), d.outages.map((o) =>
       o.kind === "container" ? container(o, outageText(o)) : o.kind === "blockade" ? pick("g", outageText(o)) : o.kind === "route" ? li(outageText(o)) : pick(`h:${o.subject}`, outageText(o))))}
