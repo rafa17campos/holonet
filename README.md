@@ -320,7 +320,7 @@ With the launcher running and `LAUNCHER_QUOTAS=claude,codex,agy` in
 `~/.config/holonet/launcher.env` (the ones you use; `codex=/path/to/codex` when
 it is not in the PATH), the **Fleet** tab, the phone's home and the text mode
 show how much is spent of each plan's 5-hour and weekly limits and when they
-start again. On the map they are fuel: a depot next to home with a tank per tool
+start again. On the map they are fuel: a depot piped to the bridge with a tank per tool
 that goes down as its quota is spent (split when its groups of models have
 separate limits), and a tanker that comes to fill it when a limit starts again.
 With two or more tools answering, a headline says who to give the next job to:

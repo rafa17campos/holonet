@@ -206,8 +206,8 @@ test("the fuel on the map leads to the quotas, and the summary of what happened 
   await page.locator(".strip .chip.tip").waitFor();
   const map = (await page.locator("#map").boundingBox())!;
   const over = async () => {
-    for (let x = map.width * 0.3; x < map.width * 0.7; x += 25) {
-      for (let y = map.height * 0.15; y < map.height * 0.5; y += 40) {
+    for (let x = map.width * 0.2; x < map.width * 0.6; x += 25) {
+      for (let y = map.height * 0.75; y < map.height * 0.97; y += 30) {
         await page.mouse.move(x, y);
         if (await fuel.isVisible()) return page.mouse.click(x, y);
       }

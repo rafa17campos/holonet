@@ -95,7 +95,7 @@ const LANDSCAPE = {
   falcon: { x: 872, y: 800 },
   chewie: { x: 740, y: 884 },
   grogu: { x: 95, y: 1130 },
-  groguPilots: { x: 160, y: 1062, w: 600, h: 112 },
+  groguPilots: { x: 160, y: 1062, w: 392, h: 112 },
   falconRoster: { x: 715, y: 892, w: 282, h: 48 },
   hangarPilots: { x: 715, y: 944, w: 282, h: 50 },
   naboo: { x: 1330, y: 195, r: 80 },
@@ -106,7 +106,7 @@ const LANDSCAPE = {
   tatooinePilots: { x: 1430, y: 625, w: 165, h: 160 },
   gate: { x: 1084, y: 612, r: 24 },
   stray: { x: 1078, y: 480 },
-  depot: { x: 1029, y: 208, w: 112, h: 186 },
+  depot: { x: 556, y: 1052, w: 208, h: 164 },
   lan: { x: 785, y: 1036, w: 805, h: 180 },
   lanRadar: { x: 842, y: 1133, r: 46 },
   lanRoster: { x: 902, y: 1064, w: 680, h: 146 },
@@ -935,22 +935,18 @@ export class Scene {
     return list.map((quota, i) => ({ quota, x: x + (w * (i + 0.5)) / list.length, y: y + h - 27 * this.ts }));
   }
 
-  /** The pipes from the depot to home: into its side, or up into its floor on phones. */
+  /** The pipes from the depot up to the bridge, whose pilots spend it; to home's floor on phones. */
   private drawPipes(): void {
     if (!this.state?.quotas.length) return;
-    const { x, y, h } = L.depot;
-    const pipe = (px: number, py: number, pw: number, ph: number) => {
+    const { x, y } = L.depot;
+    const pipe = (px: number, from: number) => {
       this.ctx.fillStyle = "#14141c";
-      this.snapRect(px - 1, py - 1, pw + 2, ph + 2);
+      this.snapRect(px - 1, from, 7, y - from);
       this.ctx.fillStyle = "#6b7482";
-      this.snapRect(px, py, pw, ph);
+      this.snapRect(px, from, 5, y - from);
     };
-    if (L === PORTRAIT) {
-      const floor = L.home.y + L.home.h;
-      return pipe(x + 109, floor, 5, y - floor); // between the pod's gauges and its pilots
-    }
-    const wall = L.computer.x + L.computer.w + 2;
-    for (const f of [0.35, 0.65]) pipe(wall, y + h * f, x - wall, 5);
+    if (L === PORTRAIT) return pipe(x + 109, L.home.y + L.home.h); // between the pod's gauges and its pilots
+    for (const px of [x + 52, x + 72]) pipe(px, L.bridge.y + L.bridge.h + 2);
   }
 
   /** The fuel depot: a tank per AI tool that goes down as its quota is spent. */
@@ -1024,8 +1020,11 @@ export class Scene {
       const away = Math.max(0, s - TANKER_S - FILLING_S) / TANKER_S;
       const e = going ? 1 - (1 - s / TANKER_S) ** 2 : 1 - away ** 2;
       const over = L.depot.y - 12;
-      const x = L.gate.x + (spot.x - L.gate.x) * e;
-      const y = L.gate.y + (over - L.gate.y) * e;
+      // first along home, then under it: never over a room
+      const down = Math.abs(over - L.gate.y);
+      const gone = (down + Math.abs(spot.x - L.gate.x)) * e;
+      const y = L.gate.y + Math.sign(over - L.gate.y) * Math.min(down, gone);
+      const x = L.gate.x + Math.sign(spot.x - L.gate.x) * Math.max(0, gone - down);
       const { ctx } = this;
       ctx.globalAlpha = Math.min(1, s * 2, (1 - away) * 5);
       if (!going && !away) {
