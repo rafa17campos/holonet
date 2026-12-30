@@ -79,3 +79,10 @@ jobs:
             docker tag holonet:ci "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
           done
+      # enough to go back a few changes; older ones can be built again from their commit
+      - name: Keep the last five
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: ${{ github.event.repository.name }}
+          package-type: container
+          min-versions-to-keep: 5

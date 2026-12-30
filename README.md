@@ -495,7 +495,8 @@ before it is merged.
 The compose project lives in `~/docker/docker-compose/holonet`
 (`docker-compose.yml` from `deploy/`, `.env` from `deploy/env.example`, chmod
 600; the data folder is `~/docker/holonet/data`). Roll back with
-`HOLONET_IMAGE=ghcr.io/rafa17campos/holonet:sha-<commit> docker compose up -d`.
+`HOLONET_IMAGE=ghcr.io/rafa17campos/holonet:sha-<commit> docker compose up -d`
+(the last five are kept).
 
 State on disk (`HOLONET_DATA_DIR`) is append-only JSON lines: `events.jsonl`
 (every log event, kept back to the last 10,000 when it passes 4 MB) and
