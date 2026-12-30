@@ -183,7 +183,10 @@ test("what is spent of the plans: a chip that leads there, bars with their mark,
   const list = page.locator(".panel .quotas");
   await list.waitFor();
   assert.deepEqual(await list.locator(".bar em").allTextContents(), ["92%", "40%", "30%"]);
-  assert.deepEqual(await list.locator(".bar i").evaluateAll((els) => els.map((e) => [e.className, (e as HTMLElement).style.getPropertyValue("--p")])), [["crit pace", "0.80"], [" pace", "0.50"], [" pace", "0.75"]]);
+  const bars = await list.locator(".bar i").evaluateAll((els) => els.map((e) => ({ cls: e.className, pace: Number((e as HTMLElement).style.getPropertyValue("--p")) })));
+  assert.deepEqual(bars.map((b) => b.cls), ["crit pace", " pace", " pace"]);
+  // the mark moves with the clock: 0.01 is three minutes of the 5 hours
+  [0.8, 0.5, 0.75].forEach((pace, i) => assert.ok(Math.abs(bars[i].pace - pace) <= 0.03, `mark ${i} at ${bars[i].pace}, not ${pace}`));
   await page.locator(".strip .chip.tip", { hasText: "Give the next job to Antigravity · Gemini: 70% free (week), resets in 1 d" }).waitFor();
   assert.match(await list.locator(".quota-err").innerText(), /Codex.*not answering/s);
   const phone = await browser.newPage({ locale: "en-US", viewport: { width: 390, height: 844 }, storageState: await page.context().storageState() });
