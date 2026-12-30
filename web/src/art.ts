@@ -194,6 +194,23 @@ export function tankArt(h: number, known: boolean): HTMLCanvasElement {
   );
 }
 
+/** A rack of the fuel store, ten shelves of `shelf` cells; the barrels are drawn over it. */
+export const RACK = { w: 16, shelves: 10, inner: { x: 2, y: 2, w: 12 } };
+export const rackHeight = (shelf: number) => RACK.inner.y + RACK.shelves * shelf + 1;
+
+export function rackArt(shelf: number, known: boolean): HTMLCanvasElement {
+  return once(`rack:${shelf}:${known}`, () =>
+    pixelCanvas(RACK.w, rackHeight(shelf), (x, y) => {
+      const { inner } = RACK;
+      if (x === 0 || x === RACK.w - 1) return "#14141c";
+      if (x < inner.x || x >= inner.x + inner.w) return "#6b7482"; // the posts
+      const row = y - inner.y;
+      if (row < 0) return y === 0 ? "#6b7482" : known ? "#07131f" : "#22283a";
+      return row % shelf === shelf - 1 || row >= RACK.shelves * shelf ? "#4a5468" : known ? "#07131f" : "#22283a";
+    }),
+  );
+}
+
 // --- home LAN devices ---------------------------------------------------------------
 
 /** 9x9 icons of what each kind of device looks like. */

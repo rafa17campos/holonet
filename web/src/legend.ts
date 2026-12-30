@@ -2,7 +2,7 @@
 // Ordered by usefulness: pilots (what needs you) first, then threats, marks, units, places.
 
 import type { Faction } from "../../shared/types.ts";
-import { eyeArt, gateArt, lampArt, lanIconArt, TANK, tankArt } from "./art.ts";
+import { eyeArt, gateArt, lampArt, lanIconArt, RACK, TANK, rackArt, tankArt } from "./art.ts";
 import { getLang, tFaction, whoIsAt } from "./i18n.ts";
 import { planet, sprite, type SpriteName, type Variant } from "./sprites.ts";
 
@@ -28,6 +28,19 @@ const halfTank = (h: number) => {
   ctx.fillRect(TANK.glass.x, h / 2, TANK.glass.w, h / 2 - 5);
   return c;
 };
+/** A rack with half of its barrels. */
+const halfRack = (shelf: number) => {
+  const { inner, shelves } = RACK;
+  const c = document.createElement("canvas");
+  const art = rackArt(shelf, true);
+  c.width = art.width;
+  c.height = art.height;
+  const ctx = c.getContext("2d")!;
+  ctx.drawImage(art, 0, 0);
+  ctx.fillStyle = "#3fcf6e";
+  for (let n = shelves / 2; n < shelves; n++) ctx.fillRect(inner.x + 1, inner.y + n * shelf, inner.w - 2, shelf - 1);
+  return c;
+};
 const swatch = (css: string) => `<span class="sw" style="${css}"></span>`;
 const rc = (cls: string) => `<span class="rc ${cls}">RC</span>`;
 const bar = (v: number, cls: string) => `<span class="lg-bar"><i class="${cls}" style="--v:${v}"></i></span>`;
@@ -48,6 +61,7 @@ function text() {
   const planetImg = canvasImg(planet("naboo", 12), 2);
   const gateImg = canvasImg(gateArt(0, false), 1.2);
   const tankImg = canvasImg(halfTank(22), 2);
+  const rackImg = canvasImg(halfRack(3), 1.5);
   const eyeImg = canvasImg(eyeArt(2), 1.6);
   const lamps = ["#5cff8a", "#ffb02e", "#ef3b30"].map((c) => canvasImg(lampArt(c), 3)).join(" ");
   const lanIcons = ["router", "nas", "tv", "phone", "iot"].map((k) => canvasImg(lanIconArt(k, true), 2)).join("");
@@ -119,8 +133,9 @@ function text() {
         [`${bar(0.95, "crit")}`, "…rojo por encima del 90 %. En Ajustes puedes decir qué RAM es normal en cada máquina."],
         [swatch("background:radial-gradient(#aab0be,transparent 70%)"), "Humo: la CPU está por encima del 90 %."],
         [img("shuttle", "normal", 2), "Una lanzadera sale de la puerta: se acaba de desplegar o recuperar algo en esa máquina."],
-        [tankImg, "<b>Combustible</b>: lo que queda de la cuota de cada IA; baja según la gastas. Naranja con un 25 % o menos, rojo con un 10 %. «?» y gris: no responde."],
-        [img("tanker", "normal", 2), "Un carguero llega de la puerta: se ha renovado una cuota y llena su depósito."],
+        [tankImg, "<b>Depósitos</b>: lo que queda de las 5 h de cada IA; baja según lo gastas. Naranja con un 25 % o menos, rojo con un 10 %. En gris: «?», no responde; «–», no tiene ese límite."],
+        [rackImg, "<b>Almacén</b>: lo que queda de la semana, un barril por cada 10 %. Dos columnas: modelos con cuotas separadas."],
+        [img("tanker", "normal", 2), "Un carguero llega de la puerta: se ha renovado una cuota y llena su depósito o su estante."],
       ] as Row[],
       controls: "Controles",
       controlText: touch()
@@ -189,8 +204,9 @@ function text() {
         [`${bar(0.95, "crit")}`, "…red above 90 %. The settings can say what RAM use is normal on each machine."],
         [swatch("background:radial-gradient(#aab0be,transparent 70%)"), "Smoke: the CPU is above 90 %."],
         [img("shuttle", "normal", 2), "A shuttle leaves the gate: something was just deployed or came back on that machine."],
-        [tankImg, "<b>Fuel</b>: what is left of each AI's quota; it goes down as you spend it. Orange at 25 % or less, red at 10 %. “?” and grey: not answering."],
-        [img("tanker", "normal", 2), "A tanker comes from the gate: a quota started again and it fills its tank."],
+        [tankImg, "<b>Tanks</b>: what is left of each AI's 5 hours; it goes down as you spend it. Orange at 25 % or less, red at 10 %. In grey: “?”, not answering; “–”, it has no such limit."],
+        [rackImg, "<b>Store</b>: what is left of the week, a barrel for each 10 %. Two columns: models with separate quotas."],
+        [img("tanker", "normal", 2), "A tanker comes from the gate: a quota started again and it fills its tank or its rack."],
       ] as Row[],
       controls: "Controls",
       controlText: touch()
