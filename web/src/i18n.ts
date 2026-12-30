@@ -1289,6 +1289,11 @@ export function fixCount(list: Container[]): string {
   return [crit ? count(crit, "critFix", "critFixN") : "", kev ? `${kev} KEV` : ""].filter(Boolean).join(" · ");
 }
 
+/** Its critical and high CVEs; with none, the ones that call for something anyway. */
+export function worstText(c: Container): string {
+  return c.vulns?.critical || c.vulns?.high ? severityText({ ...c.vulns, medium: 0, low: 0 }) : fixCount([c]);
+}
+
 /** What to do about them, in a sentence. */
 export function fixText(c: Container): string {
   const action = fixAction(c);

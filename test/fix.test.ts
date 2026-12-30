@@ -12,7 +12,7 @@ const { fixAction, fixUrgent, fixWaiting } = await import("../shared/fix.ts");
 const { collectInfra } = await import("../server/infra.ts");
 const { saveSettings, settings } = await import("../server/settings.ts");
 Object.assign(globalThis, { localStorage: { getItem: () => "en", setItem: () => undefined } });
-const { fixShort, fixText } = await import("../web/src/i18n.ts");
+const { fixShort, fixText, worstText } = await import("../web/src/i18n.ts");
 const { hostIssues } = await import("../web/src/issues.ts");
 const { containerTask } = await import("../web/src/tasks.ts");
 const { snooze, snoozes, updateKey, withSnoozes } = await import("../server/snooze.ts");
@@ -95,6 +95,8 @@ test("the words of each case: on the card, in the summary of the machine and in 
     assert.equal(fixShort(c), short);
     assert.match(containerTask(c), task);
   }
+  assert.equal(worstText(box({})), "1 critical (1 patched)");
+  assert.equal(worstText(box({ vulns: { ...vulns(0, 1), critical: 0, medium: 3 } })), "1 KEV", "not an empty line");
   assert.equal(fixText(box({ vulns: vulns(0) })) + fixShort(box({ vulns: vulns(0) })), "");
   const machine = { id: "server1", up: true, cpu: null, mem: null, disk: null, uptimeS: null, gpu: null, tunnelConnections: null, containers: cases.map(([c]) => c), containersStale: null, tunnelStale: null, alerts: [] };
   const said = hostIssues(machine, { hosts: [], health: [], trends: {}, settings: { hosts: [] } } as never).filter((i) => i.tone !== "upd").map((i) => `${i.tone}: ${i.text}`);

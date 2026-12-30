@@ -4,7 +4,7 @@
 import { fixAction, fixUrgent, fixWaiting } from "../../shared/fix.ts";
 import type { Alert, Container, Faction, HealthItem, HoloEvent, HoloState, HostState, JobTask, LanDevice, Route, Session, Settings, SourceKey } from "../../shared/types.ts";
 import { addRow, containerForm, deleteHost, hostForm, lanForm, newHost, putSettings, removeRow, setPath, settingsHtml, settlePlaces } from "./editor.ts";
-import { ago, duration, getLang, setLang, fixCount, fixText, severityText, t, tEvent, tFaction, tFactionRole, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
+import { ago, duration, getLang, setLang, fixCount, fixText, severityText, t, tEvent, tFaction, tFactionRole, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind, worstText } from "./i18n.ts";
 import { LAN_KIND_ORDER, lanName, lanTitles, newLanDevices } from "./landevices.ts";
 import { legendHtml } from "./legend.ts";
 import { factionColor, pickKey, statusKey, type Pick } from "./scene.ts";
@@ -1099,7 +1099,7 @@ export class Panel {
       `c:${c.host}/${c.name}`,
       `<i class="state ${fixUrgent(c) ? "crit" : "high"}"></i>
       <div class="grow"><strong>${esc(c.name)}</strong><small>${esc(c.host)} · ${esc(c.image)}:${esc(c.tag)}</small>
-      <small class="sev-text">${esc(severityText({ ...v, medium: 0, low: 0 }))}</small>
+      <small class="sev-text">${esc(worstText(c))}</small>
       ${fixAction(c) ? `<small class="wrap ${fixUrgent(c) ? "bad-text" : "warn-text"}">${esc(fixText(c))}</small>` : ""}</div>`,
     );
   }
