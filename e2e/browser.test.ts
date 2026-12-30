@@ -22,6 +22,7 @@ const env = { PATH: process.env.PATH, HOME: dir, HOLONET_DATA_DIR: dir, HOLONET_
 /** What our Prometheus answers: a machine has a CPU, web and stuck a patched critical CVE; only web has a newer image. */
 let cpu: Record<string, number> = { alpha: 0.1, beta: 0.2 };
 let failing = false;
+let withCve = ["web", "stuck"];
 const prometheus = createServer((req, res) => {
   const q = new URL(req.url!, "http://x").searchParams.get("query") ?? "";
   const sample = (metric: Record<string, string>, v: number) => ({ metric, value: [0, String(v)] });
@@ -30,7 +31,7 @@ const prometheus = createServer((req, res) => {
     q === "up" ? jobs.map(([job]) => sample({ job }, 1))
     : q.includes("node_cpu_seconds_total") ? jobs.map(([job, v]) => sample({ job }, v))
     : q === "wud_containers" ? [sample({ watcher: "alpha", name: "web", image_name: "acme/web", image_tag_value: "1.0", status: "running", update_available: "true", result_tag: "2.0" }, 1), sample({ watcher: "alpha", name: "stuck", image_name: "acme/stuck", image_tag_value: "3.1", status: "running" }, 1)]
-    : q === "vulnwatch_deployment_vulnerabilities" || q === "vulnwatch_deployment_vulnerabilities_fixable" ? ["web", "stuck"].map((container) => sample({ host: "alpha", container, severity: "CRITICAL" }, 1))
+    : q === "vulnwatch_deployment_vulnerabilities" || q === "vulnwatch_deployment_vulnerabilities_fixable" ? withCve.map((container) => sample({ host: "alpha", container, severity: "CRITICAL" }, 1))
     : [];
   res.writeHead(failing ? 503 : 200, { "Content-Type": "application/json" }).end(JSON.stringify({ status: "success", data: { result } }));
 });
@@ -115,12 +116,33 @@ test("a critical CVE says what to do about it, and is red only when there is som
   const cve = (name: string) => page.locator(`.panel .body [data-pick="c:alpha/${name}"]`);
   await cve("web").locator(".bad-text", { hasText: "Update to 2.0" }).waitFor();
   await cve("stuck").locator(".warn-text", { hasText: "Wait: this is the newest image" }).waitFor();
-  assert.match((await page.locator(".strip .chip.bad").allTextContents()).join(), /1 with a critical CVE to deal with/);
+  assert.match((await page.locator(".strip .chip.bad").allTextContents()).join(), /1 with a CVE to deal with/);
+  assert.match((await page.locator('[data-tab="threats"] b').allTextContents()).join(), /1,1/, "one to deal with, one that waits");
+  const card = page.locator(".panel .detail");
+  await cve("web").click();
+  await card.locator(".needs.bad", { hasText: "Update to 2.0" }).waitFor();
   await cve("stuck").click();
-  assert.equal(await page.locator(".panel .detail .needs.bad").count(), 0);
+  await card.locator(".needs:not(.bad)", { hasText: "Wait: this is the newest image" }).waitFor();
   if (process.env.E2E_SHOTS) await page.screenshot({ path: join(process.env.E2E_SHOTS, "cve-wait.png") });
   await page.keyboard.press("Escape");
   await page.click('[data-tab="systems"]');
+});
+
+test("with only a CVE that waits for its image nothing presses, but not all is clear", async () => {
+  withCve = ["stuck"];
+  await save({ factions: { web: "protocol" } }); // asks again
+  await page.locator(".strip .chip.bad", { hasText: "CVE" }).waitFor({ state: "detached" });
+  const phone = await browser.newPage({ locale: "en-US", viewport: { width: 390, height: 844 }, storageState: await page.context().storageState() });
+  await phone.goto(url);
+  await phone.locator('[data-pk="alerts"] b.warn', { hasText: "1" }).waitFor();
+  assert.equal(await phone.locator('.pk-card[data-page="list:threats"]').count(), 0);
+  await phone.click('[data-pk="alerts"]');
+  await phone.locator('[data-pick="c:alpha/stuck"]', { hasText: "Wait: this is the newest image" }).waitFor();
+  assert.equal(await phone.locator(".pk-calm").count(), 0);
+  await phone.close();
+  withCve = ["web", "stuck"];
+  await save({ factions: { web: "probe" } });
+  await page.locator(".strip .chip.bad", { hasText: "CVE" }).waitFor();
 });
 
 test("text mode: a LAN device is named from its row, without leaving the page", async () => {

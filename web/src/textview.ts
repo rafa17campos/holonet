@@ -2,7 +2,7 @@
 // map: first what needs doing, then each area as a short table.
 
 import { waitingPulls } from "../../shared/pulls.ts";
-import { fixUrgent } from "../../shared/fix.ts";
+import { fixAction, fixUrgent } from "../../shared/fix.ts";
 import type { Alert, Container, HoloEvent, HoloState, LanDevice, Session } from "../../shared/types.ts";
 import { ago, duration, getLang, fixText, severityText, t, tEvent, tHostRole, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
 import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
@@ -260,13 +260,13 @@ export class TextView {
   private vulns(st: HoloState): string {
     const list = st.hosts
       .flatMap((h) => h.containers)
-      .filter((c) => (c.vulns?.critical ?? 0) > 0)
+      .filter((c) => (c.vulns?.critical ?? 0) > 0 || fixAction(c))
       .sort((a, b) => Number(fixUrgent(b)) - Number(fixUrgent(a)) || b.vulns!.fixableCritical - a.vulns!.fixableCritical || b.vulns!.critical - a.vulns!.critical);
     if (!list.length) return "";
     return this.table(
       [t("colName"), t("colHost"), t("image"), t("vulns")],
-      list.map((c) => [`<b>${esc(c.name)}</b>`, esc(c.host), `<code>${esc(c.image)}:${esc(c.tag)}</code>`, `<span class="${fixUrgent(c) ? "tv-bad" : c.vulns!.fixableCritical ? "tv-warn" : ""}">${esc(severityText({ ...c.vulns!, medium: 0, low: 0 }))}${c.vulns!.fixableCritical ? `<div class="tv-small">${esc(fixText(c))}</div>` : ""}</span>`]),
-      (i) => (list[i].vulns!.fixableCritical ? "" : "tv-off"),
+      list.map((c) => [`<b>${esc(c.name)}</b>`, esc(c.host), `<code>${esc(c.image)}:${esc(c.tag)}</code>`, `<span class="${fixUrgent(c) ? "tv-bad" : fixAction(c) ? "tv-warn" : ""}">${esc(severityText({ ...c.vulns!, medium: 0, low: 0 }))}${fixAction(c) ? `<div class="tv-small">${esc(fixText(c))}</div>` : ""}</span>`]),
+      (i) => (fixAction(list[i]) ? "" : "tv-off"),
     );
   }
 

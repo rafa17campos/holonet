@@ -2,7 +2,7 @@
 // planets, hyperspace lanes, the Outer Rim gate and every unit on them.
 
 import { seats } from "./seats.ts";
-import { fixUrgent } from "../../shared/fix.ts";
+import { fixAction, fixUrgent, fixWaiting } from "../../shared/fix.ts";
 import type { Alert, Container, Faction, HoloState, HostState, LanDevice, Place, Quota, QuotaTool, Route, Session } from "../../shared/types.ts";
 import { FUEL_PLACES, fuelOf, quotaLevel, type Fuel, type FuelPlace } from "../../shared/quotas.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
@@ -172,8 +172,8 @@ function lordSpots(): Partial<Record<Place, { x: number; y: number }>> {
   };
 }
 
-/** What makes a container worth more than its name: stopped, a patched critical CVE, an update. */
-const needsLook = (c: Container) => c.status !== "running" || (c.vulns?.fixableCritical ?? 0) > 0 || c.update !== null;
+/** What makes a container worth more than its name: stopped, a CVE that calls for something, an update. */
+const needsLook = (c: Container) => c.status !== "running" || fixAction(c) !== null || c.update !== null;
 const lookRank = (c: Container) => (c.status !== "running" ? 0 : fixUrgent(c) ? 1 : c.update ? 2 : 3);
 
 /** Where the lanes from the gate end, per place. */
@@ -1492,7 +1492,7 @@ export class Scene {
     const k = this.ts;
     const running = c.status === "running";
     const crit = fixUrgent(c);
-    const waits = !crit && Boolean(c.vulns?.fixableCritical); // amber: there is no image to install yet
+    const waits = fixWaiting(c); // amber: there is no image to install yet
     const tone = !running || waits ? "255,176,46" : crit ? "239,59,48" : "127,227,255";
     ctx.fillStyle = `rgba(${tone},0.1)`;
     this.snapRect(b.x, b.y, b.w, b.h);
