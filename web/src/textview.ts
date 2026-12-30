@@ -12,7 +12,7 @@ import { fill } from "./fill.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { esc, type ListSection, type Tab } from "./panel.ts";
 import { quotaLevel } from "../../shared/quotas.ts";
-import { lowQuotaTexts, quotaError, quotaLeft, quotaName, quotaPaceText, quotaReset, quotaWindow } from "./quotas.ts";
+import { lowQuotaTexts, quotaError, quotaUsed, quotaName, quotaPaceText, quotaReset, quotaWindow } from "./quotas.ts";
 import { pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes } from "./repos.ts";
 import { snoozeAlert, snoozedHtml } from "./snoozeview.ts";
 import { pickKey, statusKey } from "./scene.ts";
@@ -290,7 +290,7 @@ export class TextView {
     return this.table(
       [t("colName"), t("quotaTitle"), t("colNotes")],
       st.quotas.flatMap((q) => [
-        ...q.limits.map((l) => [`<b>${esc(quotaName(q, l))}</b>`, `${esc(quotaWindow(l))}: <span class="tv-g ${tone(l.left)}">${esc(quotaLeft(l))}</span>`, `<span class="tv-dim">${esc([quotaPaceText(l), quotaReset(l)].filter(Boolean).join(" · "))}</span>`]),
+        ...q.limits.map((l) => [`<b>${esc(quotaName(q, l))}</b>`, `${esc(quotaWindow(l))}: <span class="tv-g ${tone(l.left)}">${esc(quotaUsed(l))}</span>`, `<span class="tv-dim">${esc([quotaPaceText(l), quotaReset(l)].filter(Boolean).join(" · "))}</span>`]),
         ...(q.error ? [[`<b>${esc(quotaName(q))}</b>`, `<span class="tv-warn">${esc(quotaError(q))}</span>`, `<span class="tv-dim">${esc(q.error)}</span>`]] : []),
       ]),
     );
