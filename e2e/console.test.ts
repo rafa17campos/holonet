@@ -356,6 +356,12 @@ test("the prompt: anything by its name, a view with a filter, what was typed bef
   await press("Enter");
   assert.equal(await view(), "lan");
   await card().locator("h2", { hasText: "printer" }).waitFor();
+  // no other name of a view gets in the way of what is called like that
+  push((st) => st.hosts[1].containers.push(container("beta", "grafana")));
+  await press("3");
+  await page.locator('.cx-list [data-key="c:beta/grafana"]').waitFor();
+  await run("grafana");
+  await card().locator("h2", { hasText: "grafana" }).waitFor();
   await run("containers db");
   assert.equal(await view(), "containers");
   assert.equal((await names()).join().trim(), "db");
@@ -363,9 +369,9 @@ test("the prompt: anything by its name, a view with a filter, what was typed bef
   await press("Escape", ":", "ArrowUp");
   const input = page.locator(".cx-prompt input");
   assert.equal(await input.inputValue(), "containers db");
-  await press("ArrowUp");
+  await press("ArrowUp", "ArrowUp");
   assert.equal(await input.inputValue(), "print");
-  await press("ArrowDown", "ArrowDown");
+  await press("ArrowDown", "ArrowDown", "ArrowDown");
   assert.equal(await input.inputValue(), "");
   await page.keyboard.type("zzzz");
   await press("Enter");

@@ -28,7 +28,7 @@ export const ALIASES: Record<ViewId, string[]> = {
   sessions: ["sesiones", "ses", "claude", "pilots", "pilotos"],
   containers: ["contenedores", "docker", "ps", "droids", "droides"],
   machines: ["maquinas", "hosts", "nodes"],
-  alerts: ["alertas", "grafana"],
+  alerts: ["alertas"],
   cves: ["cve", "vulns", "vulnerabilidades"],
   updates: ["actualizaciones", "upd"],
   sites: ["webs", "rutas", "routes"],
