@@ -46,7 +46,8 @@ export class JobsView {
     window.addEventListener("popstate", () => this.close());
   }
 
-  private async show(task: JobTask | null, from: HTMLElement): Promise<void> {
+  /** The dialog for a task, or with only the list of the ones given. */
+  async show(task: JobTask | null, from: HTMLElement): Promise<void> {
     this.task = task;
     this.from = from;
     this.opened = null;

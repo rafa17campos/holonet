@@ -1,0 +1,926 @@
+// Text mode: a console to look at everything with the keyboard. A menu of
+// views, a list with a cursor, and next to it the same card the map opens, so
+// nothing can be done on the map and not here. "/" filters, ":" goes anywhere.
+
+import type { HoloState } from "../../shared/types.ts";
+import { ALIASES, badges, placeOf, VIEWS, viewOf, type Box, type Column, type Row, type View, type ViewId } from "./consoleviews.ts";
+import { esc } from "./editor.ts";
+import { fill } from "./fill.ts";
+import { ago, getLang, t, tEvent } from "./i18n.ts";
+import { hits, lastWord, matches, parseQuery, plain, rank, type Term } from "./query.ts";
+import { searchEntries, searchFor } from "./search.ts";
+import { allAsked } from "./sources.ts";
+
+/** What the console asks of the rest of the page. */
+export interface ConsoleHost {
+  /** Opens the card of a pick. "stay": a half-written form keeps its place; "gone": there is no such thing any more. */
+  openCard: (pick: string) => "ok" | "stay" | "gone";
+  /** A card for a row with nothing behind it on the map. */
+  openPlain: (key: string, html: string) => boolean;
+  closeCard: () => boolean;
+  /** "pick:…" or "plain:…", or null when no card is open. */
+  readonly cardKey: string | null;
+  /** False when there is nothing to show. */
+  open: (what: "map" | "settings" | "help" | "digest" | "jobs" | "lang") => boolean;
+}
+
+const THEMES = ["holo", "rebel", "amber", "sith"] as const;
+type Theme = (typeof THEMES)[number];
+const STORE = "holonet.console";
+const HISTORY = "holonet.console.history";
+const BOXES: Box[] = ["now", "machines", "sessions", "quotas", "log"];
+/** The digit of each view: the first ten have one. */
+const digit = (i: number) => (i < 9 ? String(i + 1) : i === 9 ? "0" : "");
+
+interface Place {
+  /** Key of the row under the cursor, and where it was, should it go away. */
+  key: string | null;
+  at: number;
+  filter: string;
+  sort: { id: string; down: boolean } | null;
+}
+
+interface Suggestion {
+  label: string;
+  hint: string;
+  icon?: string;
+  /** What Tab leaves written. */
+  fill: string;
+  run?: () => unknown;
+}
+
+const title = (v: ViewId): string =>
+  t(({ home: "cxHome", sessions: "sessions", containers: "containers", machines: "textMachines", alerts: "alerts", cves: "cxCves", updates: "updates", sites: "cxSites", lan: "textLan", log: "tabLog", health: "cxHealth", pulls: "pullsTitle", worktrees: "wtTitle", quotas: "quotaTitle", sources: "cxSources" } as const)[v]);
+
+const load = <T>(key: string, fallback: T): T => {
+  try {
+    return (JSON.parse(localStorage.getItem(key) ?? "null") as T | null) ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+export class Console {
+  private el: HTMLElement;
+  private nav: HTMLElement;
+  private head: HTMLElement;
+  private list: HTMLElement;
+  private suggest: HTMLElement;
+  private ps: HTMLElement;
+  private input: HTMLInputElement;
+  private msg: HTMLElement;
+  private keybar: HTMLElement;
+
+  private host: ConsoleHost;
+  private state: HoloState | null = null;
+  private view: ViewId = "home";
+  private places = new Map<ViewId, Place>();
+  private trail: ViewId[] = [];
+  private rows: Row[] = [];
+  private columns: Column[] = [];
+  private terms: Term[] = [];
+
+  private mode: "filter" | "command" | null = null;
+  private suggestions: Suggestion[] = [];
+  private picked = 0;
+  private history: string[] = load(HISTORY, []);
+  private past = -1;
+  private flashTimer = 0;
+  private followTimer = 0;
+  private prefs: { theme: Theme; crt: boolean; view: ViewId } = { theme: "holo", crt: true, view: "home", ...load(STORE, {}) };
+
+  constructor(root: HTMLElement, host: ConsoleHost) {
+    this.host = host;
+    root.insertAdjacentHTML(
+      "beforeend",
+      `<main class="cx" hidden>
+        <nav class="cx-nav"></nav>
+        <section class="cx-main"><header class="cx-head"></header><div class="cx-list" tabindex="0" role="grid"></div></section>
+        <footer class="cx-foot">
+          <ul class="cx-suggest" id="cx-suggest" role="listbox" hidden></ul>
+          <div class="cx-prompt"><span class="cx-ps"></span><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-controls="cx-suggest" aria-expanded="false" hidden><i class="cx-caret"></i><span class="cx-msg" role="status"></span></div>
+          <div class="cx-keys"></div>
+        </footer>
+      </main>`,
+    );
+    const q = <T extends HTMLElement>(sel: string) => root.querySelector(sel) as T;
+    this.el = q(".cx");
+    this.nav = q(".cx-nav");
+    this.head = q(".cx-head");
+    this.list = q(".cx-list");
+    this.suggest = q(".cx-suggest");
+    this.ps = q(".cx-ps");
+    this.input = q<HTMLInputElement>(".cx-prompt input");
+    this.msg = q(".cx-msg");
+    this.keybar = q(".cx-keys");
+    if ((VIEWS as readonly string[]).includes(this.prefs.view)) this.view = this.prefs.view;
+    this.applyPrefs();
+    this.bindMouse();
+    this.bindPrompt();
+    // before anybody else's: "/" and Ctrl+K are the search of the map
+    document.addEventListener("keydown", (e) => this.onKey(e), true);
+    document.addEventListener("keydown", (e) => {
+      // after the dialogs: what they close is not for us
+      if (e.key !== "Escape" || !this.listening(e) || (e.target as HTMLElement).closest("input, textarea, select")) return;
+      e.preventDefault();
+      this.escape();
+    });
+  }
+
+  get visible(): boolean {
+    return !this.el.hidden;
+  }
+
+  show(on: boolean): void {
+    if (on === this.visible) return;
+    this.el.hidden = !on;
+    document.body.classList.toggle("cx-crt", on && this.prefs.crt);
+    if (!on) return this.closePrompt();
+    this.render();
+    this.focusList();
+  }
+
+  setState(state: HoloState): void {
+    this.state = state;
+    if (!this.visible) return;
+    // do not pull the text from under a selection being copied
+    const sel = document.getSelection();
+    if (sel && !sel.isCollapsed && this.el.contains(sel.anchorNode)) return;
+    this.render();
+  }
+
+  // --- where we are --------------------------------------------------------------------------
+
+  private place(v: ViewId = this.view): Place {
+    let p = this.places.get(v);
+    if (!p) this.places.set(v, (p = { key: null, at: 0, filter: "", sort: null }));
+    return p;
+  }
+
+  private get row(): Row | null {
+    return this.rows[this.place().at] ?? null;
+  }
+
+  /** Changes the view; false when a half-written form did not let it. */
+  go(v: ViewId, opts: { filter?: string; key?: string | null; back?: boolean } = {}): boolean {
+    const was = this.view;
+    const carded = this.host.cardKey !== null;
+    if (v !== was && carded && !this.host.closeCard()) return false;
+    if (v !== was && !opts.back) this.trail = [...this.trail.slice(-19), was];
+    this.view = v;
+    this.prefs.view = v;
+    this.save();
+    const p = this.place();
+    if (opts.filter !== undefined) p.filter = opts.filter;
+    if (opts.key !== undefined) p.key = opts.key;
+    if (opts.filter !== undefined && opts.key === undefined) p.key = null, (p.at = 0);
+    if (v !== was) this.list.scrollTop = 0;
+    this.render();
+    this.scrollToCursor();
+    // the card stays open on what is under the cursor now
+    if (carded && (v !== was || opts.filter !== undefined)) this.openRow();
+    return true;
+  }
+
+  /** Shows a thing wherever its row is, with its card: from the search, a chip or the summary. */
+  reveal(pick: string): void {
+    const to = placeOf(pick);
+    if (!to) return;
+    // the filter left in that view may hide it
+    if (!this.go(to.view, { filter: "", key: to.key || null })) return;
+    if (!to.key) {
+      const at = this.rows.findIndex((r) => r.pick === pick);
+      if (at >= 0) this.move(at);
+    }
+    if (pick[0] === "g" || pick[0] === "q") return this.focusList();
+    this.openRow();
+    this.focusList();
+  }
+
+  /** Where a chip of the header leads. */
+  fromChip(tab: "fleet" | "systems" | "threats" | "routes" | "lan" | "log", to: string): void {
+    if (to.startsWith("#")) {
+      const section = to.slice(1);
+      if (section === "stopped") this.go("containers", { filter: "" });
+      else if ((VIEWS as readonly string[]).includes(section)) this.go(section as ViewId, { filter: "" });
+    } else if (to) return this.reveal(to);
+    else this.go(({ fleet: "sessions", systems: "machines", threats: "alerts", routes: "sites", lan: "lan", log: "log" } as const)[tab], { filter: "" });
+    this.focusList();
+  }
+
+  private step(by: number): void {
+    this.go(VIEWS[(VIEWS.indexOf(this.view) + by + VIEWS.length) % VIEWS.length]);
+  }
+
+  private escape(): void {
+    if (this.inCard()) return this.focusList();
+    if (this.host.cardKey) return void this.host.closeCard();
+    const p = this.place();
+    if (p.filter) {
+      p.filter = "";
+      this.render();
+      return this.scrollToCursor();
+    }
+    this.back();
+  }
+
+  private back(): void {
+    const v = this.trail.at(-1) ?? (this.view === "home" ? null : "home");
+    if (v && this.go(v, { back: true })) this.trail.pop();
+  }
+
+  // --- the cursor and the card -----------------------------------------------------------------
+
+  private move(to: number, follow = true): void {
+    if (!this.rows.length) return;
+    const p = this.place();
+    p.at = Math.max(0, Math.min(this.rows.length - 1, to));
+    p.key = this.rows[p.at].key;
+    this.mark();
+    this.scrollToCursor();
+    if (!follow || !this.host.cardKey) return;
+    // holding the key down does not open every card on the way
+    window.clearTimeout(this.followTimer);
+    this.followTimer = window.setTimeout(() => this.host.cardKey && this.openRow(), 120);
+  }
+
+  private pageRows(): number {
+    const row = this.list.querySelector<HTMLElement>("[data-i]");
+    return Math.max(1, Math.floor(this.list.clientHeight / (row?.offsetHeight || 24)) - 2);
+  }
+
+  private mark(): void {
+    const at = this.place().at;
+    for (const el of this.list.querySelectorAll<HTMLElement>("[data-i]")) {
+      const on = Number(el.dataset.i) === at;
+      el.classList.toggle("on", on);
+      el.setAttribute("aria-selected", String(on));
+    }
+    if (this.rows.length) this.list.setAttribute("aria-activedescendant", `cx-r${at}`);
+    else this.list.removeAttribute("aria-activedescendant");
+    this.renderKeys();
+    const count = this.head.querySelector(".cx-at");
+    if (count) count.textContent = this.rows.length ? `${at + 1}/` : "";
+  }
+
+  private scrollToCursor(): void {
+    const at = this.place().at;
+    // the title and the header row are part of the way up
+    if (at === 0) this.list.scrollTop = 0;
+    else this.list.querySelector(`#cx-r${at}`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  private openRow(): boolean {
+    const r = this.row;
+    if (!r) return false;
+    if (r.pick) {
+      const got = this.host.openCard(r.pick);
+      if (got !== "gone") return got === "ok";
+    }
+    return this.host.openPlain(r.key, this.plainCard(r));
+  }
+
+  /** A row with no card of its own: all it says, without the cuts of the columns. */
+  private plainCard(r: Row): string {
+    const [first, ...rest] = this.columns.filter((k) => r.cells[k.id]?.html);
+    const name = r.cells.name ?? r.cells.event ?? r.cells.line ?? r.cells[first?.id];
+    return `<h2>${esc(name?.text ?? "")}</h2>
+      ${r.url ? `<div class="actions"><a class="btn" href="${esc(r.url)}" target="_blank" rel="noreferrer">${esc(t("lanOpen"))} ↗</a></div>` : ""}
+      <dl>${[first, ...rest].filter((k) => k && r.cells[k.id] !== name).map((k) => `<dt>${esc(k.label)}</dt><dd>${r.cells[k.id].html}</dd>`).join("")}</dl>
+      ${r.acts ? `<div class="f-open">${r.acts}</div>` : ""}`;
+  }
+
+  /** The card was closed or changed by itself. */
+  cardChanged(): void {
+    if (!this.visible) return;
+    this.renderKeys();
+    if (!this.host.cardKey && (document.activeElement === document.body || !document.activeElement)) this.focusList();
+  }
+
+  private card = () => document.querySelector<HTMLElement>(".panel .detail:not([hidden])");
+  private inCard = () => Boolean(document.activeElement?.closest(".panel"));
+  private focusList = () => this.list.focus({ preventScroll: true });
+
+  private enter(): void {
+    const r = this.row;
+    if (!r) return;
+    if (!r.pick && r.go) return void this.go(r.go, { filter: "" });
+    const open = this.host.cardKey;
+    if (open === `pick:${r.pick}` || open === `plain:${r.key}`) return this.focusCard();
+    this.openRow();
+  }
+
+  /** What can take the keyboard in the card. */
+  private stops(): HTMLElement[] {
+    return [...(this.card()?.querySelectorAll<HTMLElement>("a[href], button, summary, input, select, textarea, [tabindex='0']") ?? [])].filter((x) => x.offsetParent !== null && !x.classList.contains("close"));
+  }
+
+  private focusCard(): void {
+    const card = this.card();
+    if (!card) return;
+    (this.stops()[0] ?? card.querySelector<HTMLElement>(".close"))?.focus();
+  }
+
+  private walkCard(by: number): void {
+    const stops = this.stops();
+    const at = stops.indexOf(document.activeElement as HTMLElement);
+    const next = stops[Math.max(0, Math.min(stops.length - 1, at + by))];
+    if (next && next !== document.activeElement) next.focus();
+    // nothing further on: there may be text left to read
+    else this.card()?.scrollBy({ top: by * 80 });
+  }
+
+  // --- what can be done with a row ------------------------------------------------------------------
+
+  /** The button of an action, in the row or in its card. */
+  private button(sel: string): HTMLElement | null {
+    const own = this.list.querySelector<HTMLElement>(`#cx-r${this.place().at} :is(${sel})`);
+    return own ?? this.card()?.querySelector<HTMLElement>(sel) ?? null;
+  }
+
+  private press(sel: string, missing: string): void {
+    if (!this.button(sel)) {
+      if (!this.row?.pick || !this.openRow()) return this.flash(missing, "warn");
+    }
+    const b = this.button(sel);
+    if (b) b.click();
+    else this.flash(missing, "warn");
+  }
+
+  private openLink(): void {
+    const url = this.row?.url;
+    if (url) window.open(url, "_blank", "noopener,noreferrer");
+    else this.flash(t("cxNoLink"), "warn");
+  }
+
+  private async copy(): Promise<void> {
+    const text = this.row?.copy;
+    if (!text) return this.flash(t("cxNoCopy"), "warn");
+    try {
+      await navigator.clipboard.writeText(text);
+      this.flash(`${t("copied")}: ${text}`, "ok");
+    } catch {
+      this.flash(t("cxCopyFailed"), "warn");
+    }
+  }
+
+  /** The "not applicable" buttons of the card, which come from the server a moment later. */
+  private async markCve(): Promise<void> {
+    if (!this.row?.pick?.startsWith("c:")) return this.flash(t("cxNoMark"), "warn");
+    if (!this.card() && !this.openRow()) return;
+    const key = this.host.cardKey;
+    for (let i = 0; i < 20 && this.host.cardKey === key; i++) {
+      const b = this.card()?.querySelector<HTMLElement>("[data-vex-open]");
+      if (b) {
+        b.closest("details")?.setAttribute("open", "");
+        return b.focus();
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    this.flash(t("cxNoMark"), "warn");
+  }
+
+  private sortNext(): void {
+    const ids = this.columns.filter((k) => !k.hidden && k.label).map((k) => k.id);
+    if (this.view === "home") return;
+    const p = this.place();
+    const at = p.sort ? ids.indexOf(p.sort.id) : -1;
+    this.sortBy(at + 1 < ids.length ? ids[at + 1] : null);
+  }
+
+  private sortBy(id: string | null, down = false): void {
+    this.place().sort = id ? { id, down } : null;
+    this.render();
+    this.scrollToCursor();
+    const k = this.columns.find((x) => x.id === id);
+    this.flash(k ? `${t("cxSortedBy")} ${k.label.toLowerCase()} ${down ? "▼" : "▲"}` : t("cxSortedDefault"));
+  }
+
+  // --- keys ----------------------------------------------------------------------------------------
+
+  /** Is this key for the console? Not while a dialog is over it. */
+  private listening(e: KeyboardEvent): boolean {
+    return this.visible && !e.defaultPrevented && !document.querySelector(".legend:not([hidden]), .search:not([hidden])");
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    if (!this.listening(e)) return;
+    const target = e.target as HTMLElement;
+    const take = () => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    if (e.key.toLowerCase() === "k" && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+      take();
+      return this.prompt("command");
+    }
+    if (target.closest("input, textarea, select") || e.metaKey || e.altKey || e.key === "Escape") return;
+    if (e.ctrlKey) {
+      if (e.key !== "d" && e.key !== "u") return;
+      take();
+      return this.move(this.place().at + (e.key === "d" ? 1 : -1) * Math.ceil(this.pageRows() / 2));
+    }
+    // a button, a link or a row of a card does its own thing with these
+    const own = target.closest("button, a, summary, [role=button]");
+    if (own && (e.key === "Enter" || e.key === " " || e.key === "Tab")) return;
+    if (e.key === "Tab") {
+      if (e.shiftKey || !this.card() || this.inCard()) return;
+      take();
+      return this.focusCard();
+    }
+    if (this.inCard()) {
+      const by = e.key === "j" || e.key === "ArrowDown" ? 1 : e.key === "k" || e.key === "ArrowUp" ? -1 : 0;
+      if (by) {
+        take();
+        return this.walkCard(by);
+      }
+      if (e.key === "h" || e.key === "ArrowLeft") {
+        take();
+        return this.focusList();
+      }
+      if (/^(Page|Home|End| $|l$|ArrowRight)/.test(e.key)) return;
+    }
+    if (this.command(e.key, e.shiftKey)) take();
+  }
+
+  /** Does what a key means; false when it means nothing. Also what the key bar's buttons call. */
+  private command(key: string, shift = false): boolean {
+    const at = this.place().at;
+    const byDigit = /^[0-9]$/.test(key) ? VIEWS[(Number(key) + 9) % 10] : null;
+    if (byDigit) return this.go(byDigit), this.focusList(), true;
+    switch (key) {
+      case "j": case "ArrowDown": this.move(at + 1); break;
+      case "k": case "ArrowUp": this.move(at - 1); break;
+      case "g": case "Home": this.move(0); break;
+      case "G": case "End": this.move(this.rows.length - 1); break;
+      case "PageDown": this.move(at + this.pageRows()); break;
+      case "PageUp": this.move(at - this.pageRows()); break;
+      case " ": this.move(at + (shift ? -1 : 1) * this.pageRows()); break;
+      case "l": case "ArrowRight": case "]": this.step(1); break;
+      case "h": case "ArrowLeft": case "[": this.step(-1); break;
+      case "Enter": this.enter(); break;
+      case "Backspace": this.back(); break;
+      case "J": this.card()?.scrollBy({ top: 120 }); break;
+      case "K": this.card()?.scrollBy({ top: -120 }); break;
+      case "/": this.prompt("filter"); break;
+      case ":": this.prompt("command"); break;
+      case "?": this.host.open("help"); break;
+      case "m": this.host.open("map"); break;
+      case "s": this.sortNext(); break;
+      case "S": {
+        const p = this.place();
+        if (p.sort) this.sortBy(p.sort.id, !p.sort.down);
+        break;
+      }
+      case "o": this.openLink(); break;
+      case "y": void this.copy(); break;
+      case "e": this.press("[data-edit]", t("cxNoEdit")); break;
+      case "z": this.press("[data-snooze], [data-wake]", t("cxNoSnooze")); break;
+      case "t": this.press("[data-job]", t("cxNoTask")); break;
+      case "c": this.press("[data-copy][data-label]", t("cxNoTask")); break;
+      case "x": void this.markCve(); break;
+      default: return false;
+    }
+    return true;
+  }
+
+  private bindMouse(): void {
+    this.nav.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-view]");
+      if (!b) return;
+      this.go(b.dataset.view as ViewId);
+      this.focusList();
+    });
+    this.head.addEventListener("click", (e) => {
+      const el = e.target as HTMLElement;
+      if (el.closest("[data-clear]")) {
+        this.place().filter = "";
+        this.render();
+        this.focusList();
+      } else if (el.closest("[data-refilter]")) this.prompt("filter");
+    });
+    this.list.addEventListener("click", (e) => {
+      const el = e.target as HTMLElement;
+      const box = el.closest<HTMLElement>("[data-goto]");
+      if (box) return void this.go(box.dataset.goto as ViewId);
+      const th = el.closest<HTMLElement>("th[data-sort]");
+      if (th) {
+        const id = th.dataset.sort!;
+        const now = this.place().sort;
+        return now?.id !== id ? this.sortBy(id) : now.down ? this.sortBy(null) : this.sortBy(id, true);
+      }
+      const row = el.closest<HTMLElement>("[data-i]");
+      if (!row) return;
+      const own = el.closest("a, button");
+      this.move(Number(row.dataset.i), !own);
+      if (own || !document.getSelection()?.isCollapsed) return;
+      if (!this.row?.pick && this.row?.go) this.enter();
+      else this.openRow();
+      this.focusList();
+    });
+    this.keybar.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-key]");
+      if (!b) return;
+      if (b.dataset.key === "Escape") this.escape();
+      else this.command(b.dataset.key!);
+    });
+    this.el.querySelector(".cx-prompt")!.addEventListener("click", () => this.mode ?? this.prompt("command"));
+    this.suggest.addEventListener("mousedown", (e) => e.preventDefault()); // the field keeps the keyboard
+    this.suggest.addEventListener("click", (e) => {
+      const li = (e.target as HTMLElement).closest<HTMLElement>("[data-s]");
+      if (li) this.accept(this.suggestions[Number(li.dataset.s)], this.mode === "command");
+    });
+  }
+
+  // --- the prompt ------------------------------------------------------------------------------------
+
+  prompt(mode: "filter" | "command", text?: string): void {
+    this.mode = mode;
+    this.input.hidden = false;
+    this.input.value = text ?? (mode === "filter" ? this.place().filter : "");
+    this.input.setAttribute("aria-label", t(mode === "filter" ? "cxFilter" : "cxCommand"));
+    this.input.placeholder = t(mode === "filter" ? (this.view === "home" ? "cxFilterHintHome" : "cxFilterHint") : "cxCommandHint");
+    this.el.classList.add("typing");
+    this.picked = 0;
+    this.past = -1;
+    this.renderPrompt();
+    this.input.focus();
+  }
+
+  private closePrompt(): void {
+    if (!this.mode) return;
+    this.mode = null;
+    this.input.hidden = true;
+    this.el.classList.remove("typing");
+    this.suggestions = [];
+    this.renderPrompt();
+    this.focusList();
+  }
+
+  private bindPrompt(): void {
+    this.input.addEventListener("input", () => {
+      this.picked = 0;
+      if (this.mode === "filter") this.setFilter(this.input.value);
+      this.renderPrompt();
+    });
+    this.input.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      const take = () => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      const up = e.key === "ArrowUp";
+      if (e.key === "Escape") {
+        take();
+        if (this.mode === "filter") this.setFilter("");
+        this.closePrompt();
+      } else if (e.key === "Backspace" && !this.input.value) {
+        take();
+        this.closePrompt();
+      } else if (up || e.key === "ArrowDown") {
+        take();
+        // while filtering they walk the list; in a command, what is on offer, or what was typed before
+        if (this.mode === "filter") this.move(this.place().at + (up ? -1 : 1));
+        else if (this.past >= 0 || (up && !this.input.value && this.history.length)) this.recall(up ? 1 : -1);
+        else {
+          const n = this.suggestions.length || 1;
+          this.picked = (this.picked + (up ? n - 1 : 1)) % n;
+          this.renderPrompt(false);
+        }
+      } else if (e.key === "Tab") {
+        take();
+        const s = this.suggestions[this.picked];
+        if (s) this.accept(s, false);
+      } else if (e.key === "Enter") {
+        take();
+        if (this.mode === "filter") return this.closePrompt();
+        const s = this.suggestions[this.picked];
+        if (s) this.accept(s, true);
+        else this.flash(t("cxUnknown").replace("{c}", this.input.value.trim()), "warn");
+      }
+    });
+    this.input.addEventListener("blur", () => window.setTimeout(() => {
+      // a click elsewhere: the filter stays, the prompt goes
+      if (this.mode && document.activeElement !== this.input && document.hasFocus()) {
+        const to = document.activeElement as HTMLElement | null;
+        this.closePrompt();
+        if (to && to !== document.body) to.focus();
+      }
+    }));
+  }
+
+  private recall(by: number): void {
+    this.past = Math.max(-1, Math.min(this.history.length - 1, this.past + by));
+    this.input.value = this.past < 0 ? "" : this.history[this.past];
+    this.picked = 0;
+    this.renderPrompt();
+  }
+
+  private accept(s: Suggestion, run: boolean): void {
+    if (!run || !s.run) {
+      this.input.value = s.fill;
+      this.picked = 0;
+      if (this.mode === "filter") this.setFilter(s.fill);
+      this.renderPrompt();
+      return this.input.focus();
+    }
+    const typed = this.input.value.trim();
+    if (typed) {
+      this.history = [typed, ...this.history.filter((x) => x !== typed)].slice(0, 50);
+      localStorage.setItem(HISTORY, JSON.stringify(this.history));
+    }
+    this.closePrompt();
+    s.run();
+  }
+
+  private setFilter(text: string): void {
+    const p = this.place();
+    p.filter = text;
+    // the best place to look is the top of what is left
+    p.key = null;
+    p.at = 0;
+    this.render();
+    this.scrollToCursor();
+    if (this.host.cardKey) this.move(0);
+  }
+
+  /** The columns of a list by any of their names: "host", "máquina". */
+  private columnId = (name: string): string | null =>
+    (this.columns.find((k) => k.id === name || (k.label && plain(k.label).replace(/[^\p{L}\p{N}]/gu, "") === name)) ?? null)?.id ?? null;
+
+  /** For "/": names of columns, and the values one has. */
+  private filterSuggestions(): Suggestion[] {
+    if (this.view === "home") return [];
+    const { before, word } = lastWord(this.input.value);
+    const m = /^(-?)([\p{L}\p{N}]+)([:<>])(.*)$/u.exec(word);
+    const id = m ? this.columnId(plain(m[2])) : null;
+    if (m && id) {
+      if (m[3] !== ":") return [];
+      const seen = new Map<string, number>();
+      for (const r of this.view === this.cachedFor ? this.cached.rows : []) {
+        const v = r.cells[id]?.text.trim();
+        if (v && v.length < 40) seen.set(v, (seen.get(v) ?? 0) + 1);
+      }
+      const typed = m[4].replace(/"/g, "");
+      return [...seen]
+        .filter(([v]) => rank(v, typed) < 2 && plain(v) !== plain(typed))
+        .sort((a, b) => rank(a[0], typed) - rank(b[0], typed) || b[1] - a[1])
+        .slice(0, 8)
+        .map(([v, n]) => ({ label: v, hint: String(n), fill: `${before}${m[1]}${m[2]}:${v.includes(" ") ? `"${v}"` : v} ` }));
+    }
+    const minus = word.startsWith("-") ? "-" : "";
+    const typed = word.slice(minus.length);
+    return this.columns
+      .filter((k) => k.label && (rank(k.id, typed) === 0 || rank(k.label, typed) === 0))
+      .slice(0, 12)
+      .map((k) => ({ label: `${k.id}:`, hint: k.label === k.id ? "" : k.label, fill: `${before}${minus}${k.id}:` }));
+  }
+
+  /** For ":": views, orders and anything by its name. */
+  private commandSuggestions(): Suggestion[] {
+    const typed = this.input.value.trimStart();
+    const [first, ...others] = typed.split(/\s+/);
+    const rest = typed.slice(first.length).trim();
+    const word = plain(first);
+    const out: (Suggestion & { rank: number })[] = [];
+    const add = (names: string[], label: string, hint: string, icon: string, run: () => unknown, args = "") => {
+      const r = word ? Math.min(...names.map((n) => (plain(n) === word ? -1 : plain(n).startsWith(word) ? 0 : 9))) : 0;
+      // with something behind, the first word has to be the whole name
+      if (r === 9 || (rest && r !== -1)) return;
+      out.push({ label, hint, icon, fill: `${names[0]}${args ? ` ${args}` : " "}`, run, rank: r });
+    };
+    VIEWS.forEach((v, i) => add([v, ...ALIASES[v], title(v)], rest ? `${title(v)} /${rest}` : title(v), digit(i) ? `:${v}   ${digit(i)}` : `:${v}`, "▤", () => this.go(v, { filter: rest })));
+    for (const theme of THEMES) if (!rest || theme.startsWith(plain(rest))) add(["theme", "tema"], `${t("cxTheme")}: ${t(({ holo: "cxThemeHolo", rebel: "cxThemeRebel", amber: "cxThemeAmber", sith: "cxThemeSith" } as const)[theme])}`, `:theme ${theme}`, "◐", () => this.setTheme(theme), theme);
+    if (this.view !== "home") for (const k of this.columns) if (!k.hidden && k.label && (!rest || rank(k.id, others[0]) === 0 || rank(k.label, others[0]) === 0) && (rest || word)) add(["sort", "orden"], `${t("cxSort")}: ${k.label}`, `:sort ${k.id}`, "⇅", () => this.sortBy(k.id, /-|desc/.test(others[1] ?? "")), k.id);
+    if (!rest) {
+      add(["map", "mapa", "quit", "q", "salir"], t("viewMapHint"), ":map   m", "◎", () => this.host.open("map"));
+      add(["digest", "novedades", "visita"], t("sinceVisit"), ":digest", "↺", () => this.host.open("digest") || this.flash(t("cxNoDigest")));
+      add(["jobs", "encargos", "tareas"], t("jobRecent"), ":jobs", "✦", () => this.host.open("jobs"));
+      add(["settings", "ajustes", "config"], t("settingsTitle"), ":settings", "⚙", () => this.host.open("settings"));
+      add(["lang", "idioma"], getLang() === "es" ? "English" : "Español", ":lang", "⚑", () => this.host.open("lang"));
+      add(["crt", "scanlines"], t(this.prefs.crt ? "cxCrtOff" : "cxCrtOn"), ":crt", "▦", () => this.setCrt(!this.prefs.crt));
+      add(["help", "ayuda", "?"], t("cxHelp"), ":help   ?", "?", () => this.host.open("help"));
+    }
+    out.sort((a, b) => a.rank - b.rank);
+    if (word.length > 1 && this.state) {
+      const icon: Record<string, string> = { h: "◉", s: "✦", c: "▣", r: "⌁", l: "⌂" };
+      for (const e of searchFor(searchEntries(this.state), typed)) out.push({ label: e.name, hint: e.sub, icon: icon[e.pick[0]], fill: e.name, run: () => this.reveal(e.pick), rank: 5 });
+    }
+    return out;
+  }
+
+  private renderPrompt(again = true): void {
+    if (again) this.suggestions = this.mode === "filter" ? this.filterSuggestions() : this.mode === "command" ? this.commandSuggestions() : [];
+    this.ps.textContent = this.mode === "filter" ? "/" : this.mode === "command" ? ":" : `holonet:${this.view}❯`;
+    this.suggest.hidden = !this.suggestions.length;
+    this.suggest.className = `cx-suggest ${this.mode ?? ""}`;
+    this.input.setAttribute("aria-expanded", String(this.suggestions.length > 0));
+    fill(this.suggest, this.suggestions.map((s, i) => `<li data-s="${i}" id="cx-s${i}" role="option" aria-selected="${i === this.picked}" class="${i === this.picked ? "on" : ""}">${s.icon ? `<i>${s.icon}</i>` : ""}<b>${esc(s.label)}</b> <small>${esc(s.hint)}</small></li>`).join(""));
+    this.input.setAttribute("aria-activedescendant", this.suggestions.length ? `cx-s${this.picked}` : "");
+    this.suggest.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+  }
+
+  private flash(text: string, tone: "ok" | "warn" | "" = ""): void {
+    window.clearTimeout(this.flashTimer);
+    this.msg.className = `cx-msg flash ${tone}`;
+    this.msg.textContent = text;
+    this.flashTimer = window.setTimeout(() => {
+      this.flashTimer = 0;
+      this.renderNews();
+    }, 3500);
+  }
+
+  /** The last thing that happened, at the end of the prompt. */
+  private renderNews(): void {
+    if (this.flashTimer) return;
+    const e = this.state?.events[0];
+    this.msg.className = "cx-msg";
+    this.msg.textContent = e ? `${ago(e.at)} · ${tEvent(e.kind, e.subject, e.host, e.detail, e.level)}` : "";
+  }
+
+  // --- looks ---------------------------------------------------------------------------------------------
+
+  private setTheme(theme: Theme): void {
+    this.prefs.theme = theme;
+    this.applyPrefs();
+  }
+
+  private setCrt(on: boolean): void {
+    this.prefs.crt = on;
+    document.body.classList.toggle("cx-crt", on && this.visible);
+    this.save();
+  }
+
+  private applyPrefs(): void {
+    if (!THEMES.includes(this.prefs.theme)) this.prefs.theme = "holo";
+    document.body.dataset.cxTheme = this.prefs.theme;
+    this.save();
+  }
+
+  private save(): void {
+    localStorage.setItem(STORE, JSON.stringify(this.prefs));
+  }
+
+  // --- drawing ---------------------------------------------------------------------------------------------
+
+  private cached: View = { columns: [], rows: [], empty: "" };
+  private cachedFor: ViewId | null = null;
+
+  render(): void {
+    if (!this.visible) return;
+    const st = this.state;
+    this.renderPrompt(false);
+    if (!st) {
+      fill(this.list, `<p class="cx-empty">${esc(t("reconnecting"))}</p>`);
+      return;
+    }
+    const v = viewOf(this.view, st);
+    this.cached = v;
+    this.cachedFor = this.view;
+    this.columns = v.columns;
+    const p = this.place();
+    this.terms = parseQuery(p.filter, this.columnId);
+    const found = this.terms.length ? v.rows.filter((r) => matches(this.searchable(r), this.terms)) : v.rows;
+    this.rows = p.sort ? this.sorted(found, p.sort) : this.view === "home" ? BOXES.flatMap((b) => found.filter((r) => r.box === b)) : found;
+    // the cursor goes with its row; without it, it stays where it was
+    const at = p.key === null ? -1 : this.rows.findIndex((r) => r.key === p.key);
+    p.at = at >= 0 ? at : Math.max(0, Math.min(p.at, this.rows.length - 1));
+    if (at >= 0 || p.key !== null) p.key = this.rows[p.at]?.key ?? p.key;
+
+    this.renderNav(st);
+    this.renderHead(v);
+    this.list.setAttribute("aria-label", title(this.view));
+    this.list.classList.toggle("home", this.view === "home");
+    fill(this.list, this.view === "home" ? this.homeHtml(st) : this.tableHtml(v));
+    this.mark();
+    this.highlight();
+    this.renderNews();
+    // a plain card is ours to keep up to date
+    const plainOpen = this.rows.find((r) => this.host.cardKey === `plain:${r.key}`);
+    if (plainOpen) this.host.openPlain(plainOpen.key, this.plainCard(plainOpen));
+  }
+
+  private searchable(r: Row) {
+    return {
+      text: plain(`${Object.values(r.cells).map((x) => x.text).join(" ")} ${r.more ?? ""}`),
+      field: (id: string) => {
+        const cell = r.cells[id];
+        return cell ? { text: cell.text, num: cell.num !== undefined ? cell.num : typeof cell.sort === "number" ? cell.sort : null } : null;
+      },
+    };
+  }
+
+  private sorted(rows: Row[], by: { id: string; down: boolean }): Row[] {
+    const collator = new Intl.Collator(getLang(), { numeric: true });
+    return [...rows].sort((a, b) => {
+      const [x, y] = [a.cells[by.id]?.sort ?? null, b.cells[by.id]?.sort ?? null];
+      // what has nothing to say goes last, whichever way round
+      const blank = (v: unknown) => v === null || v === "";
+      if (blank(x) || blank(y)) return Number(blank(x)) - Number(blank(y));
+      const d = typeof x === "number" && typeof y === "number" ? x - y : collator.compare(String(x), String(y));
+      return by.down ? -d : d;
+    });
+  }
+
+  private renderNav(st: HoloState): void {
+    const b = badges(st);
+    fill(this.nav, VIEWS.map((v, i) => `${i === 10 ? "<hr>" : ""}<button data-view="${v}" class="${v === this.view ? "on" : ""}" ${v === this.view ? 'aria-current="page"' : ""}><kbd>${digit(i) || "·"}</kbd><span>${esc(title(v))}</span>${b[v].n ? `<b class="cx-${b[v].tone}">${b[v].n}</b>` : ""}</button>`).join(""));
+    if (this.nav.scrollWidth > this.nav.clientWidth) this.nav.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" });
+  }
+
+  private renderHead(v: View): void {
+    const p = this.place();
+    const sort = p.sort && this.columns.find((k) => k.id === p.sort!.id);
+    const total = v.rows.length;
+    fill(this.head, `<h2>${esc(title(this.view))}</h2>
+      ${this.view === "home" && !p.filter ? "" : `<span class="cx-count"><span class="cx-at"></span>${this.rows.length}${this.rows.length === total ? "" : ` ${esc(t("cxOf"))} ${total}`}</span>`}
+      ${p.filter ? `<span class="cx-filter"><button data-refilter title="/">/${esc(p.filter)}</button><button data-clear aria-label="${esc(t("cxClear"))}" title="Esc">✕</button></span>` : ""}
+      ${sort ? `<span class="cx-dim">⇅ ${esc(sort.label)} ${p.sort!.down ? "▼" : "▲"}</span>` : ""}
+      ${v.note ? `<span class="cx-note">${v.note}</span>` : ""}`);
+  }
+
+  private tableHtml(v: View): string {
+    if (!this.rows.length) return `<p class="cx-empty">${this.terms.length ? `${esc(t("cxNoMatch"))} <kbd>Esc</kbd>` : esc(v.empty)}</p>`;
+    const p = this.place();
+    const cols = v.columns.filter((k) => !k.hidden);
+    const cls = (k: Column) => (k.drop ? ` class="d${k.drop}"` : "");
+    return `<table role="none"><colgroup>${cols.map((k) => `<col${cls(k)}${k.w ? ` style="width:calc(${k.w}ch + 13px)"` : ""}>`).join("")}</colgroup>
+      <thead role="rowgroup"><tr role="row">${cols.map((k) => `<th role="columnheader"${cls(k)} data-sort="${k.id}"${p.sort?.id === k.id ? ` aria-sort="${p.sort.down ? "descending" : "ascending"}"` : ""}>${esc(k.label)}${p.sort?.id === k.id ? (p.sort.down ? " ▼" : " ▲") : ""}</th>`).join("")}</tr></thead>
+      <tbody role="rowgroup">${this.rows
+        .map((r, i) => `<tr role="row" id="cx-r${i}" data-i="${i}" data-key="${esc(r.key)}" class="t-${r.tone || "plain"}">${cols.map((k, n) => `<td role="gridcell"${cls(k)}>${r.cells[k.id]?.html ?? ""}${n || !r.acts ? "" : `<span class="cx-acts">${r.acts}</span>`}</td>`).join("")}</tr>`)
+        .join("")}</tbody></table>`;
+  }
+
+  private homeHtml(st: HoloState): string {
+    const names: Record<Box, [string, ViewId | null]> = { now: [t("now"), null], machines: [t("textMachines"), "machines"], sessions: [t("cxActive"), "sessions"], quotas: [t("quotaTitle"), "quotas"], log: [t("textLog"), "log"] };
+    let i = 0;
+    return `<div class="cx-home">${BOXES.map((b) => {
+      const rows = this.rows.filter((r) => r.box === b);
+      const [name, to] = names[b];
+      const from = i;
+      i += rows.length;
+      // no news is good news only when everybody has been asked
+      const calm = b === "now" && !rows.length && !this.terms.length ? `<p class="cx-calm">${allAsked(st) ? `<span class="cx-ok">✓</span> ${esc(t("nothingPending"))}` : "…"}</p>` : "";
+      if (!rows.length && !calm) return "";
+      return `<section class="cx-box b-${b}" role="rowgroup"><h3>${to ? `<button data-goto="${to}" tabindex="-1">${esc(name)}</button>` : esc(name)}${b === "now" && rows.length ? ` <b>${rows.length}</b>` : ""}</h3>${calm}${rows.map((r, n) => `<div class="cx-line t-${r.tone || "plain"}" role="row" id="cx-r${from + n}" data-i="${from + n}"><div role="gridcell">${r.cells.line.html}</div>${r.acts ? `<span class="cx-acts">${r.acts}</span>` : ""}</div>`).join("")}</section>`;
+    }).join("")}${this.terms.length && !this.rows.length ? `<p class="cx-empty">${esc(t("cxNoMatch"))} <kbd>Esc</kbd></p>` : ""}</div>`;
+  }
+
+  /** Lights up what was looked for, without touching the page (where the browser can). */
+  private highlight(): void {
+    if (!("highlights" in CSS)) return;
+    CSS.highlights.delete("cx-hit");
+    if (!this.terms.length) return;
+    const ranges: Range[] = [];
+    for (const row of this.list.querySelectorAll("[data-i]")) {
+      const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        for (const [a, b] of hits(n.nodeValue ?? "", this.terms)) {
+          const r = new Range();
+          r.setStart(n, a);
+          r.setEnd(n, b);
+          ranges.push(r);
+        }
+      }
+    }
+    if (ranges.length) CSS.highlights.set("cx-hit", new Highlight(...ranges));
+  }
+
+  /** The keys that do something here and now. */
+  private renderKeys(): void {
+    const r = this.row;
+    const card = this.host.cardKey !== null;
+    const has = (sel: string) => this.button(sel) !== null;
+    const container = r?.pick?.startsWith("c:") ?? false;
+    const keys: [key: string, shown: string, label: string, on: unknown][] = [
+      ["Enter", "⏎", t(card ? "cxKeyInto" : "cxKeyOpen"), r],
+      ["/", "/", t("cxFilter"), true],
+      [":", ":", t("cxCommand"), true],
+      ["o", "o", t("lanOpen"), r?.url],
+      ["y", "y", t("copy"), r?.copy],
+      ["e", "e", t("edit"), has("[data-edit]")],
+      ["z", "z", t(has("[data-wake]") ? "snoozeEnd" : "snooze"), has("[data-snooze], [data-wake]")],
+      ["t", "t", t("jobTitle"), has("[data-job]")],
+      ["x", "x", t("cxKeyMark"), container && card],
+      ["s", "s", t("cxSort"), this.view !== "home"],
+      ["Escape", "esc", t(card ? "close" : this.place().filter ? "cxClear" : "pkBack"), card || this.place().filter || this.trail.length || this.view !== "home"],
+      ["m", "m", t("viewMap"), true],
+      ["?", "?", t("cxHelp"), true],
+    ];
+    fill(this.keybar, keys.filter(([, , , on]) => on).map(([key, shown, label]) => `<button data-key="${esc(key)}" tabindex="-1"><kbd>${esc(shown)}</kbd>${esc(label)}</button>`).join(""));
+  }
+}
+
+/** The help of the console: every key and what can be typed. */
+export function consoleHelpHtml(): string {
+  const keys = (rows: [string, string][]) => `<dl class="cx-help">${rows.map(([k, what]) => `<dt>${k.split(" ").map((x) => `<kbd>${esc(x)}</kbd>`).join(" ")}</dt><dd>${esc(what)}</dd>`).join("")}</dl>`;
+  const typed = (rows: [string, string][]) => `<dl class="cx-help wide">${rows.map(([k, what]) => `<dt><code>${esc(k)}</code></dt><dd>${esc(what)}</dd>`).join("")}</dl>`;
+  return `<div class="legend-card cx-help-card"><button class="close" aria-label="${esc(t("close"))}">✕</button><h2>${esc(t("cxHelp"))}</h2>
+    <div class="cx-help-cols"><div>
+    <h3>${esc(t("cxHelpMove"))}</h3>${keys([["j k ↓ ↑", t("cxHJk")], ["g G", t("cxHEnds")], ["Space PgDn PgUp", t("cxHPage")], ["1 … 0", t("cxHDigits")], ["h l ← →", t("cxHSides")], ["⏎", t("cxHEnter")], ["J K", t("cxHScroll")], ["Esc", t("cxHEsc")]])}
+    <h3>${esc(t("cxHelpDo"))}</h3>${keys([["o", t("cxHOpen")], ["y", t("cxHCopy")], ["e", t("cxHEdit")], ["z", t("cxHSnooze")], ["t", t("cxHTask")], ["c", t("copyTaskHint")], ["x", t("cxHMark")], ["s S", t("cxHSort")], ["m", t("viewMapHint")]])}
+    </div><div>
+    <h3>/ ${esc(t("cxFilter"))}</h3>${typed([["grafana alpha", t("cxHWords")], ["host:alpha", t("cxHField")], ["cpu>50  since<2h", t("cxHFigure")], ["-state:idle", t("cxHNot")], ['"two words"', t("cxHPhrase")]])}<p class="hint">${esc(t("cxHTab"))}</p>
+    <h3>: ${esc(t("cxCommand"))}</h3>${typed([[":containers grafana", t("cxHGo")], [":grafana", t("cxHAny")], [":sort cpu desc", t("cxHSortCmd")], [":theme amber", t("cxHTheme")], [":crt", t("cxHCrt")]])}<p class="hint">${esc(t("cxHHistory"))}</p>
+    </div></div></div>`;
+}

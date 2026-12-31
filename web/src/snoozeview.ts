@@ -20,16 +20,18 @@ export const snoozeAlert = (a: Alert) => button({ key: `alert:${a.id}`, name: a.
 export const snoozeUpdate = (c: Container) =>
   c.update ? button({ key: `update:${c.host}/${c.name}`, name: `${c.name} ▲ ${c.update.tag === "digest" ? t("digest") : c.update.tag} · ${c.host}`, open: c.update.tag === "digest" ? null : "version" }) : "";
 
-const until = (s: Snoozed) =>
+export const putOffUntil = (s: Snoozed) =>
   s.until === null
     ? t(s.kind === "alert" ? "snoozeResolved" : "snoozeVersion")
     : t("snoozeUntil").replace("{d}", new Date(s.until).toLocaleDateString(getLang(), { day: "numeric", month: "short" }));
 
+export const wakeButton = (s: Snoozed) => (canEdit() ? `<button class="btn small" data-wake="${esc(s.key)}">${esc(t("snoozeEnd"))}</button>` : "");
+
 function row(s: Snoozed): string {
   const what = s.kind === "alert" ? s.subject : `${s.subject} ▲ ${s.detail === "digest" ? t("digest") : s.detail}`;
   return `<li class="row"><i class="state pending"></i><div class="grow"><strong>${esc(what)}</strong>
-    <small>${esc([s.host, until(s), s.reason, `${s.user}, ${ago(s.at)}`].filter(Boolean).join(" · "))}</small></div>
-    ${canEdit() ? `<button class="btn small" data-wake="${esc(s.key)}">${esc(t("snoozeEnd"))}</button>` : ""}</li>`;
+    <small>${esc([s.host, putOffUntil(s), s.reason, `${s.user}, ${ago(s.at)}`].filter(Boolean).join(" · "))}</small></div>
+    ${wakeButton(s)}</li>`;
 }
 
 let listOpen = false;

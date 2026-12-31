@@ -1,14 +1,15 @@
 import { applyPatch } from "../../shared/patch.ts";
 import type { HoloPatch, HoloState, HoloTick } from "../../shared/types.ts";
 import { getLang, setHostRoles, setLang } from "./i18n.ts";
+import { Console } from "./console.ts";
 import { Nav, isPocket, onPocketChange } from "./nav.ts";
 import { Panel } from "./panel.ts";
 import { PocketView } from "./pocket.ts";
 import { Scene } from "./scene.ts";
 import { startTrends, onTrends } from "./trends.ts";
-import { TextView } from "./textview.ts";
 import { checkSession, signedIn } from "./auth.ts";
 import "./style.css";
+import "./console.css";
 
 setLang(getLang());
 // nothing is asked for or drawn without a session
@@ -30,20 +31,40 @@ const panel = new Panel(hud, nav, {
   onLangChange: () => {
     scene.relayout();
     pocket.render();
+    term.render();
   },
   onPage: () => syncView(),
   onTextMode: () => syncView(),
-  onTextGo: (tab, section) => text.go(tab, section),
+  onTextGo: (tab, to) => term.fromChip(tab, to),
+  onTextPick: (pick) => (pick ? term.reveal(pick) : term.prompt("command")),
+  onTextCard: () => term.cardChanged(),
   onSettingsSaved: (settings) => {
     if (state) apply({ ...state, settings });
   },
 });
 
-const text = new TextView(hud);
+const click = (sel: string) => document.querySelector<HTMLElement>(sel)?.click();
+const term = new Console(hud, {
+  openCard: (pick) => panel.openCard(pick),
+  openPlain: (key, html) => panel.openPlain(key, html),
+  closeCard: () => panel.closeCard(),
+  get cardKey() {
+    return panel.cardKey;
+  },
+  open: (what) => {
+    if (what === "map") click(".hud-top .view");
+    else if (what === "lang") click(".hud-top .lang");
+    else if (what === "settings") panel.openSettings(true);
+    else if (what === "help") panel.openHelp();
+    else if (what === "jobs") panel.openJobs(document.querySelector<HTMLElement>(".cx-list")!);
+    else return panel.openDigest();
+    return true;
+  },
+});
 const pocket = new PocketView(hud, panel, nav, () => syncView());
 
 /**
- * Which view is on: the map with its panel, the same state as a page of text,
+ * Which view is on: the map with its panel, the console,
  * or, on phones, the pocket view. The map is only drawn while it can be seen.
  */
 function syncView(): void {
@@ -54,7 +75,7 @@ function syncView(): void {
   document.body.classList.toggle("pk-map", small && pocket.tab === "map");
   document.body.classList.toggle("textmode", asText);
   scene.paused = asText || (small && (pocket.tab !== "map" || nav.page !== null));
-  text.show(asText);
+  term.show(asText);
   pocket.show(small);
   if (wasPaused && !scene.paused) {
     fitPanel();
@@ -94,7 +115,7 @@ function apply(next: HoloState): void {
   setHostRoles(next.settings.hosts);
   scene.setState(next);
   panel.setState(next);
-  text.setState(next);
+  term.setState(next);
   pocket.setState(next);
 }
 
@@ -137,7 +158,7 @@ function connect(): void {
     if (state) {
       state = { ...state, generatedAt: tick.generatedAt, sources: tick.sources };
       panel.setState(state);
-      text.setState(state);
+      term.setState(state);
       pocket.setState(state);
     }
   });
@@ -165,7 +186,7 @@ document.addEventListener("visibilitychange", () => {
 
 onTrends(() => {
   panel.render();
-  text.render();
+  term.render();
   pocket.render();
 });
 startTrends();
