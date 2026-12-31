@@ -21,13 +21,15 @@ import { gaugeLevel, memNormal } from "./levels.ts";
 import { Search } from "./search.ts";
 import { sparkline, trendOf } from "./trends.ts";
 import { fuelTexts, lowQuotaTexts, nextJobText, quotasHtml } from "./quotas.ts";
-import { pullsChip, pullsHtml, worktreesChip, worktreesHtml } from "./repos.ts";
+import { pullsChip, pullsHtml, unfoldWorktrees, worktreesChip, worktreesHtml } from "./repos.ts";
 import { alertTask, containerTask, updatesTask } from "./tasks.ts";
 import { VulnView } from "./vulnview.ts";
 import { AccountView } from "./accountview.ts";
 import { canEdit, canLaunch } from "./auth.ts";
 import { SnoozeView, snoozeAlert, snoozeUpdate, snoozedHtml, snoozedUpdate } from "./snoozeview.ts";
 import { JobsView } from "./jobsview.ts";
+import { PocketList, parseView } from "./pocketlist.ts";
+import { viewTitle } from "./consoleviews.ts";
 
 export type Tab = "fleet" | "systems" | "threats" | "routes" | "lan" | "log";
 /** A list inside a tab that a chip can lead to; the console has a view for each. */
@@ -125,6 +127,8 @@ export class Panel {
   private nav: Nav;
   private accountView: AccountView;
   private jobs: JobsView;
+  /** Phones: the lists of the console. */
+  private lists: PocketList;
 
   constructor(root: HTMLElement, nav: Nav, cb: PanelCallbacks) {
     this.cb = cb;
@@ -170,6 +174,7 @@ export class Panel {
       panel: q(".panel"),
       legend: q(".legend"),
     };
+    this.lists = new PocketList(this.els.panel, () => this.state);
     // the CVE list of a container card handles its own buttons and fields
     for (const type of ["click", "change", "toggle"]) {
       this.els.detail.addEventListener(
@@ -273,6 +278,7 @@ export class Panel {
       else this.choose(this.resolve(to));
     });
     this.els.sources.addEventListener("click", (e) => {
+      if (isPocket()) return nav.open("view:sources");
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-src]");
       if (!b) return;
       if (this.textMode) return this.cb.onTextGo("systems", "#sources");
@@ -381,6 +387,7 @@ export class Panel {
 
   /** From the search or the summary: show it wherever we are. */
   private jump(key: string): void {
+    if (key.startsWith("view:")) return this.jumpToRow(key);
     const pick = this.resolve(key);
     if (!pick) return;
     if (isPocket()) return this.nav.page === "search" ? this.nav.replace(key) : this.nav.open(key);
@@ -392,6 +399,25 @@ export class Panel {
     document.body.classList.remove("panel-hidden");
     this.choose(pick);
     this.scrollToSelected();
+  }
+
+  /** The same for what has no card: its row, in the list that has it. */
+  private jumpToRow(page: string): void {
+    if (isPocket()) return this.nav.page === "search" ? this.nav.replace(page) : this.nav.open(page);
+    const to = parseView(page);
+    if (!to || !this.leaveForm(null)) return;
+    if (this.textMode) return this.cb.onTextPick(page);
+    const source = to.id === "sources" ? (to.key?.replace(/^src:/, "") as SourceKey) : null;
+    const section = ({ pulls: "pulls", worktrees: "worktrees", health: "health", quotas: "quotas", sources: "sources" } as Partial<Record<typeof to.id, ListSection>>)[to.id];
+    if (to.id === "worktrees") unfoldWorktrees();
+    if (to.id === "log") this.logFilter = "all";
+    if (source) this.source = source;
+    this.selected = null;
+    this.cb.onSelect(null);
+    document.body.classList.remove("panel-hidden");
+    this.setTab(source ? SOURCE_TAB[source] : to.id === "log" ? "log" : to.id === "pulls" || to.id === "quotas" ? "fleet" : to.id === "alerts" || to.id === "updates" ? "threats" : "systems", false);
+    this.render();
+    if (section) this.scrollToSection(section);
   }
 
   /** A row was chosen in the panel. */
@@ -525,17 +551,21 @@ export class Panel {
     if (this.digest.open !== (page === "digest")) this.digest.show(page === "digest");
     if ((page === null || !DIALOGS.includes(page)) && page !== this.under) {
       const list = page?.startsWith("list:") ? (page.slice(5) as Tab) : null;
-      const scroller = () => (this.under?.startsWith("list:") ? this.els.body : this.els.detail);
+      const view = parseView(page);
+      const scroller = () => (parseView(this.under) ? this.lists.el : this.under?.startsWith("list:") ? this.els.body : this.els.detail);
       if (this.under) this.scrolls.set(this.under, scroller().scrollTop);
       this.under = page;
       this.vulns.reset();
       this.editKey = null;
       if (list) this.tab = list;
-      this.selected = page && !list ? this.resolve(page) : null;
+      this.selected = page && !list && !view ? this.resolve(page) : null;
       document.body.classList.toggle("pk-page", page !== null);
       document.body.classList.toggle("pk-listing", list !== null);
+      document.body.classList.toggle("pk-viewing", view !== null);
+      this.lists.show(page, how !== "back");
       this.renderDetail(true);
       this.render();
+      if (view && how !== "back" && this.lists.reveal()) return this.cb.onPage();
       scroller().scrollTop = how === "back" && page ? (this.scrolls.get(page) ?? 0) : 0;
     }
     this.cb.onPage();
@@ -770,6 +800,7 @@ export class Panel {
       (tip ? `<button class="chip tip" data-go="fleet|#quotas" title="${esc(tip.note)}">⛽ <b>${esc(tip.title)}</b><span class="names">: ${esc(tip.note)}</span></button>` : "") + this.digest.chip());
     this.digest.render();
 
+    this.lists.render();
     const notice = this.sourceNotice(st);
     fill(this.els.body, notice +
       (this.tab === "fleet" ? this.fleetHtml(st)
@@ -1226,7 +1257,7 @@ export class Panel {
         .map(({ e, n, from, also }) => {
           const pick = eventPick(e, st);
           const tone = e.kind === "alert_firing" ? (e.level === "critical" ? "bad-text" : e.level === "info" ? "" : "warn-text") : "";
-          const text = `<em>${esc(fmt(e.at))}</em> <span class="${tone}">${esc(tEvent(e.kind, e.subject, e.host, e.detail, e.level))}</span>${also.length ? ` <span class="times" title="${esc([...new Set(also)].join(", "))}">+${also.length}</span>` : n > 1 ? ` <span class="times">×${n} · ${esc(duration((e.at - from) / 1000))}</span>` : ""}`;
+          const text = `<em>${esc(fmt(e.at))}</em> <span class="${tone}">${esc(tEvent(e.kind, e.subject, e.host, e.detail, e.level))}</span>${also.length ? ` <span class="times" title="${esc([...new Set(also)].join(", "))}">+${also.length}</span><small class="phone-only">${esc([...new Set(also)].join(", "))}</small>` : n > 1 ? ` <span class="times">×${n} · ${esc(duration((e.at - from) / 1000))}</span>` : ""}`;
           return pick ? `<li data-pick="${esc(pick)}" tabindex="0" role="button" class="link">${text}</li>` : `<li>${text}</li>`;
         })
         .join("")}</ul>`;
@@ -1248,7 +1279,7 @@ export class Panel {
     }
     if (!this.selected || !st) {
       // a page about something that is gone says so instead of staying blank
-      const lost = Boolean(st && this.under && !this.under.startsWith("list:"));
+      const lost = Boolean(st && this.under && !/^(list|view):/.test(this.under));
       d.hidden = !lost;
       d.innerHTML = lost ? `<p class="empty">${esc(t("searchNone"))}</p>` : "";
       this.lastDetail = "";
@@ -1266,6 +1297,8 @@ export class Panel {
   private closeButton = () => `<button class="close" title="${esc(t("close"))}" aria-label="${esc(t("close"))}">✕</button>`;
 
   private pageTitle(): string {
+    const view = parseView(this.under);
+    if (view) return viewTitle(view.id);
     if (this.under?.startsWith("list:")) return { fleet: t("sessions"), systems: t("textMachines"), threats: t("textVulns"), routes: t("textSites"), lan: t("textLan"), log: t("textLog") }[this.tab];
     return this.selected?.type === "container" ? this.selected.container.host : "";
   }

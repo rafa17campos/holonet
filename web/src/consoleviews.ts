@@ -12,6 +12,7 @@ import { DISK_SOON_DAYS, fillingUp, healthKind, healthText, staleText, tunnelTex
 import { ago, count, duration, fixShort, fixText, getLang, t, tEvent, tFaction, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind, worstText } from "./i18n.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
+import { plain } from "./query.ts";
 import { lowQuotaTexts, nextJobText, quotaError, quotaName, quotaPaceText, quotaUsed, quotaWindow } from "./quotas.ts";
 import { checksHtml, pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes, worktreesChip } from "./repos.ts";
 import { factionColor, pickKey, statusKey } from "./scene.ts";
@@ -40,6 +41,9 @@ export const ALIASES: Record<ViewId, string[]> = {
   quotas: ["cuotas", "fuel", "combustible"],
   sources: ["fuentes"],
 };
+
+export const viewTitle = (v: ViewId): string =>
+  t(({ home: "cxHome", sessions: "sessions", containers: "containers", machines: "textMachines", alerts: "alerts", cves: "cxCves", updates: "updates", sites: "cxSites", lan: "textLan", log: "tabLog", health: "cxHealth", pulls: "pullsTitle", worktrees: "wtTitle", quotas: "quotaTitle", sources: "cxSources" } as const)[v]);
 
 export type Tone = "bad" | "warn" | "gold" | "upd" | "ok" | "off" | "";
 
@@ -89,6 +93,19 @@ export interface View {
   note?: string;
   empty: string;
 }
+
+/** The column called like that, by its id or by its name on screen. */
+export const columnOf = (columns: Column[], name: string): string | null =>
+  (columns.find((k) => k.id === name || (k.label && plain(k.label).replace(/[^\p{L}\p{N}]/gu, "") === name)) ?? null)?.id ?? null;
+
+/** What a row answers to when filtering. */
+export const searchable = (r: Row) => ({
+  text: plain(`${Object.values(r.cells).map((x) => x.text).join(" ")} ${r.more ?? ""}`),
+  field: (id: string) => {
+    const cell = r.cells[id];
+    return cell ? { text: cell.text, num: cell.num !== undefined ? cell.num : typeof cell.sort === "number" ? cell.sort : null } : null;
+  },
+});
 
 /** The words in a piece of HTML of ours. */
 const strip = (html: string) =>
@@ -675,6 +692,12 @@ export function placeOf(pick: string): { view: ViewId; key: string } | null {
     case "a": return { view: "alerts", key: "" };
     case "g": return { view: "sites", key: "" };
     case "q": return { view: "quotas", key: "" };
+    case "v": {
+      // a row by its list, for what has no card on the map ("view:pulls#pr:…")
+      const cut = pick.indexOf("#");
+      const view = pick.slice(5, cut);
+      return cut > 0 && (VIEWS as readonly string[]).includes(view) ? { view: view as ViewId, key: pick.slice(cut + 1) } : null;
+    }
   }
   return null;
 }

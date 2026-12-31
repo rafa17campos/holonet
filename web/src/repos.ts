@@ -49,7 +49,7 @@ export const pullsHtml = (st: HoloState): string => (st.pulls.length ? `<h3 data
 
 const worktreeRow = (w: Worktree) => {
   const inner = `<i class="state ${w.spare ? "high" : "ok"}"></i>
-    <div class="grow"><strong>${esc(worktreeName(w))}</strong><small title="${esc(w.path)}">${[esc(w.repo), ...(w.title ? [esc(w.branch ?? t("wtNoBranch"))] : []), ...worktreeNotes(w)].join(" · ")}</small></div><span class="wt-size">${esc(size(w.mb))}</span>`;
+    <div class="grow"><strong>${esc(worktreeName(w))}</strong><small title="${esc(w.path)}">${[esc(w.repo), ...(w.title ? [esc(w.branch ?? t("wtNoBranch"))] : []), ...worktreeNotes(w)].join(" · ")}</small><small class="phone-only">${esc(w.path)}</small></div><span class="wt-size">${esc(size(w.mb))}</span>`;
   return w.session ? `<li class="row" data-pick="${esc(`s:${w.session}`)}" tabindex="0" role="button">${inner}</li>` : `<li class="row plain">${inner}</li>`;
 };
 
@@ -58,6 +58,9 @@ document.addEventListener("toggle", (e) => {
   const d = e.target as HTMLDetailsElement;
   if (d.matches?.("details[data-wt]")) open[d.open ? "add" : "delete"](d.dataset.wt!);
 }, true);
+
+/** Unfolds both groups: somebody is looking for one of them. */
+export const unfoldWorktrees = () => void (open.add("spare"), open.add("rest"));
 
 /** The ones to delete and the rest, each folded with its size. */
 export function worktreesHtml(st: HoloState): string {

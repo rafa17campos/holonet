@@ -1,38 +1,65 @@
 // Jump to anything by name: "/" or Ctrl+K opens it, arrows and Enter choose.
 
+import { fixAction } from "../../shared/fix.ts";
 import type { HoloState } from "../../shared/types.ts";
+import { searchable, viewOf, viewTitle, type ViewId } from "./consoleviews.ts";
 import { esc } from "./editor.ts";
-import { t, tFaction, tHostRole, tSessionState, tWhat } from "./i18n.ts";
+import { t, tFaction, tHostRole, tSessionState, tWhat, worstText } from "./i18n.ts";
 import { lanName } from "./landevices.ts";
 import { plain, rank } from "./query.ts";
 import { pickKey } from "./scene.ts";
 
 interface Entry {
+  /** What it opens: a card ("c:…"), or a row of a list ("view:pulls#pr:…"). */
   pick: string;
   name: string;
   sub: string;
   text: string;
+  icon: string;
+  /** What already happened goes after what there is. */
+  past?: boolean;
 }
 
 const MAX = 12;
+/** In the dialog, which can be scrolled. */
+const MANY = 50;
+
+/** What has no card of its own, by the list that has it. */
+const LISTED: Partial<Record<ViewId, string>> = { alerts: "⚠", pulls: "⎇", worktrees: "⑂", health: "✚", quotas: "⛽", sources: "◌", log: "≡" };
 
 export function searchEntries(st: HoloState): Entry[] {
   const out: Entry[] = [];
-  const add = (pick: string, name: string, sub: string, extra = "") => out.push({ pick, name, sub, text: plain(`${name} ${sub} ${extra}`) });
-  for (const h of st.hosts) add(pickKey({ type: "host", id: h.id }), h.id, tHostRole(h.id));
-  for (const s of st.sessions) add(pickKey({ type: "session", session: s }), s.name, `${s.project} · ${s.host} · ${tSessionState(s.state)}`, `${s.mission ?? ""} ${s.lastPrompt ?? ""} ${s.pr ? `#${s.pr.number}` : ""}`);
-  for (const c of st.hosts.flatMap((h) => h.containers)) add(pickKey({ type: "container", container: c }), c.name, `${c.host} · ${c.image}${c.tag ? `:${c.tag}` : ""}`, `${tFaction(c.faction)} ${c.stack ?? ""}`);
-  for (const r of st.routes) add(pickKey({ type: "route", route: r }), r.url.replace(/^https?:\/\//, ""), r.host);
-  for (const d of st.lan) add(pickKey({ type: "lan", device: d }), lanName(d), `${tWhat(d.what, d.brand)} · ${d.ip}`, `${d.mac} ${d.maker ?? ""} ${d.names.join(" ")} ${d.note ?? ""}`);
+  const add = (icon: string, pick: string, name: string, sub: string, extra = "") => out.push({ icon, pick, name, sub, text: plain(`${name} ${sub} ${extra}`) });
+  for (const h of st.hosts) add("◉", pickKey({ type: "host", id: h.id }), h.id, tHostRole(h.id));
+  for (const s of st.sessions) add("✦", pickKey({ type: "session", session: s }), s.name, `${s.project} · ${s.host} · ${tSessionState(s.state)}`, `${s.mission ?? ""} ${s.lastPrompt ?? ""} ${s.pr ? `#${s.pr.number}` : ""}`);
+  for (const c of st.hosts.flatMap((h) => h.containers)) {
+    const cve = c.vulns && (c.vulns.critical || c.vulns.high || fixAction(c)) ? `cve ${c.vulns.exploited ? "kev" : ""} ${worstText(c)}` : "";
+    add("▣", pickKey({ type: "container", container: c }), c.name, `${c.host} · ${c.image}${c.tag ? `:${c.tag}` : ""}`, `${tFaction(c.faction)} ${c.stack ?? ""} ${cve}`);
+  }
+  for (const r of st.routes) add("⌁", pickKey({ type: "route", route: r }), r.url.replace(/^https?:\/\//, ""), r.host);
+  for (const d of st.lan) add("⌂", pickKey({ type: "lan", device: d }), lanName(d), `${tWhat(d.what, d.brand)} · ${d.ip}`, `${d.mac} ${d.maker ?? ""} ${d.names.join(" ")} ${d.note ?? ""}`);
+  for (const [id, icon] of Object.entries(LISTED) as [ViewId, string][]) {
+    const past = id === "log";
+    const seen = new Set<string>();
+    for (const r of viewOf(id, st).rows) {
+      const name = (r.cells.name ?? r.cells.event).text;
+      // the same thing happening again: the last time will do
+      if (past && seen.has(name)) continue;
+      seen.add(name);
+      const sub = Object.entries(r.cells).filter(([k, x]) => k !== "name" && k !== "event" && x.text.trim()).map(([, x]) => x.text).join(" · ");
+      out.push({ icon, pick: `view:${id}#${r.key}`, name, sub, text: plain(`${viewTitle(id)} ${searchable(r).text}`), past });
+    }
+  }
   return out;
 }
 
 /** Every word must be there; names that start with the query go first, then names that contain it. */
-export function searchFor(entries: Entry[], query: string): Entry[] {
+export function searchFor(entries: Entry[], query: string, max = MAX): Entry[] {
   const q = plain(query.trim());
   if (!q) return entries.slice(0, MAX);
   const words = q.split(/\s+/);
-  return entries.filter((e) => words.every((w) => e.text.includes(w))).sort((a, b) => rank(a.name, q) - rank(b.name, q)).slice(0, MAX);
+  const order = (e: Entry) => rank(e.name, q) + (e.past ? 3 : 0);
+  return entries.filter((e) => words.every((w) => e.text.includes(w))).sort((a, b) => order(a) - order(b)).slice(0, max);
 }
 
 export class Search {
@@ -117,10 +144,10 @@ export class Search {
   }
 
   private render(): void {
-    this.found = searchFor(this.entries, this.input.value);
-    const icon: Record<string, string> = { h: "◉", s: "✦", c: "▣", r: "⌁", l: "⌂" };
+    const all = searchFor(this.entries, this.input.value, Infinity);
+    this.found = all.slice(0, this.input.value.trim() ? MANY : MAX);
     this.list.innerHTML = this.found.length
-      ? this.found.map((e, i) => `<li data-i="${i}" id="sr-${i}" role="option" aria-selected="${i === this.at}" class="${i === this.at ? "on" : ""}"><i>${icon[e.pick[0]] ?? ""}</i><span><strong>${esc(e.name)}</strong><small>${esc(e.sub)}</small></span></li>`).join("")
+      ? this.found.map((e, i) => `<li data-i="${i}" id="sr-${i}" role="option" aria-selected="${i === this.at}" class="${i === this.at ? "on" : ""}"><i>${e.icon}</i><span><strong>${esc(e.name)}</strong><small>${esc(e.sub)}</small></span></li>`).join("") + (all.length > this.found.length ? `<li class="none">${esc(t("searchMore").replace("{n}", String(all.length - this.found.length)))}</li>` : "")
       : `<li class="none">${esc(t("searchNone"))}</li>`;
     this.input.setAttribute("aria-activedescendant", this.found.length ? `sr-${this.at}` : "");
     this.list.querySelector(".on")?.scrollIntoView({ block: "nearest" });

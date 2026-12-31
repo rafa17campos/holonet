@@ -96,6 +96,12 @@ const bar = (l: QuotaLimit) => {
   return `<div class="bar" title="${esc(title)}"><span>${esc(quotaWindow(l))}</span><i style="--v:${1 - (l.left ?? 1)}${pace === null ? "" : `;--p:${(1 - pace).toFixed(2)}`}" class="${quotaLevel(l.left)}${pace === null ? "" : " pace"}"></i><em>${l.left === null ? "↻" : quotaUsed(l)}</em></div>`;
 };
 
+/** The tooltips of the bars, for who has nothing to point with. */
+const paces = (list: QuotaLimit[]) => {
+  const said = list.map((l) => [quotaWindow(l), quotaPaceText(l)]).filter(([, pace]) => pace);
+  return said.length ? `<small class="phone-only">${esc(said.map((x) => x.join(": ")).join(" · "))}</small>` : "";
+};
+
 /** A line for each tool, or for each group of models with limits of its own. */
 export function quotasHtml(st: HoloState): string {
   if (!st.quotas.length) return "";
@@ -104,9 +110,9 @@ export function quotasHtml(st: HoloState): string {
     const lines = scopes.map((scope) => {
       const list = q.limits.filter((l) => l.scope === scope).sort((a, b) => a.hours - b.hours);
       const resets = list.filter((l) => l.resetsAt).map((l) => `<span title="${esc(`${quotaWindow(l)}: ${quotaReset(l)}`)}">${esc(duration(untilReset(l)))}</span>`);
-      return `<li><div class="quota-head"><b>${esc(quotaName(q, list[0]))}</b>${resets.length ? `<small>↻ ${resets.join(" · ")}</small>` : ""}</div><div class="quota-bars">${list.map(bar).join("")}</div></li>`;
+      return `<li><div class="quota-head"><b>${esc(quotaName(q, list[0]))}</b>${resets.length ? `<small>↻ ${resets.join(" · ")}</small>` : ""}</div><div class="quota-bars">${list.map(bar).join("")}</div>${paces(list)}</li>`;
     });
-    if (q.error) lines.push(`<li class="quota-err" title="${esc(q.error)}">${lines.length ? "" : `<b>${esc(quotaName(q))}</b> `}<small class="warn-text">${esc(quotaError(q))}</small></li>`);
+    if (q.error) lines.push(`<li class="quota-err" title="${esc(q.error)}">${lines.length ? "" : `<b>${esc(quotaName(q))}</b> `}<small class="warn-text">${esc(quotaError(q))}</small><small class="phone-only">${esc(q.error)}</small></li>`);
     return lines;
   });
   return `<h3 data-section="quotas">${esc(t("quotaTitle"))}</h3><ul class="quotas">${rows.join("")}</ul>`;
