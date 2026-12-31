@@ -336,7 +336,7 @@ tells; `git worktree remove <folder>` is yours to run.
 
 With the launcher running and `LAUNCHER_QUOTAS=claude,codex,agy` in
 `~/.config/holonet/launcher.env` (the ones you use; `codex=/path/to/codex` when
-it is not in the PATH), the **Fleet** tab, the phone's home and the text mode
+it is not in the PATH), the **Fleet** tab, the phone's home and the console
 show how much is spent of each plan's 5-hour and weekly limits and when they
 start again. On the map they are fuel, piped to the bridge: a tank per tool with
 what is left of its 5 hours, and a store with a rack per tool for its week, a
@@ -450,13 +450,34 @@ whose `Host` is not an accepted name get 421 (DNS rebinding).
 
 ## Text mode
 
-The **Texto/Text** button in the header (remembered per browser) swaps the
-map for a plain page with the same live state: first what needs doing (who is
-waiting, with the resume command; what is down; firing alerts; stopped
-containers; CVEs to deal with; new LAN devices; sources failing), then sessions,
-machines, public sites, pending updates, critical CVEs, the home network and
-the latest events. The name of a LAN device opens its card, with its **Edit**
-button, over the page. The map stops drawing while text mode is on.
+The **Consola/Console** button in the header (remembered per browser) swaps the
+map for a console with the same live state, made for the keyboard: a menu of
+views, a list with a cursor, and next to it the very card the map opens, with
+the same buttons. Nothing is on one side only: a test goes through every field
+of the state and fails when something has no row. The map stops drawing
+meanwhile. On phones there is no console: they have their own view.
+
+| Key | |
+| --- | --- |
+| `j` `k`, arrows, `g` `G`, `Space`, `PgUp` `PgDn` | move the cursor |
+| `1`…`0`, `h` `l` | overview, sessions, containers, machines, alerts, CVEs, updates, sites, home network, log; then backups and expiries, pull requests, worktrees, quotas and sources |
+| `Enter` | open the card (it follows the cursor); again, go into it |
+| `Esc` | one step back: out of the card, close it, clear the filter, previous view |
+| `/` | filter |
+| `:` or `Ctrl+K` | go to anything by its name, or give an order |
+| `o` `y` `e` | open its page, copy (resume command, image, IP…), edit |
+| `z` `t` `x` | put off or bring back, hand to Claude, mark a CVE as not applicable |
+| `s` `S` | sort by the next column, the other way round |
+| `m` `?` | the map, every key |
+
+A filter is words that must all be there, and conditions on a column by its id
+or the name it has on screen: `host:alpha`, `cpu>50`, `since<2h`, `size>1gb`,
+`-state:idle`, `"two words"`. `Tab` completes columns and values.
+
+Orders: a view with a filter behind (`:containers grafana`), `:sort cpu desc`,
+`:theme holo|rebel|amber|sith`, `:crt` (the screen effect), `:digest`, `:jobs`,
+`:settings`, `:lang`, `:map`. They work in Spanish too (`:contenedores`), and
+the up arrow brings back the ones before.
 
 ## Phones
 

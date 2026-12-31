@@ -4,6 +4,7 @@ import type { HoloState } from "../../shared/types.ts";
 import { esc } from "./editor.ts";
 import { t, tFaction, tHostRole, tSessionState, tWhat } from "./i18n.ts";
 import { lanName } from "./landevices.ts";
+import { plain, rank } from "./query.ts";
 import { pickKey } from "./scene.ts";
 
 interface Entry {
@@ -14,8 +15,6 @@ interface Entry {
 }
 
 const MAX = 12;
-/** Lower case and without accents. */
-export const plain = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
 export function searchEntries(st: HoloState): Entry[] {
   const out: Entry[] = [];
@@ -33,11 +32,7 @@ export function searchFor(entries: Entry[], query: string): Entry[] {
   const q = plain(query.trim());
   if (!q) return entries.slice(0, MAX);
   const words = q.split(/\s+/);
-  const rank = (e: Entry) => {
-    const n = plain(e.name);
-    return n.startsWith(q) ? 0 : n.includes(q) ? 1 : 2;
-  };
-  return entries.filter((e) => words.every((w) => e.text.includes(w))).sort((a, b) => rank(a) - rank(b)).slice(0, MAX);
+  return entries.filter((e) => words.every((w) => e.text.includes(w))).sort((a, b) => rank(a.name, q) - rank(b.name, q)).slice(0, MAX);
 }
 
 export class Search {

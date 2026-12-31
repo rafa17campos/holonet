@@ -2,18 +2,20 @@
 // phones, see showPage) with tabs and detail cards, tooltip, ticker, map controls and the legend.
 
 import { fixAction, fixUrgent, fixWaiting } from "../../shared/fix.ts";
-import type { Alert, Container, Faction, HealthItem, HoloEvent, HoloState, HostState, JobTask, LanDevice, Route, Session, Settings, SourceKey } from "../../shared/types.ts";
+import type { Alert, Container, Faction, HealthItem, HoloState, HostState, JobTask, LanDevice, Route, Session, Settings, SourceKey } from "../../shared/types.ts";
 import { addRow, containerForm, deleteHost, hostForm, lanForm, newHost, putSettings, removeRow, setPath, settingsHtml, settlePlaces } from "./editor.ts";
 import { ago, duration, getLang, setLang, fixCount, fixText, severityText, t, tEvent, tFaction, tFactionRole, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind, worstText } from "./i18n.ts";
 import { LAN_KIND_ORDER, lanName, lanTitles, newLanDevices } from "./landevices.ts";
 import { legendHtml } from "./legend.ts";
 import { factionColor, pickKey, statusKey, type Pick } from "./scene.ts";
 import { DigestView } from "./digestview.ts";
+import { consoleHelpHtml } from "./console.ts";
+import { eventGroup, eventPick, foldEvents, type LogGroup } from "./eventlog.ts";
 import { containerIssues, hostIssues } from "./issues.ts";
 import { isPocket, type Move, type Nav, type Page } from "./nav.ts";
 import { heroUrl, spriteUrl } from "./portraits.ts";
 import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
-import { fill } from "./fill.ts";
+import { fill, swap } from "./fill.ts";
 import { allAsked, failingSources, sourceName, sourceNote, sourceShort, sourceStale, sourcesOn, unasked } from "./sources.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { Search } from "./search.ts";
@@ -28,9 +30,9 @@ import { SnoozeView, snoozeAlert, snoozeUpdate, snoozedHtml, snoozedUpdate } fro
 import { JobsView } from "./jobsview.ts";
 
 export type Tab = "fleet" | "systems" | "threats" | "routes" | "lan" | "log";
-/** A list inside a tab that a chip can lead to; the text mode has the same ones. */
-export type ListSection = "quotas" | "pulls" | "worktrees" | "updates";
-type LogFilter = "all" | "sessions" | "droids" | "web";
+/** A list inside a tab that a chip can lead to; the console has a view for each. */
+export type ListSection = "quotas" | "pulls" | "worktrees" | "updates" | "stopped" | "health" | "cves" | "sources";
+type LogFilter = "all" | LogGroup;
 
 const TABS: Tab[] = ["fleet", "systems", "threats", "routes", "lan", "log"];
 /** Where the strip leads for each source: the tab that shows its data. */
@@ -64,8 +66,12 @@ export interface PanelCallbacks {
   onPage: () => void;
   /** The Text/Map button. */
   onTextMode: (on: boolean) => void;
-  /** A chip of the priority strip was used while in text mode: show that section. */
-  onTextGo: (tab: Tab, section: ListSection | null) => void;
+  /** A chip of the header was used in text mode: `to` is a pick, "#" and a list, or nothing. */
+  onTextGo: (tab: Tab, to: string) => void;
+  /** Text mode: show this pick; null = ask what to look for. */
+  onTextPick: (pick: string | null) => void;
+  /** Text mode: its card was closed or shows something else. */
+  onTextCard: () => void;
   /** The server took new settings: show them without waiting for the stream. */
   onSettingsSaved: (settings: Settings) => void;
 }
@@ -91,8 +97,8 @@ export class Panel {
   private editKey: string | null = null;
   /** The draft as it was when the card's form opened. */
   private draftBase = "";
-  /** The row of the text page the open card came from. */
-  private cardRow: string | null = null;
+  /** Text mode: a card of the console's own, for what is not on the map. */
+  private plain: { key: string; html: string } | null = null;
   private settingsOpen = false;
   private draft: Settings | null = null;
   /** CVEs of the container card, with "not applicable" marks (OpenVEX, kept by vulnwatch). */
@@ -118,6 +124,7 @@ export class Panel {
   private search: Search;
   private nav: Nav;
   private accountView: AccountView;
+  private jobs: JobsView;
 
   constructor(root: HTMLElement, nav: Nav, cb: PanelCallbacks) {
     this.cb = cb;
@@ -180,7 +187,7 @@ export class Panel {
     q(".lang").addEventListener("click", () => {
       setLang(getLang() === "es" ? "en" : "es");
       cb.onLangChange();
-      if (!this.els.legend.hidden) this.els.legend.innerHTML = legendHtml();
+      if (!this.els.legend.hidden) this.els.legend.innerHTML = this.helpHtml();
       if (this.settingsOpen) this.renderSettings();
       this.digest.render();
       this.renderStatic();
@@ -199,7 +206,7 @@ export class Panel {
       // a card is of the view it was opened in, unless there is something half written in it
       if (!this.editKey) {
         this.selected = null;
-        this.cardRow = null;
+        this.plain = null;
         cb.onSelect(null);
       }
       this.render();
@@ -211,7 +218,7 @@ export class Panel {
     this.els.legend.addEventListener("keydown", (e) => this.trapFocus(e));
     this.digest = new DigestView(root, () => this.state && nextJobText(this.state), () => this.render(), () => this.leave("digest", () => this.digest.show(false)));
     this.search = new Search(root, () => this.state, (key) => this.jump(key), () => this.leave("search", () => this.search.close()));
-    q(".find").addEventListener("click", () => (isPocket() ? nav.open("search") : this.search.open(this.state)));
+    q(".find").addEventListener("click", () => (isPocket() ? nav.open("search") : this.textMode ? cb.onTextPick(null) : this.search.open(this.state)));
     q(".gear").addEventListener("click", () => this.openSettings(true));
     const dlg = q(".settings-dlg");
     dlg.addEventListener("click", (e) => {
@@ -225,7 +232,7 @@ export class Panel {
       if (e.target === dlg || target.closest(".settings-dlg > .legend-card > .close")) this.openSettings(false);
     });
     this.accountView = new AccountView(root);
-    new JobsView(root);
+    this.jobs = new JobsView(root);
     new SnoozeView(root);
     this.bindEditor(root);
     document.addEventListener("keydown", (e) => {
@@ -234,7 +241,9 @@ export class Panel {
       else if (this.settingsOpen) this.openSettings(false);
       else if (this.editKey) this.stopEditing();
       else if (this.digest.open) this.digest.show(false);
-      else if (this.selected) this.choose(null);
+      else if (this.selected && !this.textMode) this.choose(null);
+      else return;
+      e.preventDefault(); // the console has nothing left to close
     });
     if (!isPocket() && !localStorage.getItem("holonet.legendSeen")) this.showLegend(true);
 
@@ -254,12 +263,9 @@ export class Panel {
       if ((e.target as HTMLElement).closest("[data-digest]")) return this.digest.show(true);
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-go]");
       if (!b) return;
-      const [tab, to] = b.dataset.go!.split("|");
+      const [tab, to] = [b.dataset.go!.slice(0, b.dataset.go!.indexOf("|")), b.dataset.go!.slice(b.dataset.go!.indexOf("|") + 1)];
+      if (this.textMode) return this.cb.onTextGo(tab as Tab, to);
       const section = to.startsWith("#") ? (to.slice(1) as ListSection) : null;
-      if (this.textMode) {
-        this.cb.onTextGo(tab as Tab, section);
-        return;
-      }
       document.body.classList.remove("panel-hidden");
       this.setTab(tab as Tab, true);
       if (section) this.scrollToSection(section);
@@ -269,6 +275,7 @@ export class Panel {
     this.els.sources.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-src]");
       if (!b) return;
+      if (this.textMode) return this.cb.onTextGo("systems", "#sources");
       this.source = this.source === b.dataset.src ? null : (b.dataset.src as SourceKey);
       this.render();
     });
@@ -378,8 +385,8 @@ export class Panel {
     if (!pick) return;
     if (isPocket()) return this.nav.page === "search" ? this.nav.replace(key) : this.nav.open(key);
     if (!this.leaveForm(pick)) return;
+    if (this.textMode) return this.cb.onTextPick(key);
     if (pick.type === "quotas") return this.showQuotas();
-    if (this.textMode) document.querySelector<HTMLButtonElement>(".hud-top .view")?.click();
     const tab = this.tabFor(pick);
     if (tab) this.setTab(tab, false);
     document.body.classList.remove("panel-hidden");
@@ -393,21 +400,53 @@ export class Panel {
     if (!this.leaveForm(pick)) return;
     if (!pick || !this.selected || pickKey(pick) !== pickKey(this.selected)) this.vulns.reset();
     this.selected = pick;
+    this.plain = null;
     this.cb.onSelect(pick);
     this.render();
     if (pick) this.els.detail.scrollTop = 0;
-    if (!this.textMode) return;
-    // the card is far from its row in the page: take the keyboard there and
-    // back, also after following a link in the card to something without a row
-    const row = (key: string) => document.querySelector<HTMLElement>(`.textview [data-pick="${CSS.escape(key)}"]`);
-    if (pick) {
-      if (row(pickKey(pick))) this.cardRow = pickKey(pick);
-      this.els.detail.querySelector<HTMLElement>(".close")?.focus();
-    } else {
-      if (this.cardRow) row(this.cardRow)?.focus({ preventScroll: true });
-      this.cardRow = null;
-    }
+    if (this.textMode) this.cb.onTextCard();
   }
+
+  // --- the card, for the console -----------------------------------------------------
+
+  get cardKey(): string | null {
+    if (!this.textMode) return null;
+    return this.plain ? `plain:${this.plain.key}` : this.selected ? `pick:${pickKey(this.selected)}` : null;
+  }
+
+  openCard(key: string): "ok" | "stay" | "gone" {
+    const pick = this.resolve(key);
+    if (!pick) return "gone";
+    if (this.cardKey === `pick:${key}`) return "ok";
+    if (!this.leaveForm(pick)) return "stay";
+    this.choose(pick);
+    return "ok";
+  }
+
+  openPlain(key: string, html: string): boolean {
+    if (this.plain?.key === key && this.plain.html === html) return true;
+    if (!this.leaveForm(null)) return false;
+    const other = this.plain?.key !== key;
+    this.selected = null;
+    this.plain = { key, html };
+    this.renderDetail();
+    if (other) this.els.detail.scrollTop = 0;
+    this.cb.onTextCard();
+    return true;
+  }
+
+  closeCard(): boolean {
+    if (!this.leaveForm(null)) return false;
+    this.choose(null);
+    return true;
+  }
+
+  openHelp = () => this.showLegend(true);
+  openDigest(): boolean {
+    if (this.digest.data) this.digest.show(true);
+    return this.digest.data !== null;
+  }
+  openJobs = (from: HTMLElement) => void this.jobs.show(null, from);
 
   private setTab(tab: Tab, byUser: boolean): void {
     if (this.tab === tab) return;
@@ -444,7 +483,6 @@ export class Panel {
   /** A list further down a tab: without the flash, one already in view looks like a dead click. */
   /** The quotas have no card of their own next to the list that has them all: take the person there. */
   private showQuotas(): void {
-    if (this.textMode) return this.cb.onTextGo("fleet", "quotas");
     document.body.classList.remove("panel-hidden");
     this.selected = null;
     this.cb.onSelect(null);
@@ -455,6 +493,8 @@ export class Panel {
 
   private scrollToSection(section: ListSection): void {
     const title = this.els.body.querySelector<HTMLElement>(`[data-section="${section}"]`);
+    // the notice of a source that fails is at the top of its tab
+    if (!title) this.els.body.scrollTop = 0;
     title?.scrollIntoView({ block: "start" });
     title?.animate([{ background: "rgba(127, 227, 255, 0.45)" }, { background: "transparent" }], 1200);
   }
@@ -551,13 +591,16 @@ export class Panel {
     else this.toggleLegend(true);
   }
 
+  /** What the marks of the map mean, or the keys of the console. */
+  private helpHtml = () => (this.textMode && !isPocket() ? consoleHelpHtml() : legendHtml());
+
   private toggleLegend(open: boolean): void {
     const legend = this.els.legend;
     legend.hidden = !open;
     localStorage.setItem("holonet.legendSeen", "1");
     if (open) {
       this.lastFocus = document.activeElement as HTMLElement | null;
-      legend.innerHTML = legendHtml();
+      legend.innerHTML = this.helpHtml();
       legend.querySelector<HTMLElement>(".close")?.focus();
     } else {
       this.lastFocus?.focus();
@@ -708,9 +751,9 @@ export class Panel {
     if (warnAlerts.length) chips.push(chip("warn", `<b>${warnAlerts.length}</b> ${esc(t(warnAlerts.length === 1 ? "warnAlert" : "warnAlerts"))}`, `threats|a:${warnAlerts[0].host ?? ""}`));
     for (const h of hosts) if (!isDown(h) && h.containersStale !== null) chips.push(chip("warn", `<b>${esc(h.id)}</b>: ${esc(t("noContainerData"))}`, `systems|h:${h.id}`));
     for (const h of hosts) if (h.tunnelStale !== null) chips.push(chip("warn", `<b>${esc(h.id)}</b>: ${esc(t("noTunnelData"))}`, `systems|h:${h.id}`));
-    if (stopped.length) chips.push(chip("warn", `<b>${stopped.length}</b> ${esc(t("stoppedShort"))}`, "systems|"));
-    if (fixable.length) chips.push(chip("bad", `<b>${fixable.length}</b> ${esc(t("fixableCves"))}`, "threats|"));
-    if (ailing.length) chips.push(chip(ailing[0].level === "bad" ? "bad" : "warn", `<b>${ailing.length}</b> ${esc(t("hChip"))}`, "systems|"));
+    if (stopped.length) chips.push(chip("warn", `<b>${stopped.length}</b> ${esc(t("stoppedShort"))}`, "systems|#stopped"));
+    if (fixable.length) chips.push(chip("bad", `<b>${fixable.length}</b> ${esc(t("fixableCves"))}`, "threats|#cves"));
+    if (ailing.length) chips.push(chip(ailing[0].level === "bad" ? "bad" : "warn", `<b>${ailing.length}</b> ${esc(t("hChip"))}`, "systems|#health"));
     for (const f of filling) chips.push(chip("warn", `<b>${esc(f.host)}</b>: ${esc(t("diskSoon").replace("{d}", String(f.days)))}`, `systems|h:${f.host}`));
     const pulls = pullsChip(st);
     if (pulls) chips.push(chip("warn", pulls, "fleet|#pulls"));
@@ -721,7 +764,7 @@ export class Panel {
     if (updates.length) chips.push(chip("upd", `<b>${updates.length}</b> ${esc(t("updatesShort"))}`, "systems|#updates"));
     if (lanNew.length) chips.push(chip("warn", `<b>${lanNew.length}</b> ${esc(t(lanNew.length === 1 ? "lanNewChip" : "lanNewChipN"))}`, `lan|l:${lanNew[0].mac}`));
     // what does not answer cannot be said to be fine
-    for (const k of failingSources(st)) chips.push(chip("warn", `<b>${esc(sourceName(k))}</b>: ${esc(t("stale"))}`, `${SOURCE_TAB[k]}|`));
+    for (const k of failingSources(st)) chips.push(chip("warn", `<b>${esc(sourceName(k))}</b>: ${esc(t("stale"))}`, `${SOURCE_TAB[k]}|#sources`));
     const tip = nextJobText(st);
     fill(this.els.strip, (chips.length ? chips.join("") : allAsked(st) && !waitingFix.length ? `<span class="chip ok">✓ ${esc(t("allClear"))}</span>` : "") +
       (tip ? `<button class="chip tip" data-go="fleet|#quotas" title="${esc(tip.note)}">⛽ <b>${esc(tip.title)}</b><span class="names">: ${esc(tip.note)}</span></button>` : "") + this.digest.chip());
@@ -827,7 +870,7 @@ export class Panel {
     this.renderDetail(true);
   }
 
-  private openSettings(open: boolean): void {
+  openSettings(open: boolean): void {
     if (open && isPocket()) this.nav.open("settings");
     else if (!open) this.leave("settings", () => this.toggleSettings(false));
     else this.toggleSettings(true);
@@ -1013,7 +1056,7 @@ export class Panel {
     if (!items.length) return "";
     const bad = items.filter((i) => i.level !== "ok");
     const ok = items.filter((i) => i.level === "ok");
-    return `<h3 class="${bad.length ? "warn-text" : ""}">${esc(t("hTitle"))}${bad.length ? ` · ${bad.length}` : ""}</h3>
+    return `<h3 class="${bad.length ? "warn-text" : ""}" data-section="health">${esc(t("hTitle"))}${bad.length ? ` · ${bad.length}` : ""}</h3>
       ${bad.length ? `<ul class="list compact">${bad.map((i) => this.healthRow(i)).join("")}</ul>` : ""}
       ${ok.length ? `<details class="h-ok" ${this.healthOpen ? "open" : ""}><summary>✓ ${ok.length} ${esc(t("hAllOk"))}</summary><ul class="list compact">${ok.map((i) => this.healthRow(i)).join("")}</ul></details>` : ""}`;
   }
@@ -1045,7 +1088,7 @@ export class Panel {
     if (!st.settings.hosts.length) return `<p class="empty">${esc(t("noHostsYet"))}</p><p class="f-open"><button class="btn" data-open-settings>⚙ ${esc(t("settingsTitle"))}</button></p>`;
     const hosts = [...st.hosts].sort((a, b) => this.hostProblems(b) - this.hostProblems(a));
     const stoppedHtml = stopped.length
-      ? `<h3 class="bad-text">${esc(t("stopped"))} · ${stopped.length}</h3><ul class="list">${stopped
+      ? `<h3 class="bad-text" data-section="stopped">${esc(t("stopped"))} · ${stopped.length}</h3><ul class="list">${stopped
           .map((c) => this.containerRow(c, `${esc(c.host)} · ${esc(c.image)}:${esc(c.tag)}`, `<span class="pill bad">${esc(t(statusKey(c.status)))}</span>`))
           .join("")}</ul>`
       : "";
@@ -1127,7 +1170,7 @@ export class Panel {
       ${section("info", t("infoAlertsTitle"), "")}
       ${this.strayHtml(st)}
       ${later}
-      ${vuln.length ? `<h3>${esc(t("sithFighters"))} · ${esc(t("vulns"))}</h3><ul class="list">${vuln.map((c) => this.vulnRow(c)).join("")}</ul>` : ""}`;
+      ${vuln.length ? `<h3 data-section="cves">${esc(t("sithFighters"))} · ${esc(t("vulns"))}</h3><ul class="list">${vuln.map((c) => this.vulnRow(c)).join("")}</ul>` : ""}`;
   }
 
   private routeRow(r: Route): string {
@@ -1172,62 +1215,16 @@ export class Panel {
       ${offline.length ? `<h3>${esc(t("lanOffline"))} · ${offline.length}</h3><ul class="list compact">${offline.map((d) => this.lanRow(d, fresh.has(d.mac))).join("")}</ul>` : ""}`;
   }
 
-  /** The pick an event is about, if it still exists. */
-  private eventPick(e: HoloEvent, st: HoloState): string | null {
-    if (e.kind.startsWith("session_")) {
-      const s = st.sessions.find((x) => x.name === e.subject && x.host === e.host);
-      return s ? `s:${s.key}` : null;
-    }
-    if (e.kind.startsWith("container_") || e.kind === "update_available" || e.kind.startsWith("vulns_")) {
-      return st.hosts.find((h) => h.id === e.host)?.containers.some((c) => c.name === e.subject) ? `c:${e.host}/${e.subject}` : null;
-    }
-    if (e.kind.startsWith("route_")) {
-      const r = st.routes.find((x) => shortUrl(x.url) === e.subject);
-      return r ? `r:${r.url}` : null;
-    }
-    if (e.kind.startsWith("host_") || e.kind.startsWith("tunnel_")) return `h:${e.subject}`;
-    if (e.kind.startsWith("alert_") && (e.host || st.strayAlerts.some((a) => a.name === e.subject))) return `a:${e.host ?? ""}`;
-    if (e.kind.startsWith("blockade")) return "g";
-    if (e.kind === "lan_new") {
-      const ip = e.detail?.split("|")[2];
-      const d = st.lan.find((x) => x.ip === ip && (x.names[0] ?? x.ip) === e.subject);
-      return d ? `l:${d.mac}` : null;
-    }
-    return null;
-  }
-
   private logHtml(st: HoloState): string {
-    const group = (e: HoloEvent): LogFilter =>
-      e.kind.startsWith("session_") ? "sessions"
-      : e.kind.startsWith("container_") || e.kind === "update_available" || e.kind.startsWith("vulns_") ? "droids"
-      : "web";
     const filters: [LogFilter, string][] = [["all", t("logAll")], ["sessions", t("logSessions")], ["droids", t("logDroids")], ["web", t("logWeb")]];
-    const events = st.events.filter((e) => this.logFilter === "all" || group(e) === this.logFilter);
-    // fold a run of the same thing flapping (down/up/down…) into one line
-    const folded: { e: HoloEvent; n: number; from: number; also: string[] }[] = [];
-    // CVE counts move for many images at once when the database is updated: one line for all
-    const vulnRun = (a: HoloEvent, b: HoloEvent) => a.kind === b.kind && a.kind.startsWith("vulns_");
-    const flapKey = (e: HoloEvent) => `${e.kind.replace(/_(down|up|started|ended|firing|resolved|start|end)$/, "")}|${e.host}|${e.subject}`;
-    for (const e of events) {
-      const last = folded[folded.length - 1];
-      if (last && vulnRun(last.e, e) && last.from - e.at < 60 * 60_000) {
-        last.n++;
-        last.from = e.at;
-        last.also.push(e.subject);
-      } else if (last && flapKey(last.e) === flapKey(e) && last.from - e.at < 60 * 60_000) {
-        last.n++;
-        last.from = e.at;
-      } else {
-        folded.push({ e, n: 1, from: e.at, also: [] });
-      }
-    }
+    const events = st.events.filter((e) => this.logFilter === "all" || eventGroup(e) === this.logFilter);
     const fmt = (at: number) => new Date(at).toLocaleString(getLang(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
     return `<div class="filters" role="group">${filters
       .map(([id, label]) => `<button class="chip ${this.logFilter === id ? "on" : ""}" data-filter="${id}" aria-pressed="${this.logFilter === id}">${esc(label)}</button>`)
       .join("")}</div>
-      <ul class="log">${folded
+      <ul class="log">${foldEvents(events)
         .map(({ e, n, from, also }) => {
-          const pick = this.eventPick(e, st);
+          const pick = eventPick(e, st);
           const tone = e.kind === "alert_firing" ? (e.level === "critical" ? "bad-text" : e.level === "info" ? "" : "warn-text") : "";
           const text = `<em>${esc(fmt(e.at))}</em> <span class="${tone}">${esc(tEvent(e.kind, e.subject, e.host, e.detail, e.level))}</span>${also.length ? ` <span class="times" title="${esc([...new Set(also)].join(", "))}">+${also.length}</span>` : n > 1 ? ` <span class="times">×${n} · ${esc(duration((e.at - from) / 1000))}</span>` : ""}`;
           return pick ? `<li data-pick="${esc(pick)}" tabindex="0" role="button" class="link">${text}</li>` : `<li>${text}</li>`;
@@ -1240,8 +1237,15 @@ export class Panel {
   private renderDetail(force = false): void {
     const d = this.els.detail;
     const st = this.state;
-    document.body.classList.toggle("tv-card", this.textMode && this.selected !== null);
+    document.body.classList.toggle("cx-card", this.cardKey !== null);
     this.els.panel.querySelector(".pk-bar strong")!.textContent = this.pageTitle();
+    if (this.plain && st) {
+      d.hidden = false;
+      const own = `${this.closeButton()}${this.plain.html}`;
+      if (own !== this.lastDetail) swap(d, own);
+      this.lastDetail = own;
+      return;
+    }
     if (!this.selected || !st) {
       // a page about something that is gone says so instead of staying blank
       const lost = Boolean(st && this.under && !this.under.startsWith("list:"));
@@ -1253,12 +1257,13 @@ export class Panel {
     // a form being filled in is not redrawn under your fingers by a refresh
     if (!force && d.querySelector(this.editKey ? "[data-form], [data-vexform]" : "[data-vexform]")) return;
     d.hidden = false;
-    const html = `<button class="close" title="${esc(t("close"))}" aria-label="${esc(t("close"))}">✕</button>${this.detailHtml(this.selected, st)}`;
+    const html = `${this.closeButton()}${this.detailHtml(this.selected, st)}`;
     if (!force && html === this.lastDetail) return;
     this.lastDetail = html;
-    d.innerHTML = html;
+    swap(d, html);
   }
   private lastDetail = "";
+  private closeButton = () => `<button class="close" title="${esc(t("close"))}" aria-label="${esc(t("close"))}">✕</button>`;
 
   private pageTitle(): string {
     if (this.under?.startsWith("list:")) return { fleet: t("sessions"), systems: t("textMachines"), threats: t("textVulns"), routes: t("textSites"), lan: t("textLan"), log: t("textLog") }[this.tab];

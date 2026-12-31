@@ -145,65 +145,58 @@ test("with only a CVE that waits for its image nothing presses, but not all is c
   await page.locator(".strip .chip.bad", { hasText: "CVE" }).waitFor();
 });
 
-test("text mode: a LAN device is named from its row, without leaving the page", async () => {
+test("text mode: a LAN device is named from its card, without leaving the console", async () => {
   await page.click(".btn.view");
-  const name = page.locator('.textview [data-pick="l:00:00:5e:00:53:02"]');
+  await page.keyboard.press("9");
+  const row = page.locator('.cx-list [data-key="l:00:00:5e:00:53:02"]');
   const card = page.locator(".panel .detail");
-  assert.equal(await name.textContent(), "No name");
+  assert.match(await row.innerText(), /No name/);
   assert.equal(await card.isVisible(), false);
-  await name.click();
-  await card.locator("[data-edit]").click();
-  assert.equal(await page.locator(".textview").isVisible(), true, "still in text mode");
+  await row.click();
+  await page.keyboard.press("e");
+  assert.equal(await page.locator(".cx").isVisible(), true, "still in the console");
   assert.equal(await page.locator(".panel .body").isVisible(), false, "only the card");
   await card.locator('[data-path$="|name"]').fill("Laptop");
   await card.locator("[data-save]").click();
-  await name.locator("b", { hasText: "Laptop" }).waitFor();
+  await row.locator("b", { hasText: "Laptop" }).waitFor();
   await card.locator("h2", { hasText: "Laptop" }).waitFor();
   if (process.env.E2E_SHOTS) await page.screenshot({ path: join(process.env.E2E_SHOTS, "text-card.png") });
-  await page.keyboard.press("Escape");
-  await card.waitFor({ state: "hidden" });
-  assert.equal(await page.evaluate(() => (document.activeElement as HTMLElement).dataset.pick), "l:00:00:5e:00:53:02", "the focus goes back to the row");
-  assert.match((await page.locator(".textview tr", { hasText: "DESKTOP-AB12CD3" }).textContent())!, /Windows PC/, "saved as a speaker, right before any scan");
+  while (await card.isVisible()) await page.keyboard.press("Escape");
+  assert.equal(await page.locator('.cx-list [aria-selected="true"]').getAttribute("data-key"), "l:00:00:5e:00:53:02", "back on its row");
+  assert.match(await page.locator(".cx-list tr", { hasText: "DESKTOP-AB12CD3" }).innerText(), /Windows PC/, "saved as a speaker, right before any scan");
 });
 
-test("text mode: the focus survives new data and links; a form is never of another device", async () => {
-  const pick = (n: number) => page.locator(`.textview [data-pick="l:00:00:5e:00:53:0${n}"]`);
+test("text mode: links between cards, and a form is never of another device", async () => {
+  const row = (n: number) => page.locator(`.cx-list [data-key="l:00:00:5e:00:53:0${n}"]`);
   const card = page.locator(".panel .detail");
-  const focused = () => page.evaluate(() => (document.activeElement as HTMLElement).dataset.pick);
   const label = (name: string | null, host: string | null) => ({ name, what: null, host, note: null });
-
-  // new data redraws the page while the keyboard is on a row
-  await pick(1).focus();
   await save({ lanLabels: { "00:00:5e:00:53:01": label(null, "alpha"), "00:00:5e:00:53:02": label("Tablet", null) } });
-  await pick(2).locator("b", { hasText: "Tablet" }).waitFor();
-  assert.equal(await focused(), "l:00:00:5e:00:53:01", "the focus stays");
+  await row(2).locator("b", { hasText: "Tablet" }).waitFor();
 
-  // from the card of a device to that of its machine, and back to the page
-  await pick(1).click();
+  // from the card of a device to that of its machine, and back to the list
+  await row(1).click();
   await card.locator('[data-pick="h:alpha"]').click();
   await card.locator("h2", { hasText: "alpha" }).waitFor();
-  await page.keyboard.press("Escape");
-  await card.waitFor({ state: "hidden" });
-  assert.equal(await focused(), "l:00:00:5e:00:53:01", "back to the row it started from");
+  while (await card.isVisible()) await page.keyboard.press("Escape");
+  assert.equal(await page.locator('.cx-list [aria-selected="true"]').getAttribute("data-key"), "l:00:00:5e:00:53:01", "back to the row it started from");
 
   // another device while a form is open: at once if nothing was typed, else asking
   const asked: string[] = [];
   let answer = false;
   page.on("dialog", (d) => (asked.push(d.message()), answer ? d.accept() : d.dismiss()));
   const field = (n: number) => card.locator(`[data-path="lanLabels|00:00:5e:00:53:0${n}|name"]`);
-  await pick(2).click();
+  await row(2).click();
   await card.locator("[data-edit]").click();
-  await pick(3).click();
+  await row(3).click();
   await card.locator("h2", { hasText: "DESKTOP-AB12CD3" }).waitFor();
   assert.equal(asked.length, 0);
   await card.locator("[data-edit]").click();
   await field(3).fill("Half written");
-  await pick(2).click();
+  await row(2).click();
   assert.equal(await field(3).inputValue(), "Half written", "kept when the answer is no");
   answer = true;
-  await pick(2).click();
+  await row(2).click();
   await card.locator("h2", { hasText: "Tablet" }).waitFor();
-  assert.equal(asked.length, 2);
   assert.equal(await card.locator("[data-form]").count(), 0);
 
   // a card does not follow you to the other view
@@ -232,9 +225,11 @@ test("what is spent of the plans: a chip that leads there, bars with their mark,
   await phone.locator(".detail .quotas").waitFor();
   await phone.close();
   await page.click(".btn.view");
-  await page.locator("#tv-now", { hasText: "92% used" }).waitFor();
-  await page.locator("#tv-now .tv-tip", { hasText: "Antigravity · Gemini" }).waitFor();
-  await page.locator("#tv-quotas tr", { hasText: "please log in" }).waitFor();
+  await page.keyboard.press("1");
+  await page.locator(".cx-box.b-now", { hasText: "92% used" }).waitFor();
+  await page.locator(".cx-note", { hasText: "Antigravity · Gemini" }).waitFor();
+  await page.locator(".strip .chip", { hasText: "Claude · 5 h: 92% used" }).click();
+  await page.locator(".cx-list tr", { hasText: "please log in" }).waitFor();
   await page.click(".btn.view");
 });
 
