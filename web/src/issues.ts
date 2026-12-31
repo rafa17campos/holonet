@@ -1,8 +1,9 @@
 // What is wrong with a machine, in a few words and worst first.
 
+import { fixAction, fixUrgent, fixWaiting } from "../../shared/fix.ts";
 import type { Container, HoloState, HostState } from "../../shared/types.ts";
 import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
-import { count, t } from "./i18n.ts";
+import { fixCount, fixShort, t } from "./i18n.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { statusKey } from "./scene.ts";
 
@@ -16,7 +17,7 @@ const pct = (v: number) => `${Math.round(v * 100)} %`;
 export function containerIssues(c: Container): Issue[] {
   const out: Issue[] = [];
   if (c.status !== "running") out.push({ tone: "warn", text: t(statusKey(c.status)) });
-  if (c.vulns?.fixableCritical) out.push({ tone: "bad", text: count(c.vulns.fixableCritical, "critFix", "critFixN") });
+  if (fixAction(c)) out.push({ tone: fixUrgent(c) ? "bad" : "warn", text: fixShort(c) });
   if (c.update) out.push({ tone: "upd", text: `▲ ${c.update.tag === "digest" ? t("digest") : c.update.tag}` });
   return out;
 }
@@ -39,8 +40,12 @@ export function hostIssues(h: HostState, st: HoloState): Issue[] {
   for (const a of firing("warning")) add("warn", a.name);
   for (const i of st.health) if (i.host === h.id && i.level !== "ok") add(i.level, `${healthKind(i)}: ${healthText(i)}`);
   for (const f of fillingUp(st)) if (f.host === h.id) add("warn", t("diskSoon").replace("{d}", String(f.days)));
-  const cves = h.containers.reduce((n, c) => n + (c.vulns?.fixableCritical ?? 0), 0);
-  if (cves) add("bad", count(cves, "critFix", "critFixN"));
+  const now = fixCount(h.containers.filter(fixUrgent));
+  if (now) add("bad", now);
+  for (const [action, why] of [["wait", "fixWaitShort"], ["snoozed", "fixSnoozedShort"]] as const) {
+    const later = fixCount(h.containers.filter((c) => fixWaiting(c) && fixAction(c) === action));
+    if (later) add("warn", `${later} · ${t(why)}`);
+  }
   const updates = h.containers.filter((c) => c.update).length;
   if (updates) add("upd", `▲ ${updates}`);
   return out;

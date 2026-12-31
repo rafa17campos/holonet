@@ -11,7 +11,7 @@ type Row = [visual: string, text: string];
 const canvasImg = (c: HTMLCanvasElement, scale: number) =>
   `<img class="px" src="${c.toDataURL()}" width="${Math.round(c.width * scale)}" height="${Math.round(c.height * scale)}" alt="">`;
 const img = (name: SpriteName, variant: Variant = "normal", scale = 3) => canvasImg(sprite(name, variant), scale);
-/** A sprite with its blinking red outline under it, as fixable criticals are drawn. */
+/** A sprite with its blinking red outline under it, as criticals to deal with are drawn. */
 const critImg = (name: SpriteName, scale = 3) => {
   const outline = sprite(name, "crit");
   const body = sprite(name);
@@ -100,7 +100,8 @@ function text() {
       marks: "Marcas en los droides",
       markRows: [
         [swatch("background:rgba(127,227,255,.15);border-left:3px solid #7fe3ff"), "<b>Ficha</b>: tiene algo pendiente y dice qué. Los que están bien van en formación, por tipo."],
-        [critImg("protocol"), "Contorno rojo parpadeante: <b>CVE crítico con arreglo</b>. Es algo que puedes hacer."],
+        [critImg("protocol"), "Contorno rojo parpadeante: <b>CVE por atender</b>. Es crítico y hay imagen nueva o la construyes tú, o se está explotando ya (KEV)."],
+        [swatch("background:rgba(255,176,46,.15);border-left:3px solid #ffb02e"), "Ficha ámbar con CVE crítico: el parche existe, pero <b>aún no hay imagen</b> que lo traiga (o has aplazado su actualización). Toca esperar."],
         [swatch("background:#ff8a80;width:10px;height:10px"), "Cuadrado rosa: CVE crítico <b>sin arreglo</b> todavía. Toca esperar."],
         [`<span class="tri"></span>`, "Hay una actualización de la imagen (WUD)."],
         [img("protocol", "grey"), "Descolorido, con su estado: parado. El nombre en azul con ⚙: trabajando."],
@@ -120,7 +121,7 @@ function text() {
       ] as Row[],
       threats: "Amenazas",
       threatRows: [
-        [img("sithFighter", "normal", 3), "<b>Caza Sith</b>: ataca al contenedor que tiene un CVE crítico con arreglo."],
+        [img("sithFighter", "normal", 3), "<b>Caza Sith</b>: ataca al contenedor que tiene un CVE por atender."],
         [img("sithLord"), "<b>Lord Sith</b>: alertas <b>críticas</b> de Grafana disparadas en ese host (×N si son varias). En rojo en el panel."],
         [img("sithInquisitor"), "<b>Inquisidor</b>: <b>avisos</b> (warning) disparados en ese host. En naranja en el panel. Las alertas info solo salen en la lista."],
         [img("sithFighter", "normal", 3), "<b>Nave Sith a la deriva</b>, junto a la puerta: alertas que no son de ninguna máquina."],
@@ -171,7 +172,8 @@ function text() {
       marks: "Marks on droids",
       markRows: [
         [swatch("background:rgba(127,227,255,.15);border-left:3px solid #7fe3ff"), "<b>Card</b>: something is pending, and it says what. The healthy ones stand in formation, by type."],
-        [critImg("protocol"), "Blinking red outline: <b>fixable critical</b> CVE. Something you can act on."],
+        [critImg("protocol"), "Blinking red outline: a <b>CVE to deal with</b>. It is critical and there is a newer image or you build it yourself, or it is already being exploited (KEV)."],
+        [swatch("background:rgba(255,176,46,.15);border-left:3px solid #ffb02e"), "Amber card with a critical CVE: the patch exists, but <b>no image has it yet</b> (or you put off its update). Wait."],
         [swatch("background:#ff8a80;width:10px;height:10px"), "Pink square: critical CVE with <b>no fix</b> yet. Wait."],
         [`<span class="tri"></span>`, "An image update is available (WUD)."],
         [img("protocol", "grey"), "Washed out, with its status: stopped. Blue name with ⚙: working."],
@@ -191,7 +193,7 @@ function text() {
       ] as Row[],
       threats: "Threats",
       threatRows: [
-        [img("sithFighter", "normal", 3), "<b>Sith fighter</b>: attacks the container that has a fixable critical CVE."],
+        [img("sithFighter", "normal", 3), "<b>Sith fighter</b>: attacks the container that has a CVE to deal with."],
         [img("sithLord"), "<b>Sith lord</b>: <b>critical</b> Grafana alerts firing on that host (×N when several). Red in the panel."],
         [img("sithInquisitor"), "<b>Inquisitor</b>: <b>warnings</b> firing on that host. Orange in the panel. Info alerts only show in the list."],
         [img("sithFighter", "normal", 3), "<b>Sith ship adrift</b> by the gate: alerts that belong to no machine."],

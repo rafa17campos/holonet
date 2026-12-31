@@ -3,11 +3,12 @@
 // panel's own cards and lists, see Panel.showPage).
 
 import { waitingPulls } from "../../shared/pulls.ts";
+import { fixAction, fixUrgent, fixWaiting } from "../../shared/fix.ts";
 import type { Alert, HoloState, Session } from "../../shared/types.ts";
 import type { Digest } from "../../shared/digest.ts";
 import { esc } from "./editor.ts";
 import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
-import { ago, count, severityText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
+import { ago, count, fixCount, fixText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
 import { hostIssues } from "./issues.ts";
 import { lowQuotaTexts, nextJobText, quotasHtml } from "./quotas.ts";
 import { pullLink, pullNotes, pullsHtml, worktreesHtml } from "./repos.ts";
@@ -106,7 +107,7 @@ export class PocketView {
     const badge: Partial<Record<PocketTab, [number, string]>> = u
       ? {
           sessions: [u.waiting.length, "gold"],
-          alerts: [pressing(u), u.down.length + u.sites.length + u.critical.length + u.tunnels.length + u.fixable.length ? "bad" : "warn"],
+          alerts: [pressing(u) + u.fixLater.length, u.down.length + u.sites.length + u.critical.length + u.tunnels.length + u.fixable.length ? "bad" : "warn"],
         }
       : {};
     const name: Record<PocketTab, string> = { home: t("pkHome"), sessions: t("sessions"), alerts: t("pkAlerts"), map: t("viewMap") };
@@ -209,12 +210,12 @@ export class PocketView {
     const u = urgent(st);
     const all = st.hosts.flatMap((h) => h.containers);
     const fixable = [...u.fixable].sort((a, b) => b.vulns!.fixableCritical - a.vulns!.fixableCritical);
-    const unfixable = all.filter((c) => c.vulns?.critical && !c.vulns.fixableCritical).length;
+    const unfixable = all.filter((c) => c.vulns?.critical && !fixAction(c)).length;
     const updates = all.filter((c) => c.update);
     const pending = st.hosts.flatMap((h) => h.alerts).filter((a) => !firing(a) || a.level === "info");
     const section = (title: string, tone: string, rows: string[]) => (rows.length ? `<h3 class="${tone}">${esc(title)} · ${rows.length}</h3><ul class="list">${rows.join("")}</ul>` : "");
     const row = (pick: string, dot: string, title: string, sub: string) => `<li class="row" data-pick="${esc(pick)}" tabindex="0" role="button"><i class="state ${dot}"></i><div class="grow"><strong>${esc(title)}</strong><small>${esc(sub)}</small></div></li>`;
-    const calm = !pressing(u);
+    const calm = !pressing(u) && !u.fixLater.length;
     return `${p.digestData ? digestCard(p.digestData) : ""}
       ${calm ? `<p class="pk-calm">✓ ${esc(t("allClear"))}</p>` : ""}
       ${section(t("dgOutages"), "bad-text", [...u.down.map((h) => row(`h:${h.id}`, "crit", h.id, t("down"))), ...u.sites.map((r) => row(`r:${r.url}`, "crit", shortUrl(r.url), t("routeDown"))), ...u.tunnels.map((h) => row(`h:${h.id}`, "crit", h.id, `${t("tunnel")} ×0`))])}
@@ -227,7 +228,8 @@ export class PocketView {
       ${section(t("disk"), "warn-text", u.filling.map((f) => row(`h:${f.host}`, "high", f.host, `${t("diskSoon").replace("{d}", String(f.days))} · ${f.mount}`)))}
       ${snoozedHtml(st.snoozed)}
       ${p.healthHtml(st.health)}
-      ${section(t("textVulns"), "bad-text", fixable.map((c) => row(`c:${c.host}/${c.name}`, "crit", c.name, `${c.host} · ${severityText({ ...c.vulns!, high: 0, medium: 0, low: 0 })}`)))}
+      ${section(t("textVulns"), "bad-text", fixable.map((c) => row(`c:${c.host}/${c.name}`, "crit", c.name, `${c.host} · ${fixCount([c])} · ${fixText(c)}`)))}
+      ${section(t("fixWaitTitle"), "warn-text", u.fixLater.map((c) => row(`c:${c.host}/${c.name}`, "high", c.name, `${c.host} · ${fixCount([c])} · ${fixText(c)}`)))}
       ${unfixable ? `<p class="pk-rest" data-page="list:threats" tabindex="0" role="button">${esc(t("pkUnfixable").replace("{n}", String(unfixable)))} ›</p>` : ""}
       ${updates.length ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${p.taskButton(updatesTask(updates), { kind: "updates" })}<ul class="list">${updates.map((c) => row(`c:${c.host}/${c.name}`, "upd", c.name, `${c.host} · ${c.tag} → ${c.update!.tag} · ${updateKind(c.update!.kind)}`)).join("")}</ul>` : ""}`;
   }
@@ -243,7 +245,8 @@ function urgent(st: HoloState) {
     down,
     quiet: st.hosts.filter((h) => h.tunnelStale !== null),
     failing: failingSources(st),
-    fixable: st.hosts.flatMap((h) => h.containers).filter((c) => c.vulns?.fixableCritical),
+    fixable: st.hosts.flatMap((h) => h.containers).filter(fixUrgent),
+    fixLater: st.hosts.flatMap((h) => h.containers).filter(fixWaiting),
     tunnels: st.hosts.filter((h) => h.tunnelConnections === 0),
     silent: st.hosts.filter((h) => h.up !== false && h.containersStale !== null),
     sites: st.routes.filter((r) => r.ok === false && !r.blocked),

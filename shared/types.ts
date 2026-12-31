@@ -19,6 +19,8 @@ export interface Vulns {
   low: number;
   fixableCritical: number;
   fixableHigh: number;
+  /** Of any severity, in CISA's catalogue of exploited vulnerabilities. */
+  exploited?: number;
 }
 
 export interface Container {
@@ -31,6 +33,10 @@ export interface Container {
   stack: string | null;
   update: { tag: string; kind: string } | null;
   vulns: Vulns | null;
+  /** Its image was built on the machine: no registry has it, so no update will ever show up. */
+  built?: boolean;
+  /** `update` is null because somebody put it off, not because there is none. */
+  updateSnoozed?: boolean;
   /** A host process checked over HTTP rather than a Docker container. */
   process?: boolean;
   busy?: boolean;

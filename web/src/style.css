@@ -138,6 +138,7 @@ small.warn, .warn { color: var(--gold) !important; white-space: normal !importan
 .bad-text { color: #ff8a80 !important; }
 .warn-text { color: var(--warn) !important; }
 .sev-text { color: #ff8a80 !important; }
+.row small.wrap { white-space: normal; }
 .kind { font-size: 10px; padding: 0 5px; border: 1px solid currentColor; color: var(--muted); flex: none; }
 .kind.k-major { color: #ff8a80; }
 .kind.k-minor { color: var(--warn); }
@@ -159,10 +160,9 @@ h4 { margin: 8px 0 2px; font-size: 11px; color: var(--holo-dim); font-weight: 60
 .log li.link:hover { background: rgba(127, 227, 255, 0.06); }
 .card.down { border-color: var(--bad); background: rgba(239, 59, 48, 0.08); }
 .sev { display: inline-flex; gap: 4px; align-items: center; font-size: 11px; }
-.sev b { padding: 0 4px; }
-.sev .c { background: rgba(239, 59, 48, 0.25); color: #ff8a80; }
-.sev .h { background: rgba(255, 176, 46, 0.2); color: var(--warn); }
-.sev em { color: var(--muted); font-style: normal; }
+.sev.c, .sev.h { padding: 0 5px; }
+.sev.c { background: rgba(239, 59, 48, 0.25); color: #ff8a80; }
+.sev.h { background: rgba(255, 176, 46, 0.2); color: var(--warn); }
 
 .cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .card { border: 1px solid var(--line); padding: 8px 10px; cursor: pointer; background: rgba(127, 227, 255, 0.03); }

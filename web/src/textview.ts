@@ -2,8 +2,9 @@
 // map: first what needs doing, then each area as a short table.
 
 import { waitingPulls } from "../../shared/pulls.ts";
+import { fixAction, fixUrgent } from "../../shared/fix.ts";
 import type { Alert, Container, HoloEvent, HoloState, LanDevice, Session } from "../../shared/types.ts";
-import { ago, duration, getLang, severityText, t, tEvent, tHostRole, tLevel, tSessionState, tWhat, updateKind } from "./i18n.ts";
+import { ago, duration, getLang, fixText, t, tEvent, tHostRole, tLevel, tSessionState, tWhat, updateKind, worstText } from "./i18n.ts";
 import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
 import { failingSources, sourceName } from "./sources.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
@@ -155,7 +156,7 @@ export class TextView {
     if (stopped.length) {
       item("warn", `<b>${stopped.length} ${esc(t("stoppedShort"))}</b>: ${stopped.map((c) => `${esc(c.name)} <span class="tv-dim">(${esc(c.host)}, ${esc(t(statusKey(c.status)))})</span>`).join(", ")}`);
     }
-    const fixable = st.hosts.flatMap((h) => h.containers).filter((c) => (c.vulns?.fixableCritical ?? 0) > 0);
+    const fixable = st.hosts.flatMap((h) => h.containers).filter(fixUrgent);
     if (fixable.length) {
       item("bad", `<b>${fixable.length} ${esc(t("fixableCves"))}</b>: ${fixable.map((c) => `${esc(c.name)} <span class="tv-dim">(${esc(c.host)})</span>`).join(", ")} · <a href="#tv-vulns" data-sec="vulns">${esc(t("seeAll"))}</a>`);
     }
@@ -259,13 +260,13 @@ export class TextView {
   private vulns(st: HoloState): string {
     const list = st.hosts
       .flatMap((h) => h.containers)
-      .filter((c) => (c.vulns?.critical ?? 0) > 0)
-      .sort((a, b) => b.vulns!.fixableCritical - a.vulns!.fixableCritical || b.vulns!.critical - a.vulns!.critical);
+      .filter((c) => (c.vulns?.critical ?? 0) > 0 || fixAction(c))
+      .sort((a, b) => Number(fixUrgent(b)) - Number(fixUrgent(a)) || b.vulns!.fixableCritical - a.vulns!.fixableCritical || b.vulns!.critical - a.vulns!.critical);
     if (!list.length) return "";
     return this.table(
       [t("colName"), t("colHost"), t("image"), t("vulns")],
-      list.map((c) => [`<b>${esc(c.name)}</b>`, esc(c.host), `<code>${esc(c.image)}:${esc(c.tag)}</code>`, `<span class="${c.vulns!.fixableCritical ? "tv-bad" : ""}">${esc(severityText({ ...c.vulns!, medium: 0, low: 0 }))}</span>`]),
-      (i) => (list[i].vulns!.fixableCritical ? "" : "tv-off"),
+      list.map((c) => [`<b>${esc(c.name)}</b>`, esc(c.host), `<code>${esc(c.image)}:${esc(c.tag)}</code>`, `<span class="${fixUrgent(c) ? "tv-bad" : fixAction(c) ? "tv-warn" : ""}">${esc(worstText(c))}${fixAction(c) ? `<div class="tv-small">${esc(fixText(c))}</div>` : ""}</span>`]),
+      (i) => (fixAction(list[i]) ? "" : "tv-off"),
     );
   }
 

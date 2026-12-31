@@ -71,8 +71,22 @@ export const QUERIES = {
   wud: "wud_containers",
   vulns: "vulnwatch_deployment_vulnerabilities",
   fixable: "vulnwatch_deployment_vulnerabilities_fixable",
+  exploited: "vulnwatch_deployment_vulnerabilities_kev",
 } as const;
 type QueryName = keyof typeof QUERIES;
+
+/**
+ * Whether WUD's labels tell of an image built on the machine. Docker gives a
+ * pulled image the digest its registry has for it, and a built one none... with
+ * the classic store. The containerd store gives every image one, its own id:
+ * there it takes a plain name, a tag that is no version (WUD says nothing of an
+ * image already on its newest version) and nothing found in the registry.
+ */
+export function builtHere(m: Record<string, string>): boolean {
+  if (m.image_digest_repo === "undefined") return true;
+  return Boolean(m.image_id) && m.image_digest_repo === m.image_id
+    && (m.image_name ?? "").startsWith("library/") && m.image_tag_semver === "false" && m.result_digest === "undefined";
+}
 
 /**
  * Reads every host from Prometheus. Each query stands alone: when one fails,
@@ -94,7 +108,7 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
   });
   if (failed.includes("up")) throw (settled[names.indexOf("up")] as PromiseRejectedResult).reason;
   const lost = (...q: QueryName[]) => q.some((n) => failed.includes(n));
-  const { up, cpu, mem, disk, diskByMount, uptime, winCpu, winMemFree, winMemTotal, winDisk, winBoot, gpuLoad, gpuTemp, tunnels, wud, vulns, fixable } = r;
+  const { up, cpu, mem, disk, diskByMount, uptime, winCpu, winMemFree, winMemTotal, winDisk, winBoot, gpuLoad, gpuTemp, tunnels, wud, vulns, fixable, exploited } = r;
 
   const upByJob = byLabel(up, "job");
   const cpuByJob = byLabel(cpu, "job");
@@ -135,6 +149,10 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
     if (s.metric.severity === "HIGH") v.fixableHigh = num(s);
     vulnIndex.set(vulnKey(s), v);
   }
+  for (const s of exploited) {
+    const v = vulnIndex.get(vulnKey(s));
+    if (v && num(s) > 0) v.exploited = num(s);
+  }
 
   const containersByHost = new Map<string, Container[]>();
   for (const s of wud) {
@@ -158,6 +176,7 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
         ? { tag: candidate && candidate !== current ? candidate : "digest", kind: undef(m.update_kind_semver_diff) ?? undef(m.update_kind_kind) ?? "unknown" }
         : null,
       vulns: vulnIndex.get(`${host}/${name}`) ?? null,
+      ...(builtHere(m) ? { built: true } : {}),
       ...(undef(m.image_id) ? { imageId: m.image_id.replace(/^sha256:/, "").slice(0, 16) } : {}),
     };
     const list = containersByHost.get(host) ?? [];
@@ -216,8 +235,12 @@ export async function collectInfra(prev: HostState[] = []): Promise<{ hosts: Hos
         // Keep the old Docker containers, with the fresh host processes.
         const fresh = containers.filter((c) => c.process);
         containers = [...old.containers.filter((c) => !c.process), ...fresh].sort((a, b) => a.name.localeCompare(b.name));
-      } else if (lost("vulns", "fixable")) {
-        containers = containers.map((c) => ({ ...c, vulns: old.containers.find((o) => o.name === c.name)?.vulns ?? c.vulns }));
+      } else if (lost("vulns", "fixable", "exploited")) {
+        // half of the numbers would tell something else: all of them as they were
+        containers = containers.map((c) => {
+          const was = old.containers.find((o) => o.name === c.name);
+          return was ? { ...c, vulns: was.vulns } : c;
+        });
       }
       if (h.nodeJob ? lost("cpu") : lost("winCpu")) cpuV = old.cpu;
       if (h.nodeJob ? lost("mem") : lost("winMemFree", "winMemTotal")) memV = old.mem;

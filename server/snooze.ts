@@ -47,7 +47,7 @@ export function withSnoozes(hosts: HostState[], strayAlerts: Alert[], held: Map<
       const s = c.update ? held.get(updateKey(c)) : undefined;
       if (!c.update || !updateHeld(s, c.update.tag, now)) return c;
       add(s, { kind: "update", host: c.host, subject: c.name, detail: c.update.tag });
-      return { ...c, update: null };
+      return { ...c, update: null, updateSnoozed: true };
     }),
   }));
   return { hosts: out, strayAlerts: strayAlerts.filter(awake), snoozed };
