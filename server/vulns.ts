@@ -18,6 +18,7 @@ interface ReportFinding {
   fixed: string;
   severity: string;
   kev?: unknown;
+  title?: unknown;
   statement?: { "@id": string; status: string; justification?: string; impact_statement?: string; timestamp?: string; scope?: string; supplier?: string };
 }
 
@@ -108,6 +109,7 @@ const finding = (f: ReportFinding): VulnFinding => ({
   fixed: String(f.fixed ?? ""),
   severity: String(f.severity ?? ""),
   ...(f.kev ? { kev: true } : {}),
+  ...(typeof f.title === "string" && f.title ? { title: f.title.slice(0, 300) } : {}),
 });
 
 const isMain = (f: ReportFinding) => f.severity === "CRITICAL" || f.severity === "HIGH";

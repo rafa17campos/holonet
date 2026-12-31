@@ -397,6 +397,8 @@ export interface VulnFinding {
   severity: "CRITICAL" | "HIGH" | string;
   /** In CISA's Known Exploited Vulnerabilities catalog: exploited in the wild. */
   kev?: boolean;
+  /** What the flaw is, in one line and in English; missing with an older vulnwatch. */
+  title?: string;
 }
 
 /** An OpenVEX statement that marks a finding not applicable. */

@@ -36,6 +36,9 @@ async function send(method: "POST" | "DELETE", body: unknown): Promise<VulnDetai
 /** CISA lists the CVE as exploited in the wild. */
 const kevBadge = (f: VulnFinding) => (f.kev ? `<b class="kev" title="${esc(t("vulnKevTitle"))}">KEV</b>` : "");
 
+/** What the flaw is, as the advisory puts it: always in English. */
+const titleHtml = (f: VulnFinding) => (f.title ? `<span class="what" lang="en">${esc(f.title)}</span>` : "");
+
 export class VulnView {
   private cache = new Map<string, Entry>();
   /** The finding whose "not applicable" form is open. */
@@ -110,7 +113,7 @@ export class VulnView {
     const fix = f.fixed ? `${esc(f.installed)} → <b>${esc(f.fixed)}</b>` : `${esc(f.installed)} · <span class="dim">${esc(t("vulnNoFix"))}</span>`;
     const open = this.isOpen(container, f);
     return `<li class="vuln"><div class="vrow"><span><a href="${link(f.id)}" target="_blank" rel="noreferrer">${esc(f.id)}</a>
-        <code>${esc(f.pkg)}</code>${kevBadge(f)}<small>${fix}</small></span>
+        <code>${esc(f.pkg)}</code>${kevBadge(f)}${titleHtml(f)}<small>${fix}</small></span>
         ${canMark && !open ? `<button class="btn small" data-vex-open="${esc(findingKey(f))}">${esc(t("vulnMark"))}</button>` : ""}</div>
       ${open ? this.formHtml() : ""}</li>`;
   }
@@ -133,7 +136,7 @@ export class VulnView {
     const why = s.justification ? tJustification(s.justification) : s.status;
     const scope = s.scope === "package" ? t("vulnScopePackage") : t("vulnScopeImage");
     return `<li class="vuln na"><div class="vrow"><span><a href="${link(f.id)}" target="_blank" rel="noreferrer">${esc(f.id)}</a>
-        <code>${esc(f.pkg)}</code><b class="sev ${f.severity === "CRITICAL" ? "c" : "h"}">${esc((f.severity || "?").charAt(0))}</b>${kevBadge(f)}
+        <code>${esc(f.pkg)}</code><b class="sev ${f.severity === "CRITICAL" ? "c" : "h"}">${esc((f.severity || "?").charAt(0))}</b>${kevBadge(f)}${titleHtml(f)}
         <small>${esc(why)} · ${esc(scope)}${s.author ? ` · ${esc(s.author)}` : ""}${s.timestamp ? ` · ${esc(ago(Date.parse(s.timestamp)))}` : ""}${s.impactStatement ? ` — ${esc(s.impactStatement)}` : ""}</small></span>
         ${canMark ? `<button class="btn small" data-vex-undo="${esc(s.id)}">${esc(t("vulnUndo"))}</button>` : ""}</div></li>`;
   }
