@@ -39,7 +39,7 @@ type LogFilter = "all" | LogGroup;
 
 const TABS: Tab[] = ["fleet", "systems", "threats", "routes", "lan", "log"];
 /** Where the strip leads for each source: the tab that shows its data. */
-const SOURCE_TAB: Record<SourceKey, Tab> = { prometheus: "systems", grafana: "threats", sessions: "fleet", routes: "routes", lan: "lan", github: "fleet", quotas: "fleet" };
+const SOURCE_TAB: Record<SourceKey, Tab> = { prometheus: "systems", grafana: "threats", sessions: "fleet", routes: "routes", lan: "lan", github: "fleet", quotas: "fleet", launcher: "fleet" };
 /** The tab of the panel that has what each list of the console does. */
 const VIEW_TAB: Record<ViewId, Tab> = {
   home: "fleet", sessions: "fleet", containers: "systems", machines: "systems", alerts: "threats", cves: "threats", updates: "systems", sites: "routes",

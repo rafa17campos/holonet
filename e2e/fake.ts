@@ -100,7 +100,7 @@ export const full = (): HoloState => ({
   ],
   sources: {
     prometheus: answered, grafana: answered, sessions: answered, routes: answered, lan: answered,
-    github: { ok: false, error: "HTTP 401", at: now - HOUR }, quotas: { ok: true, error: null, at: null, off: true },
+    github: { ok: false, error: "HTTP 401", at: now - HOUR }, quotas: { ok: true, error: null, at: null, off: true }, launcher: answered,
   },
 });
 

@@ -11,7 +11,7 @@ import { makePatch, stableKey } from "./patch.ts";
 import { applyHook, loadHookSessions } from "./sessions.ts";
 import { loadSettings, movesToken, saveSettings, settings, validateSettings } from "./settings.ts";
 import { notify } from "./telegram.ts";
-import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, viaGithub, refreshLan, refreshPlans, refreshRoutes, refreshSessions, restartPrometheus, restoreHealth, snapshot, snoozeNow } from "./state.ts";
+import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, viaGithub, refreshLan, refreshLauncher, refreshPlans, refreshRoutes, refreshSessions, restartPrometheus, restoreHealth, snapshot, snoozeNow } from "./state.ts";
 import { refreshPrs, refreshPulls } from "./github.ts";
 import { closeJob, jobs, launch, resumeJobs, settleJobs } from "./jobs.ts";
 import { mergePull, mergeState, resumeMerges, settleMerges } from "./merge.ts";
@@ -580,6 +580,7 @@ loop(() => viaGithub("pulls", refreshPulls), CONFIG.pullsRefreshMs, 4_000);
 loop(refreshWorktrees, CONFIG.worktreesRefreshMs, 20_000);
 loop(settleMerges, CONFIG.settleMs);
 loop(settleJobs, CONFIG.settleMs);
+loop(refreshLauncher, CONFIG.refreshMs);
 loop(refreshPlans, CONFIG.quotasRefreshMs, 6_000);
 loadLan();
 // the scan is gentle but not free: let the rest settle first

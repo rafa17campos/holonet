@@ -21,15 +21,15 @@ const PATIENCE_MS = 12 * 60_000;
 /** "codex: not logged in", for each tool with nothing recent to show. */
 export const silentTools = (list: Quota[], now: number): string[] => list.filter((q) => q.error && now - (q.at ?? -Infinity) > PATIENCE_MS).map((q) => `${q.tool}: ${q.error}`);
 
-/** Which tools do not answer; null when there is nobody to ask. Throws if there is a launcher and it does not answer. */
+/** Which tools do not answer; null when there is nobody to ask. Throws if the launcher does not answer. */
 export async function refreshQuotas(): Promise<string[] | null> {
-  if (!launcherReady() && !launcherDown()) {
-    known = [];
-    return null;
+  const now = Date.now();
+  if (!launcherReady()) {
+    // stopped: the last numbers stay. That it is stopped is for its own source to say
+    known = launcherDown() ? known.map((q) => ({ ...q, error: "the launcher is not running" })) : [];
+    return known.length ? silentTools(known, now) : null;
   }
   try {
-    if (launcherDown()) throw new Error("the launcher is not running");
-    const now = Date.now();
     known = mergeQuotas(known, (await ask("/quotas")).quotas as FoundQuota[], now);
     return known.length ? silentTools(known, now) : null;
   } catch (err) {

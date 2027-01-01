@@ -594,7 +594,7 @@ export interface SourceStatus {
   off?: boolean;
 }
 
-export type SourceKey = "prometheus" | "grafana" | "sessions" | "routes" | "lan" | "github" | "quotas";
+export type SourceKey = "prometheus" | "grafana" | "sessions" | "routes" | "lan" | "github" | "quotas" | "launcher";
 
 export interface HoloState {
   generatedAt: number;

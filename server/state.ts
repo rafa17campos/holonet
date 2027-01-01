@@ -17,6 +17,7 @@ import { settings } from "./settings.ts";
 import { collectHealth, forgetHealth, healthFailed, loadHealth } from "./health.ts";
 import { forgetTrends, trendsFailed } from "./trends.ts";
 import { githubOn, openPulls, withPrStates } from "./github.ts";
+import { OLDER, honoursDeadlines, launcherDown, launcherReady } from "./launcher.ts";
 import { noteImages } from "./images.ts";
 import { dropSpent, snooze, snoozes, withSnoozes } from "./snooze.ts";
 import { quotaList, refreshQuotas } from "./quotas.ts";
@@ -51,6 +52,7 @@ const sources: HoloState["sources"] = {
   lan: { ok: false, error: "not yet", at: null },
   github: { ok: false, error: "not yet", at: null },
   quotas: { ok: false, error: "not yet", at: null },
+  launcher: { ok: false, error: "not yet", at: null },
 };
 const off = (): SourceStatus => ({ ok: true, error: null, at: null, off: true });
 let primed = { infra: false, routes: false, sessions: false, alerts: false };
@@ -321,6 +323,17 @@ export async function viaGithub(part: string, ask: () => Promise<void>): Promise
   }
   const [error] = githubErrors.values();
   sources.github = error ? fail(error, sources.github) : ok();
+}
+
+/** The program on the host: stopped is not the same as never set up. */
+export async function refreshLauncher(): Promise<void> {
+  try {
+    if (launcherReady()) sources.launcher = (await honoursDeadlines()) ? ok() : partial(OLDER);
+    else if (launcherDown()) throw new Error("the launcher is not running");
+    else sources.launcher = off();
+  } catch (err) {
+    sources.launcher = fail(err, sources.launcher);
+  }
 }
 
 /** What is left of the plans of the AI tools. */

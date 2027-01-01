@@ -4,7 +4,7 @@ import type { HoloState, SourceKey } from "../../shared/types.ts";
 import { t } from "./i18n.ts";
 
 /** A source counts as stale after this long without a good answer. */
-const STALE_AFTER: Record<SourceKey, number> = { prometheus: 90_000, grafana: 90_000, sessions: 30_000, routes: 400_000, lan: 40 * 60_000, github: 300_000, quotas: 15 * 60_000 };
+const STALE_AFTER: Record<SourceKey, number> = { prometheus: 90_000, grafana: 90_000, sessions: 30_000, routes: 400_000, lan: 40 * 60_000, github: 300_000, quotas: 15 * 60_000, launcher: 90_000 };
 
 export function sourceStale(st: HoloState, k: SourceKey): boolean {
   const s = st.sources[k];
@@ -25,9 +25,9 @@ export const failingSources = (st: HoloState) => sourcesOn(st).filter((k) => sou
 /** Everything has been asked at least once: before that, no news is not good news. */
 export const allAsked = (st: HoloState) => sourcesOn(st).every((k) => !unasked(st, k));
 
-export const sourceName = (k: SourceKey) => ({ prometheus: "Prometheus", grafana: "Grafana", sessions: t("sessions"), routes: t("textSites"), lan: "LAN", github: "GitHub", quotas: t("srcQuotas") })[k];
+export const sourceName = (k: SourceKey) => ({ prometheus: "Prometheus", grafana: "Grafana", sessions: t("sessions"), routes: t("textSites"), lan: "LAN", github: "GitHub", quotas: t("srcQuotas"), launcher: t("srcLauncher") })[k];
 /** For the row of little badges. */
 export const sourceShort = (k: SourceKey) =>
-  t(({ prometheus: "srcPrometheus", grafana: "srcGrafana", sessions: "srcSessions", routes: "srcRoutes", lan: "srcLan", github: "srcGithub", quotas: "srcQuotas" } as const)[k]);
+  t(({ prometheus: "srcPrometheus", grafana: "srcGrafana", sessions: "srcSessions", routes: "srcRoutes", lan: "srcLan", github: "srcGithub", quotas: "srcQuotas", launcher: "srcLauncher" } as const)[k]);
 export const sourceNote = (k: SourceKey) =>
-  t(({ prometheus: "srcStalePrometheus", grafana: "srcStaleGrafana", sessions: "srcStaleSessions", routes: "srcStaleRoutes", lan: "srcStaleLan", github: "srcStaleGithub", quotas: "srcStaleQuotas" } as const)[k]);
+  t(({ prometheus: "srcStalePrometheus", grafana: "srcStaleGrafana", sessions: "srcStaleSessions", routes: "srcStaleRoutes", lan: "srcStaleLan", github: "srcStaleGithub", quotas: "srcStaleQuotas", launcher: "srcStaleLauncher" } as const)[k]);

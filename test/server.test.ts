@@ -151,6 +151,7 @@ const state = (over: Partial<HoloState> = {}): HoloState => ({
     lan: { ok: true, error: null, at: 1 },
     github: { ok: true, error: null, at: null, off: true },
     quotas: { ok: true, error: null, at: null, off: true },
+    launcher: { ok: true, error: null, at: null, off: true },
   },
   ...over,
 });

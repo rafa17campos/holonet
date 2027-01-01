@@ -324,6 +324,10 @@ What keeps it in bounds:
   long is *not known yet* until holonet finds its session in the launcher's list, or
   sees that there is none. After an hour without an answer it stays unknown.
 
+A launcher that is set up but stopped, or older than holonet, is one of the data
+sources that do not answer. If you no longer use it, take `HOLONET_LAUNCHER_HOST_DIR`
+out of holonet's `.env`.
+
 The templates are in `launcher/templates` (`alert`, `container` and `updates`,
 in `es` and `en`). To change them, copy the ones you want to a folder of yours,
 set `LAUNCHER_TEMPLATES` to it, and keep `{{facts}}` where the facts go. What
@@ -406,9 +410,7 @@ prompt: it uses none of the quota, and holonet never sees a credential. The
 interfaces are not documented (`get_usage` of Claude Code, `account/rateLimits/read`
 of Codex's app server, `agy usage --json`), so an update may break one: its row
 then says it is not answering and from when the last numbers are, and there is
-a chip if it goes on for more than a few minutes. A launcher that is set up but
-stopped is told the same way; if you no longer use it, take
-`HOLONET_LAUNCHER_HOST_DIR` out of holonet's `.env`.
+a chip if it goes on for more than a few minutes.
 
 ## CVEs and "not applicable"
 
