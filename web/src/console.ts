@@ -29,8 +29,10 @@ type Theme = (typeof THEMES)[number];
 const STORE = "holonet.console";
 const HISTORY = "holonet.console.history";
 const BOXES: Box[] = ["now", "machines", "sessions", "quotas", "log"];
+/** Where the cursor starts: the quotas are on top to be seen, what is opened are the sessions. */
+const firstList = (tab: TabId): ViewId | null => (tab === "ai" ? "sessions" : null);
 /** The digit of each entry of the menu: the first ten have one. */
-const digit = (i: number) => (i < 9 ? String(i + 1) : i === 9 ? "0" : "");
+const digit = (i: number) => (i < 0 ? "" : i < 9 ? String(i + 1) : i === 9 ? "0" : "");
 
 interface Place {
   /** Key of the row under the cursor, and where it was, should it go away. */
@@ -98,6 +100,8 @@ export class Console {
   private picked = 0;
   private history: string[] = load(HISTORY, []);
   private past = -1;
+  /** The list the cursor was in when the filter began to be typed. */
+  private filteredFrom: ViewId | null = null;
   private flashTimer = 0;
   private followTimer = 0;
   private prefs: { theme: Theme; crt: boolean; view: TabId } = { theme: "holo", crt: true, view: "home", ...load(STORE, {}) };
@@ -168,8 +172,7 @@ export class Console {
 
   private place(v: TabId = this.view): Place {
     let p = this.places.get(v);
-    // the quotas are on top to be seen; what is opened are the sessions
-    if (!p) this.places.set(v, (p = { key: null, at: 0, filter: "", sort: {}, land: v === "ai" ? "sessions" : null }));
+    if (!p) this.places.set(v, (p = { key: null, at: 0, filter: "", sort: {}, land: firstList(v) }));
     return p;
   }
 
@@ -202,10 +205,11 @@ export class Console {
     const p = this.place();
     if (opts.filter !== undefined) p.filter = opts.filter;
     if (opts.key !== undefined) p.key = opts.key;
-    if (opts.filter !== undefined && opts.key === undefined) p.key = null, (p.at = 0);
+    if (opts.filter !== undefined && opts.key === undefined) Object.assign(p, { key: null, at: 0, land: firstList(v) });
     if (v !== to) p.land = to as ViewId;
     if (v !== was) this.list.scrollTop = 0;
     this.render();
+    if (v !== to) this.showList(to as ViewId);
     this.scrollToCursor();
     // the card stays open on what is under the cursor now
     if (carded && (v !== was || opts.filter !== undefined)) this.openRow();
@@ -245,13 +249,18 @@ export class Console {
   private escape(): void {
     if (this.inCard()) return this.focusList();
     if (this.host.cardKey) return void this.host.closeCard();
-    const p = this.place();
-    if (p.filter) {
-      p.filter = "";
-      this.render();
-      return this.scrollToCursor();
-    }
+    if (this.place().filter) return this.clearFilter();
     this.back();
+  }
+
+  /** All the rows again, with the cursor still on the one it was on. */
+  private clearFilter(): void {
+    const p = this.place();
+    const row = this.row;
+    Object.assign(p, { filter: "", key: row?.key ?? null, land: row ? null : firstList(this.view) });
+    this.render();
+    this.scrollToCursor();
+    if (!row && this.host.cardKey) this.move(p.at);
   }
 
   private back(): void {
@@ -266,6 +275,7 @@ export class Console {
     const p = this.place();
     p.at = Math.max(0, Math.min(this.rows.length - 1, to));
     p.key = this.rows[p.at].key;
+    p.land = null;
     this.mark();
     this.scrollToCursor();
     if (!follow || !this.host.cardKey) return;
@@ -281,6 +291,7 @@ export class Console {
 
   private mark(): void {
     const at = this.place().at;
+    const part = this.part();
     for (const el of this.list.querySelectorAll<HTMLElement>("[data-i]")) {
       const on = Number(el.dataset.i) === at;
       el.classList.toggle("on", on);
@@ -289,15 +300,28 @@ export class Console {
     if (this.rows.length) this.list.setAttribute("aria-activedescendant", `cx-r${at}`);
     else this.list.removeAttribute("aria-activedescendant");
     this.renderKeys();
-    const count = this.head.querySelector(".cx-at");
-    if (count) count.textContent = this.rows.length ? `${at + 1}/` : "";
+    for (const el of this.el.querySelectorAll<HTMLElement>(".cx-at")) {
+      const here = part && el.dataset.at === part.id && this.row;
+      el.textContent = here ? `${part.rows.indexOf(here) + 1}/` : "";
+    }
   }
 
   private scrollToCursor(): void {
     const at = this.place().at;
     // the title and the header row are part of the way up
-    if (at === 0) this.list.scrollTop = 0;
-    else this.list.querySelector(`#cx-r${at}`)?.scrollIntoView({ block: "nearest" });
+    if (at === 0) return void (this.list.scrollTop = 0);
+    const row = this.list.querySelector(`#cx-r${at}`);
+    if (this.row && this.part()?.rows[0] === this.row) row?.closest(".cx-part")?.querySelector("h3")?.scrollIntoView({ block: "nearest" });
+    row?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** As much as fits of a list that was asked for by its name. */
+  private showList(id: ViewId): void {
+    const part = this.list.querySelector(`.cx-part[data-part="${id}"]`)?.getBoundingClientRect();
+    const view = this.list.getBoundingClientRect();
+    if (part && (part.top < view.top || part.bottom > view.bottom)) this.list.scrollTop += part.top - view.top;
+    // nobody set the quotas up: say it, or it looks like the order did nothing
+    if (this.state && !this.parts.some((x) => x.id === id)) this.flash(`${viewTitle(id)}: ${t("cxOff")}`, "warn");
   }
 
   private openRow(): boolean {
@@ -425,9 +449,11 @@ export class Console {
     if (id && !has(part)) part = this.parts.find(has);
     if (!part) return;
     const k = has(part);
+    const here = part === this.part();
     this.place().sort[part.id] = id ? { id, down } : undefined;
     this.render();
-    this.scrollToCursor();
+    // sorting the other list is no reason to leave it
+    if (here) this.scrollToCursor();
     this.flash(k ? `${t("cxSortedBy")} ${k.label.toLowerCase()} ${down ? "▼" : "▲"}` : t("cxSortedDefault"));
   }
 
@@ -503,8 +529,9 @@ export class Console {
       case "m": this.host.open("map"); break;
       case "s": this.sortNext(); break;
       case "S": {
-        const part = this.part();
-        const sort = part && this.place().sort[part.id];
+        const sorts = this.place().sort;
+        const part = [this.part(), ...this.parts].find((x) => x && sorts[x.id]);
+        const sort = part && sorts[part.id];
         if (sort) this.sortBy(sort.id, !sort.down, part);
         break;
       }
@@ -531,8 +558,7 @@ export class Console {
     this.head.addEventListener("click", (e) => {
       const el = e.target as HTMLElement;
       if (el.closest("[data-clear]")) {
-        this.place().filter = "";
-        this.render();
+        this.clearFilter();
         this.focusList();
       } else if (el.closest("[data-refilter]")) this.prompt("filter");
     });
@@ -577,6 +603,7 @@ export class Console {
 
   prompt(mode: "filter" | "command", text?: string): void {
     this.mode = mode;
+    this.filteredFrom = this.part()?.id ?? null;
     this.input.hidden = false;
     this.input.value = text ?? (mode === "filter" ? this.place().filter : "");
     this.input.setAttribute("aria-label", t(mode === "filter" ? "cxFilter" : "cxCommand"));
@@ -613,7 +640,7 @@ export class Console {
       const up = e.key === "ArrowUp";
       if (e.key === "Escape") {
         take();
-        if (this.mode === "filter") this.setFilter("");
+        if (this.mode === "filter") this.clearFilter();
         this.closePrompt();
       } else if (e.key === "Backspace" && !this.input.value) {
         take();
@@ -676,13 +703,11 @@ export class Console {
 
   private setFilter(text: string): void {
     const p = this.place();
-    p.filter = text;
     // the best place to look is the top of what is left
-    p.key = null;
-    p.at = 0;
+    Object.assign(p, { filter: text, key: null, at: 0, land: this.filteredFrom });
     this.render();
     this.scrollToCursor();
-    if (this.host.cardKey) this.move(0);
+    if (this.host.cardKey) this.move(p.at);
   }
 
   /** The columns of a list by any of their names: "host", "máquina". */
@@ -712,7 +737,6 @@ export class Console {
     const typed = word.slice(minus.length);
     return this.columns
       .filter((k) => k.label && (rank(k.id, typed) === 0 || rank(k.label, typed) === 0))
-      .slice(0, 12)
       .map((k) => ({ label: `${k.id}:`, hint: k.label === k.id ? "" : k.label, fill: `${before}${minus}${k.id}:` }));
   }
 
@@ -729,11 +753,13 @@ export class Console {
       if (r === 9 || (rest && r !== -1)) return;
       out.push({ label, hint, icon, fill: `${names[0]}${args ? ` ${args}` : " "}`, run, rank: r });
     };
-    const view = (v: ViewId | TabId, title: string, names: string[], key = "") => add([v, ...names, title], rest ? `${title} /${rest}` : title, key ? `:${v}   ${key}` : `:${v}`, "▤", () => this.go(v, { filter: rest }));
-    TABS.forEach((tab, i) => {
-      view(tab, tabTitle(tab), tab === "ai" ? ["ia"] : ALIASES[tab], digit(i));
-      if (tab === "ai") for (const v of listsOf(tab)) view(v, viewTitle(v), ALIASES[v]);
-    });
+    // as in the menu until something is typed; then "ai" goes last, for ":a" to be the alerts
+    const views: (ViewId | TabId)[] = word ? [...VIEWS, "ai"] : TABS.flatMap((tab) => (tab === "ai" ? [tab, ...listsOf(tab)] : [tab]));
+    for (const v of views) {
+      const title = v === "ai" ? tabTitle(v) : viewTitle(v);
+      const key = digit((TABS as readonly string[]).indexOf(v));
+      add([v, ...(v === "ai" ? ["ia"] : ALIASES[v]), title], rest ? `${title} /${rest}` : title, key ? `:${v}   ${key}` : `:${v}`, "▤", () => this.go(v, { filter: rest }));
+    }
     for (const theme of THEMES) if (!rest || theme.startsWith(plain(rest))) add(["theme", "tema"], `${t("cxTheme")}: ${t(({ holo: "cxThemeHolo", rebel: "cxThemeRebel", amber: "cxThemeAmber", sith: "cxThemeSith" } as const)[theme])}`, `:theme ${theme}`, "◐", () => this.setTheme(theme), theme);
     if (this.view !== "home") for (const k of this.columns) if (!k.hidden && k.label && (!rest || rank(k.id, others[0]) === 0 || rank(k.label, others[0]) === 0) && (rest || word)) add(["sort", "orden"], `${t("cxSort")}: ${k.label}`, `:sort ${k.id}`, "⇅", () => this.sortBy(k.id, /-|desc/.test(others[1] ?? "")), k.id);
     if (!rest) {
@@ -831,7 +857,8 @@ export class Console {
     this.rows = this.parts.flatMap((x) => x.rows);
     const land = this.parts.find((x) => x.id === p.land);
     if (land?.rows.length && !land.rows.some((r) => r.key === p.key)) p.key = land.rows[0].key;
-    p.land = null;
+    // one with nothing yet, as when the server has just started, is waited for
+    if (!land || land.view.rows.length) p.land = null;
     // the cursor goes with its row; without it, it stays where it was
     const at = p.key === null ? -1 : this.rows.findIndex((r) => r.key === p.key);
     p.at = at >= 0 ? at : Math.max(0, Math.min(p.at, this.rows.length - 1));
@@ -870,18 +897,19 @@ export class Console {
 
   private renderHead(): void {
     const p = this.place();
-    const sorts = this.parts.flatMap((x) => {
-      const by = p.sort[x.id];
-      const k = by && x.view.columns.find((c) => c.id === by.id);
-      return k ? [`${k.label} ${by.down ? "▼" : "▲"}`] : [];
-    });
-    const total = this.parts.reduce((n, x) => n + x.view.rows.length, 0);
-    const note = this.parts.length === 1 ? this.parts[0].view.note : undefined; // with more, each says its own
+    const only = this.parts.length === 1 ? this.parts[0] : null; // with more, each says its own
+    const by = only && p.sort[only.id];
+    const sort = by && only.view.columns.find((k) => k.id === by.id);
     fill(this.head, `<h2>${esc(tabTitle(this.view))}</h2>
-      ${this.view === "home" && !p.filter ? "" : `<span class="cx-count"><span class="cx-at"></span>${this.rows.length}${this.rows.length === total ? "" : ` ${esc(t("cxOf"))} ${total}`}</span>`}
+      ${!only || (this.view === "home" && !p.filter) ? "" : this.countHtml(only)}
       ${p.filter ? `<span class="cx-filter"><button data-refilter title="/">/${esc(p.filter)}</button><button data-clear aria-label="${esc(t("cxClear"))}" title="Esc">✕</button></span>` : ""}
-      ${sorts.length ? `<span class="cx-dim">⇅ ${esc(sorts.join(" · "))}</span>` : ""}
-      ${note ? `<span class="cx-note">${note}</span>` : ""}`);
+      ${sort ? `<span class="cx-dim">⇅ ${esc(sort.label)} ${by.down ? "▼" : "▲"}</span>` : ""}
+      ${only?.view.note ? `<span class="cx-note">${only.view.note}</span>` : ""}`);
+  }
+
+  /** "3/12 of 40"; the "3/" is for mark(), only in the list of the cursor. */
+  private countHtml({ id, view, rows }: Part): string {
+    return `<span class="cx-count"><span class="cx-at" data-at="${id}"></span>${rows.length}${rows.length === view.rows.length ? "" : ` ${esc(t("cxOf"))} ${view.rows.length}`}</span>`;
   }
 
   private tablesHtml(): string {
@@ -892,7 +920,8 @@ export class Console {
       const at = from;
       from += x.rows.length;
       if (this.terms.length && !x.rows.length) return "";
-      return `<h3>${esc(viewTitle(x.id))}${x.view.note ? `<span class="cx-note">${x.view.note}</span>` : ""}</h3>${x.rows.length ? this.tableHtml(x, at) : `<p class="cx-none">${esc(x.view.empty)}</p>`}`;
+      // a grid may hold no headings: the title names the rows instead
+      return `<section class="cx-part" data-part="${x.id}" role="none"><h3 role="none"><span id="cx-t-${x.id}">${esc(viewTitle(x.id))}</span>${this.countHtml(x)}${x.view.note ? `<span class="cx-note">${x.view.note}</span>` : ""}</h3>${x.rows.length ? this.tableHtml(x, at) : `<p class="cx-none">${esc(x.view.empty)}</p>`}</section>`;
     }).join("");
   }
 
@@ -901,9 +930,10 @@ export class Console {
     const sort = this.place().sort[id];
     const cols = view.columns.filter((k) => !k.hidden);
     const cls = (k: Column) => (k.drop ? ` class="d${k.drop}"` : "");
+    const named = this.parts.length > 1 ? ` aria-labelledby="cx-t-${id}"` : "";
     return `<table role="none" data-list="${id}"><colgroup>${cols.map((k) => `<col${cls(k)}${k.w ? ` style="width:calc(${k.w}ch + 13px)"` : ""}>`).join("")}</colgroup>
-      <thead role="rowgroup"><tr role="row">${cols.map((k) => `<th role="columnheader"${cls(k)} data-sort="${k.id}"${sort?.id === k.id ? ` aria-sort="${sort.down ? "descending" : "ascending"}"` : ""}>${esc(k.label)}${sort?.id === k.id ? (sort.down ? " ▼" : " ▲") : ""}</th>`).join("")}</tr></thead>
-      <tbody role="rowgroup">${rows
+      <thead role="rowgroup"${named}><tr role="row">${cols.map((k) => `<th role="columnheader"${cls(k)} data-sort="${k.id}"${sort?.id === k.id ? ` aria-sort="${sort.down ? "descending" : "ascending"}"` : ""}>${esc(k.label)}${sort?.id === k.id ? (sort.down ? " ▼" : " ▲") : ""}</th>`).join("")}</tr></thead>
+      <tbody role="rowgroup"${named}>${rows
         .map((r, j) => `<tr role="row" id="cx-r${from + j}" data-i="${from + j}" data-key="${esc(r.key)}" class="t-${r.tone || "plain"}">${cols.map((k, n) => `<td role="gridcell"${cls(k)}>${r.cells[k.id]?.html ?? ""}${n || !r.acts ? "" : `<span class="cx-acts">${r.acts}</span>`}</td>`).join("")}</tr>`)
         .join("")}</tbody></table>`;
   }
