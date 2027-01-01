@@ -660,7 +660,7 @@ test("a pull request is merged with a passkey for the commit on screen", async (
   const dialog = page.locator(".legend.jobs-dlg:not([hidden])");
   await run("pulls tidy");
   await press("M");
-  assert.match(await dialog.innerText(), /Tidy up[\s\S]*acme\/app #7[\s\S]*main[\s\S]*also deploys/);
+  assert.match(await dialog.innerText(), /Tidy up[\s\S]*Author: alice[\s\S]*acme\/app #7[\s\S]*main[\s\S]*also deploys/);
   assert.ok(await dialog.locator("[name=branch]").isChecked(), "deleted unless told otherwise");
   await dialog.locator("[name=branch]").uncheck();
   assert.equal(asked.length, 0, "nothing before the yes");
@@ -700,6 +700,13 @@ test("a pull request is merged with a passkey for the commit on screen", async (
   await press("Escape");
   push((st) => void (st.pulls[0].merge = null));
   await page.waitForFunction(() => !document.querySelector(".cx-list [data-merge]"));
+  // one that anybody may have written says so, in the narrowest list and before the yes
+  push((st) => void Object.assign(st.pulls[0], { merge: "merges", fork: true, author: "mallory" }));
+  await page.setViewportSize({ width: 830, height: 700 });
+  await page.locator('.cx-list [data-key^="pr:"]', { hasText: "mallory · from a fork" }).waitFor();
+  await press("M");
+  assert.match(await dialog.innerText(), /mallory · from a fork[\s\S]*Read the changes first/);
+  await press("Escape");
   await page.unrouteAll();
 });
 

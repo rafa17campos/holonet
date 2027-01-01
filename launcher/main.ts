@@ -15,7 +15,9 @@
 //
 // It can also merge pull requests and, if asked, delete their branch, only in the
 // repositories of the owners set here and only what GitHub calls ready
-// (merge.ts), with the GitHub CLI and its login.
+// (merge.ts), with the GitHub CLI and its login. The passkey is checked by
+// holonet, not here: whoever reaches the socket can ask for a merge, and the
+// owners, the forks left out and the limit per hour are what bounds it.
 //
 // It also tells which git worktrees were left on this machine and what is left
 // of the plans of the AI tools installed here, and only tells.
@@ -36,6 +38,9 @@
 //                       not in PATH [none]
 //   LAUNCHER_MERGE      GitHub users, separated by ",", in whose repositories it
 //                       may merge (holonet only lists those of its token's user) [none]
+//   LAUNCHER_MERGE_FORKS  1 to merge also pull requests that come from a fork,
+//                       which anybody can open [0]
+//   LAUNCHER_MAX_MERGES merges per hour [10]
 //   LAUNCHER_DEPLOYS    repositories where a merge goes to production, for the page
 //                       to say so, separated by ",": owner/name when it is into main,
 //                       owner/name#branch otherwise [none]
@@ -63,6 +68,7 @@ const MODES = ["manual", "auto", "acceptEdits", "dontAsk", "plan"];
 const MODE = env.LAUNCHER_PERMISSION_MODE || "manual";
 const MAX_OPEN = Number(env.LAUNCHER_MAX_OPEN ?? 3);
 const MAX_HOUR = Number(env.LAUNCHER_MAX_HOUR ?? 10);
+const MAX_MERGES = Number(env.LAUNCHER_MAX_MERGES ?? 10);
 /** How our sessions are told apart from the ones a person opened. */
 const PREFIX = "holonet #";
 
@@ -153,16 +159,26 @@ const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
 let tools: ReturnType<typeof parseTools>;
 let rules: ReturnType<typeof parseRules>;
 try {
-  rules = parseRules(env.LAUNCHER_MERGE ?? "", env.LAUNCHER_DEPLOYS ?? "");
+  rules = parseRules(env.LAUNCHER_MERGE ?? "", env.LAUNCHER_DEPLOYS ?? "", env.LAUNCHER_MERGE_FORKS);
+  if (!Number.isSafeInteger(MAX_MERGES) || MAX_MERGES < 0) throw new Error("LAUNCHER_MAX_MERGES: not a number");
   tools = parseTools(env.LAUNCHER_QUOTAS ?? "", CLAUDE);
 } catch (err) {
   console.error((err as Error).message);
   process.exit(2);
 }
 
+let merges: number[] = [];
+
 async function mergeOne(body: Record<string, unknown>) {
+  // only the ones that get as far as merging count
+  const start = () => {
+    const now = Date.now();
+    merges = merges.filter((t) => t > now - 3600_000);
+    if (merges.length >= MAX_MERGES) throw new Refused(429, `already ${MAX_MERGES} merges in the last hour`);
+    merges.push(now);
+  };
   // in our own folder: gh must not take any repository there for the one meant
-  const done = await merge(body, rules, { path: env.LAUNCHER_GH ?? "gh", cwd: DIR, env: CLEAN });
+  const done = await merge(body, rules, { path: env.LAUNCHER_GH ?? "gh", cwd: DIR, env: CLEAN, start });
   console.log(`merged ${body.repo} #${body.number} at ${body.head}, branch: ${done.branch}`);
   return done;
 }

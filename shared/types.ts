@@ -474,6 +474,8 @@ export interface OpenPull {
   url: string;
   draft: boolean;
   author: string | null;
+  /** It comes from somebody's copy of the repository: who wrote it may have no rights here. */
+  fork: boolean;
   updatedAt: number;
   checks: PullRequest["checks"];
   /** It does not merge cleanly. */
@@ -496,6 +498,8 @@ export interface MergeRules {
   owners: string[];
   /** Repositories where a merge goes straight to production, as owner/name (into main) or owner/name#branch. */
   deploys: string[];
+  /** Also the pull requests that come from a fork. */
+  forks: boolean;
 }
 
 export interface Merged {

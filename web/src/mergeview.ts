@@ -6,9 +6,12 @@ import type { HoloState, MergeRef, Merged, OpenPull } from "../../shared/types.t
 import { canEdit, mergePull, mergeState } from "./auth.ts";
 import { esc } from "./editor.ts";
 import { t } from "./i18n.ts";
+import { pullAuthor } from "./repos.ts";
 
 interface Target extends Omit<MergeRef, "deleteBranch"> {
   title: string;
+  author: string | null;
+  fork: boolean;
   url: string;
   deploys: boolean;
   autoDelete: boolean;
@@ -17,7 +20,7 @@ interface Target extends Omit<MergeRef, "deleteBranch"> {
 /** Only on those that can be merged right now, and for who may. */
 export function mergeButton(p: OpenPull, st: HoloState): string {
   if (!canEdit() || !canMerge(p, st)) return "";
-  const target: Target = { repo: p.repo, number: p.number, head: p.head, base: p.base, autoDelete: p.autoDelete, title: p.title, url: p.url, deploys: p.merge === "deploys" };
+  const target: Target = { repo: p.repo, number: p.number, head: p.head, base: p.base, autoDelete: p.autoDelete, title: p.title, author: p.author, fork: p.fork, url: p.url, deploys: p.merge === "deploys" };
   return `<button class="btn small" data-merge="${esc(JSON.stringify(target))}">${esc(t("mergeDo"))}</button>`;
 }
 
@@ -123,7 +126,7 @@ export class MergeView {
         ${p.autoDelete ? `<p class="hint">${esc(t("mergeBranchAuto"))}</p>` : `<label class="check"><input type="checkbox" name="branch" ${this.deleteBranch ? "checked" : ""} ${this.busy ? "disabled" : ""}> ${esc(t("mergeBranchToo"))}</label>`}
         <div class="f-actions"><button class="btn primary" data-go ${this.busy ? "disabled" : ""}>${esc(t("jobConfirm"))}</button> <button class="btn" data-cancel>${esc(t("vulnCancel"))}</button></div>`;
     this.dlg.innerHTML = `<div class="legend-card"><button class="close" aria-label="${esc(t("close"))}">✕</button><h2>${esc(t("mergeTitle"))}</h2>
-      <p><b>${esc(p.title)}</b><br><a href="${esc(p.url)}" target="_blank" rel="noreferrer">${esc(`${p.repo} #${p.number}`)}</a> · <code>${esc(p.head.slice(0, 7))}</code> → <code>${esc(p.base)}</code></p>${main}
+      <p><b>${esc(p.title)}</b><br>${esc(t("cxAuthor"))}: ${pullAuthor(p)}<br><a href="${esc(p.url)}" target="_blank" rel="noreferrer">${esc(`${p.repo} #${p.number}`)}</a> · <code>${esc(p.head.slice(0, 7))}</code> → <code>${esc(p.base)}</code></p>${p.fork ? `<p class="warn-text">${esc(t("mergeFork"))}</p>` : ""}${main}
       <p class="f-status${this.status?.bad ? " bad" : ""}" role="status">${esc(this.status?.text ?? "")}</p></div>`;
   }
 }

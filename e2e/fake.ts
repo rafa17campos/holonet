@@ -86,8 +86,8 @@ export const full = (): HoloState => ({
     { key: "update:alpha/cache", kind: "update", host: "alpha", subject: "cache", detail: "3.0", until: null, reason: "", user: "alice", at: now - HOUR },
   ],
   pulls: [
-    { repo: "acme/app", number: 7, title: "Tidy up", url: "https://github.com/acme/app/pull/7", draft: false, author: "alice", updatedAt: now - HOUR, checks: "ok", conflict: false, head: "7".repeat(40), base: "main", autoDelete: false, merge: "deploys" },
-    { repo: "acme/lib", number: 9, title: "Later", url: "https://github.com/acme/lib/pull/9", draft: true, author: "bob", updatedAt: now - DAY, checks: null, conflict: false, head: "9".repeat(40), base: "main", autoDelete: true, merge: "merges" },
+    { repo: "acme/app", number: 7, title: "Tidy up", url: "https://github.com/acme/app/pull/7", draft: false, author: "alice", fork: false, updatedAt: now - HOUR, checks: "ok", conflict: false, head: "7".repeat(40), base: "main", autoDelete: false, merge: "deploys" },
+    { repo: "acme/lib", number: 9, title: "Later", url: "https://github.com/acme/lib/pull/9", draft: true, author: "bob", fork: true, updatedAt: now - DAY, checks: null, conflict: false, head: "9".repeat(40), base: "main", autoDelete: true, merge: "merges" },
   ],
   worktrees: [
     { repo: "app", path: "/work/app-tidy", branch: "tidy", title: "tidy up", session: null, pr: null, mb: 6000, usedAt: now - 9 * DAY, dirty: 0, own: 0, locked: false, spare: true },

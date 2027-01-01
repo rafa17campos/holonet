@@ -88,6 +88,7 @@ interface PullNode extends PrNode {
   mergeable?: string;
   headRefOid: string;
   baseRefName: string;
+  isCrossRepository?: boolean;
   author?: { login?: string } | null;
 }
 interface OwnRepos {
@@ -95,11 +96,12 @@ interface OwnRepos {
 }
 
 let pulls: Omit<OpenPull, "merge">[] = [];
-let rules: MergeRules = { owners: [], deploys: [] };
+const NO_RULES: MergeRules = { owners: [], deploys: [], forks: false };
+let rules = NO_RULES;
 export const openPulls = (): OpenPull[] => {
   const on = launcherReady();
   const mine = (repo: string) => rules.owners.some((o) => repo.toLowerCase().startsWith(`${o.toLowerCase()}/`));
-  return pulls.map((p) => ({ ...p, merge: !on || !mine(p.repo) ? null : deploysFrom(rules.deploys, p) ? "deploys" : "merges" }));
+  return pulls.map((p) => ({ ...p, merge: !on || !mine(p.repo) || (p.fork && !rules.forks) ? null : deploysFrom(rules.deploys, p) ? "deploys" : "merges" }));
 };
 /** Merged from here, until GitHub's answers stop listing them as open: one may have been asked for before. */
 const merged = new Set<string>();
@@ -110,14 +112,14 @@ export function dropPull(url: string): void {
 }
 
 const PULLS = `{ viewer { repositories(first: 100, ownerAffiliations: [OWNER], isArchived: false, orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { nameWithOwner deleteBranchOnMerge
-  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable headRefOid baseRefName author { login } statusCheckRollup { state } } } } } } }`;
+  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable headRefOid baseRefName isCrossRepository author { login } statusCheckRollup { state } } } } } } }`;
 
 export function readPulls(data: OwnRepos): Omit<OpenPull, "merge">[] {
   return data.viewer.repositories.nodes
     .flatMap((r) =>
       r.pullRequests.nodes.map((n) => {
         const { state, checks } = readPr(n);
-        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING", head: n.headRefOid, base: n.baseRefName, autoDelete: r.deleteBranchOnMerge === true };
+        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, fork: n.isCrossRepository === true, updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING", head: n.headRefOid, base: n.baseRefName, autoDelete: r.deleteBranchOnMerge === true };
       }),
     )
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -128,7 +130,7 @@ export async function refreshPulls(): Promise<void> {
   const token = tokenNow();
   if (!token) return;
   // an older launcher, or one that was not told it may merge, has no answer: no button then
-  rules = launcherReady() ? await ask("/merge").then((r) => r as unknown as MergeRules, () => ({ owners: [], deploys: [] })) : { owners: [], deploys: [] };
+  rules = launcherReady() ? await ask("/merge").then((r) => r as unknown as MergeRules, () => NO_RULES) : NO_RULES;
   const data = await graphql<OwnRepos>(token, PULLS);
   const open = readPulls(data);
   pulls = open.filter((p) => !merged.has(p.url));

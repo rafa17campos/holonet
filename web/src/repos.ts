@@ -26,6 +26,9 @@ export function pullsChip(st: HoloState): string | null {
   return n ? `<b>${n}</b> ${esc(t(n === 1 ? "pullWaits" : "pullWaitsN"))}` : null;
 }
 
+/** "alice · from a fork": who wrote it, to be seen before merging it. */
+export const pullAuthor = (p: Pick<OpenPull, "author" | "fork">) => `${esc(p.author ?? t("prNoAuthor"))}${p.fork ? ` · <span class="warn-text">${esc(t("prFork"))}</span>` : ""}`;
+
 /** "draft · checks red · has conflicts", what is known of it. */
 export const pullNotes = (p: OpenPull): string[] => [p.draft ? esc(t("prDraft")) : "", checksHtml(p.checks), p.conflict ? `<span class="bad-text">${esc(t("pullConflict"))}</span>` : "", isReady(p) ? `<span class="warn-text">${esc(t("pullReady"))}</span>` : ""].filter(Boolean);
 
@@ -44,7 +47,7 @@ export function worktreeNotes(w: Worktree): string[] {
 }
 
 const pullRow = (p: OpenPull, st: HoloState) => `<li class="row plain" data-key="${esc(`pr:${p.url}`)}"><i class="state ${p.checks === "fail" || p.conflict ? "crit" : p.checks === "pending" || isReady(p) ? "high" : p.checks === "ok" ? "ok" : "idle"}"></i>
-  <div class="grow"><strong>${pullLink(p, p.title)}</strong><small>${[esc(`${p.repo.split("/")[1]} #${p.number}`), ...pullNotes(p), esc(ago(p.updatedAt))].join(" · ")}</small></div>${mergeButton(p, st)}</li>`;
+  <div class="grow"><strong>${pullLink(p, p.title)}</strong><small>${[esc(`${p.repo.split("/")[1]} #${p.number}`), pullAuthor(p), ...pullNotes(p), esc(ago(p.updatedAt))].join(" · ")}</small></div>${mergeButton(p, st)}</li>`;
 
 export const pullsHtml = (st: HoloState): string => (st.pulls.length ? `<h3 data-section="pulls">${esc(t("pullsTitle"))} · ${st.pulls.length}</h3><ul class="list compact">${st.pulls.map((p) => pullRow(p, st)).join("")}</ul>` : "");
 

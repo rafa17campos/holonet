@@ -34,12 +34,13 @@ export interface Gh {
   start?: () => void;
 }
 
-/** LAUNCHER_MERGE (owners) and LAUNCHER_DEPLOYS (owner/name or owner/name#branch), separated by ",". */
-export function parseRules(owners: string, deploys: string): MergeRules {
+/** LAUNCHER_MERGE (owners) and LAUNCHER_DEPLOYS (owner/name or owner/name#branch), separated by ","; LAUNCHER_MERGE_FORKS, 1 or nothing. */
+export function parseRules(owners: string, deploys: string, forks = ""): MergeRules {
   const list = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
   for (const o of list(owners)) if (!/^[A-Za-z0-9-]{1,39}$/.test(o)) throw new Error(`LAUNCHER_MERGE: "${o}" is not a GitHub user`);
   for (const r of list(deploys)) if (!REPO_RE.test(r.split("#")[0]) || /#(.*#|$)/.test(r)) throw new Error(`LAUNCHER_DEPLOYS: "${r}" is not owner/name or owner/name#branch`);
-  return { owners: list(owners), deploys: list(deploys) };
+  if (!["", "0", "1"].includes(forks)) throw new Error(`LAUNCHER_MERGE_FORKS: "${forks}" is not 1 or 0`);
+  return { owners: list(owners), deploys: list(deploys), forks: forks === "1" };
 }
 
 interface Pr {
@@ -87,6 +88,7 @@ export async function merge(body: Record<string, unknown>, rules: MergeRules, gh
   }
   const why =
     pr.state !== "OPEN" ? `it is already ${pr.state.toLowerCase()}`
+    : pr.isCrossRepository && !rules.forks ? "it comes from a fork, and those are not merged from here"
     : pr.headRefOid !== head ? "it has new commits since you looked"
     : pr.baseRefName !== base ? "it goes into another branch since you looked"
     : !deleteBranch && autoDelete && !pr.isCrossRepository ? "this repository deletes merged branches by itself: it cannot be kept"

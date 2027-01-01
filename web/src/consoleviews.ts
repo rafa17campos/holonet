@@ -15,7 +15,7 @@ import { gaugeLevel, memNormal } from "./levels.ts";
 import { mergeButton } from "./mergeview.ts";
 import { plain } from "./query.ts";
 import { lowQuotaTexts, nextJobText, quotaError, quotaName, quotaPaceText, quotaUsed, quotaWindow } from "./quotas.ts";
-import { checksHtml, pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes, worktreesChip } from "./repos.ts";
+import { checksHtml, pullAuthor, pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes, worktreesChip } from "./repos.ts";
 import { factionColor, pickKey, statusKey } from "./scene.ts";
 import { putOffUntil, snoozeAlert, snoozeUpdate, wakeButton } from "./snoozeview.ts";
 import { failingSources, sourceName, sourceNote, sourceStale, unasked } from "./sources.ts";
@@ -626,11 +626,11 @@ export function viewOf(id: ViewId, st: HoloState): View {
       };
     case "pulls":
       return {
-        columns: [{ id: "name", label: t("cxTitle") }, { id: "repo", label: "Repo", w: 24 }, { id: "number", label: "#", w: 6 }, { id: "state", label: t("colState"), w: 38, drop: 2 }, { id: "author", label: t("cxAuthor"), w: 18, drop: 1, named: true }, { id: "updated", label: t("cxUpdated"), w: 13, named: true }],
+        columns: [{ id: "name", label: t("cxTitle") }, { id: "repo", label: "Repo", w: 24 }, { id: "number", label: "#", w: 6 }, { id: "state", label: t("colState"), w: 38, drop: 2 }, { id: "author", label: t("cxAuthor"), w: 20, named: true }, { id: "updated", label: t("cxUpdated"), w: 13, drop: 2, named: true }],
         rows: st.pulls.map((p) => ({
           key: `pr:${p.url}`,
           tone: p.checks === "fail" || p.conflict ? "bad" : isReady(p) ? "warn" : p.draft ? "off" : "",
-          cells: { name: h(`<b>${esc(p.title)}</b>`), repo: c(p.repo.split("/")[1] ?? p.repo), number: c(String(p.number), p.number), state: h(pullNotes(p).join(" · ")), author: c(p.author), updated: when(p.updatedAt) },
+          cells: { name: h(`<b>${esc(p.title)}</b>`), repo: c(p.repo.split("/")[1] ?? p.repo), number: c(String(p.number), p.number), state: h(pullNotes(p).join(" · ")), author: h(pullAuthor(p)), updated: when(p.updatedAt) },
           url: p.url,
           copy: p.url,
           acts: mergeButton(p, st),

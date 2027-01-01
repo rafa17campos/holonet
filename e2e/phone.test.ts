@@ -36,7 +36,10 @@ const PLACES: { [K in keyof HoloState]: ((st: HoloState) => Told) | null } = {
   lan: (st) => [{ tap: more("list:lan"), says: st.lan.map((d) => d.ip) }],
   health: (st) => [{ tap: ['[data-pk="alerts"]', ".h-ok:not(.snoozed) summary"], says: st.health.map((i) => i.subject) }],
   snoozed: (st) => [{ tap: ['[data-pk="alerts"]', ".snoozed summary"], says: st.snoozed.map((s) => s.subject) }],
-  pulls: (st) => [{ tap: ['[data-pk="sessions"]'], says: st.pulls.map((p) => p.title) }],
+  pulls: (st) => [
+    { tap: ['[data-pk="sessions"]'], says: [...st.pulls.map((p) => p.title), "bob · from a fork"] },
+    { tap: [HOME], says: ["Tidy up · alice"] },
+  ],
   worktrees: (st) => [
     { tap: ['[data-pk="sessions"]', '[data-wt="spare"] summary', '[data-wt="rest"] summary'], says: st.worktrees.map((w) => w.path) },
     { tap: [HOME, '.pk-card[data-page="view:worktrees"]'], says: st.worktrees.map((w) => w.path) },

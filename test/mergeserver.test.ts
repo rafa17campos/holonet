@@ -66,10 +66,10 @@ const merge = (ref: object) => mergePull(who, { pull: ref, proof: yes(ref) }, si
 const log = () => (db().prepare("SELECT action, detail FROM audit ORDER BY id DESC LIMIT 1").get() as { action: string; detail: string });
 
 test("only what is on the list, as it is on the list, reaches the launcher", async (ctx) => {
-  ctx.mock.method(globalThis, "fetch", async () => github([node(7), node(8, { baseRefName: "feature" }), node(9, { statusCheckRollup: { state: "PENDING" } })]));
+  ctx.mock.method(globalThis, "fetch", async () => github([node(7), node(8, { baseRefName: "feature" }), node(9, { statusCheckRollup: { state: "PENDING" } }), node(10, { isCrossRepository: true })]));
   await refreshPulls();
-  assert.deepEqual(snapshot().pulls.map((p) => [p.repo, p.number, p.merge]), [["acme/app", 7, "deploys"], ["acme/app", 8, "merges"], ["acme/app", 9, "deploys"], ["other/app", 1, null]]);
-  for (const [ref, why] of [[{ ...pull, number: 5 }, /not open/], [{ ...pull, head: "b".repeat(40) }, /new commits/], [{ ...pull, base: "next" }, /another branch/], [{ ...pull, number: 9 }, /not ready/], [{ ...pull, repo: "other/app", number: 1 }, /not ready/]] as const) await assert.rejects(merge(ref), (err) => (err as { status: number }).status === 409 && why.test((err as Error).message));
+  assert.deepEqual(snapshot().pulls.map((p) => [p.repo, p.number, p.merge]), [["acme/app", 7, "deploys"], ["acme/app", 8, "merges"], ["acme/app", 9, "deploys"], ["acme/app", 10, null], ["other/app", 1, null]]);
+  for (const [ref, why] of [[{ ...pull, number: 5 }, /not open/], [{ ...pull, head: "b".repeat(40) }, /new commits/], [{ ...pull, base: "next" }, /another branch/], [{ ...pull, number: 9 }, /not ready/], [{ ...pull, number: 10 }, /not ready/], [{ ...pull, repo: "other/app", number: 1 }, /not ready/]] as const) await assert.rejects(merge(ref), (err) => (err as { status: number }).status === 409 && why.test((err as Error).message));
   await assert.rejects(mergePull(who, { pull, proof: yes({ ...pull, deleteBranch: false }) }, site), /not confirmed/);
   assert.deepEqual(asked, []);
 });

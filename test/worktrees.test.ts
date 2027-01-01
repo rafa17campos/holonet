@@ -74,13 +74,14 @@ test("readPulls: every repository together, the newest first", () => {
   const checks = (state: string) => ({ statusCheckRollup: { state } });
   const list = readPulls({ viewer: { repositories: { nodes: [
     { nameWithOwner: "acme/app", pullRequests: { nodes: [node(1, "2026-01-01T00:00:00Z", { ...checks("FAILURE"), mergeable: "CONFLICTING" })] } },
-    { nameWithOwner: "acme/web", pullRequests: { nodes: [node(2, "2026-01-02T00:00:00Z", { isDraft: true, author: null })] } },
+    { nameWithOwner: "acme/web", pullRequests: { nodes: [node(2, "2026-01-02T00:00:00Z", { isDraft: true, author: null, isCrossRepository: true })] } },
   ] } } });
   assert.deepEqual(list.map((p) => [p.repo, p.number, p.checks, p.draft, p.conflict, p.author, p.head]), [["acme/web", 2, null, true, false, null, "c2"], ["acme/app", 1, "fail", false, true, "alice", "c1"]]);
+  assert.deepEqual(list.map((p) => p.fork), [true, false]);
 });
 
 test("waitingPulls: only what nobody else is going to move", () => {
-  const pull = (number: number, over: Partial<OpenPull> = {}): OpenPull => ({ repo: "acme/app", number, title: "t", url: `u${number}`, draft: false, author: "alice", updatedAt: 0, checks: "ok", conflict: false, head: "a", base: "main", autoDelete: false, merge: "merges", ...over });
+  const pull = (number: number, over: Partial<OpenPull> = {}): OpenPull => ({ repo: "acme/app", number, title: "t", url: `u${number}`, draft: false, author: "alice", fork: false, updatedAt: 0, checks: "ok", conflict: false, head: "a", base: "main", autoDelete: false, merge: "merges", ...over });
   const pulls = [pull(1), pull(2, { checks: "fail" }), pull(3, { conflict: true }), pull(4, { draft: true }), pull(5, { checks: "pending" }), pull(6, { checks: null }), pull(7, { draft: true, checks: "fail" }), pull(8, { checks: "fail" }), pull(9)];
   const at = (number: number, state: string) => ({ state, pr: { number, repo: "acme/app", url: `u${number}` } }) as Session;
   assert.deepEqual(waitingPulls({ pulls, sessions: [at(8, "busy"), at(9, "busy")] }).map((p) => p.number), [1, 2, 3]);

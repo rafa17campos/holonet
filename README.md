@@ -337,6 +337,11 @@ another branch), and the button says so first, next to the branch it goes into.
 - the GitHub token of holonet stays read-only. The launcher merges, with the
   `gh` of your user and its login, only in the repositories of the owners you
   listed, and asks GitHub again whether it is ready before doing it;
+- the button and its dialog say who wrote it. One that comes from a fork, which anybody can
+  open, says so and is not merged from here unless `LAUNCHER_MERGE_FORKS=1`;
+- at most 10 merges an hour (`LAUNCHER_MAX_MERGES`);
+- the passkey is checked by holonet, not by the launcher: for whoever gets into the container
+  or into your user on the host, the limits above are the only ones;
 - even when ticked, the branch stays when another open pull request builds on it (deleting it
   would close that one), when it got newer commits, or when it is in a fork;
 - things wait their turn in the launcher, and nothing is started once holonet has stopped
