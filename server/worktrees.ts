@@ -12,7 +12,8 @@ const QUIET_MS = 3 * 86400_000;
 
 interface Known {
   found: FoundWorktree;
-  pr: BranchPr | null;
+  /** Null when it has none, undefined when nobody has said. */
+  pr: BranchPr | null | undefined;
   /** The last conversation held in it. */
   last: { name: string; at: number } | null;
 }
@@ -27,11 +28,12 @@ export function worksIn(path: string, s: Pick<Session, "mission" | "lastPrompt">
 
 /**
  * Nothing would be lost without it: nobody is in it, nothing is uncommitted, its
- * commits are somewhere else and its pull request, if any, is over.
+ * commits are somewhere else and its pull request, if any, is over. Not knowing
+ * whether it has one is not enough.
  */
 export function isSpare({ found: f, pr }: Pick<Known, "found" | "pr">, usedAt: number | null, live: boolean, now: number): boolean {
   if (live || f.locked || f.dirty || (usedAt !== null && now - usedAt < QUIET_MS)) return false;
-  if (pr?.state === "open" || pr?.state === "draft") return false;
+  if (pr === undefined || pr?.state === "open" || pr?.state === "draft") return false;
   return f.own === 0 || (pr?.state === "merged" && pr.head === f.head);
 }
 
@@ -43,12 +45,17 @@ export async function refreshWorktrees(): Promise<void> {
   const list = (await ask("/worktrees")).worktrees as FoundWorktree[];
   const prs = await branchPrs(list.flatMap((f) => (f.slug && f.branch ? [{ slug: f.slug, branch: f.branch }] : []))).catch((err) => {
     console.error("pull requests of the worktrees:", (err as Error).message);
-    return null;
+    return new Map<string, BranchPr | null>();
   });
+  const prOf = (f: FoundWorktree): Known["pr"] => {
+    if (!f.slug || !f.branch) return null;
+    const said = prs.get(`${f.slug}#${f.branch}`);
+    // GitHub not answering is not "it has none"
+    return said !== undefined ? said : known.find((k) => k.found.path === f.path && k.found.branch === f.branch)?.pr;
+  };
   known = list.map((found) => ({
     found,
-    // GitHub not answering is not "it has none"
-    pr: prs ? (prs.get(`${found.slug}#${found.branch}`) ?? null) : (known.find((k) => k.found.path === found.path && k.found.branch === found.branch)?.pr ?? null),
+    pr: prOf(found),
     last: lastSessionIn(found.path),
   }));
 }
@@ -65,6 +72,7 @@ export function worktreeList(sessions: Session[], now = Date.now()): Worktree[] 
         title: live?.name ?? last?.name ?? null,
         session: live?.key ?? null,
         pr: pr ? { number: pr.number, url: pr.url, repo: f.slug!, state: pr.state } : null,
+        ...(pr === undefined ? { prUnknown: true } : {}),
         mb: f.mb,
         usedAt,
         dirty: f.dirty,

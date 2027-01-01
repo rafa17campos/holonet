@@ -37,7 +37,7 @@ export const worktreeName = (w: Worktree) => w.title ?? w.branch ?? w.path.split
 /** Why it is still there, or what became of its pull request. */
 export function worktreeNotes(w: Worktree): string[] {
   return [
-    w.pr ? `PR ${pullLink(w.pr)} <span class="pr-${w.pr.state}">${esc(state(w.pr))}</span>` : "",
+    w.pr ? `PR ${pullLink(w.pr)} <span class="pr-${w.pr.state}">${esc(state(w.pr))}</span>` : w.prUnknown ? esc(t("wtPrUnknown")) : "",
     w.session ? esc(t("wtLive")) : "",
     w.dirty ? `<span class="warn-text">${esc(t("wtDirty").replace("{n}", String(w.dirty)))}</span>` : "",
     w.own ? `<span class="warn-text">${esc(w.own === 1 ? t("wtOwn1") : t("wtOwn").replace("{n}", String(w.own)))}</span>` : "",

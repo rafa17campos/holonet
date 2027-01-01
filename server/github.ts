@@ -158,20 +158,34 @@ export interface BranchPr {
   head: string;
 }
 
-/** The newest pull request of each branch, by "owner/name#branch". */
-export async function branchPrs(branches: { slug: string; branch: string }[]): Promise<Map<string, BranchPr>> {
-  const out = new Map<string, BranchPr>();
+/** How many branches go in one query. */
+const BRANCHES = 60;
+
+/**
+ * The newest pull request of each branch, by "owner/name#branch": null when
+ * GitHub says it has none, nothing at all when it does not say.
+ */
+export async function branchPrs(branches: { slug: string; branch: string }[]): Promise<Map<string, BranchPr | null>> {
   const token = tokenNow();
-  const list = branches.filter((b) => b.slug.split("/").every((x) => NAME_RE.test(x))).slice(0, 60);
-  if (!token || !list.length) return out;
+  const list = branches.filter((b) => b.slug.split("/").every((x) => NAME_RE.test(x)));
+  const out = new Map<string, BranchPr | null>();
+  for (let i = 0; token && i < list.length; i += BRANCHES) for (const [k, pr] of await askBranches(token, list.slice(i, i + BRANCHES))) out.set(k, pr);
+  return out;
+}
+
+async function askBranches(token: string, list: { slug: string; branch: string }[]): Promise<Map<string, BranchPr | null>> {
+  const out = new Map<string, BranchPr | null>();
   const parts = list.map(({ slug, branch }, i) => {
     const [owner, name] = slug.split("/");
     return `b${i}: repository(owner: "${owner}", name: "${name}") { pullRequests(headRefName: ${JSON.stringify(branch)}, first: 1, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { number url state isDraft headRefOid } } }`;
   });
-  const data = await graphql<Record<string, { pullRequests: { nodes: (PrNode & { number: number; url: string; headRefOid: string })[] } } | null>>(token, `{ ${parts.join(" ")} }`);
+  const data = await graphql<Record<string, { pullRequests: { nodes: (PrNode & { number: number; url: string; headRefOid: string })[] } | null } | null>>(token, `{ ${parts.join(" ")} }`);
   list.forEach(({ slug, branch }, i) => {
-    const n = data[`b${i}`]?.pullRequests.nodes[0];
-    if (n) out.set(`${slug}#${branch}`, { number: n.number, url: n.url, state: readPr(n).state!, head: n.headRefOid });
+    // A repository the token cannot see comes back empty: that is not "it has none".
+    const nodes = data[`b${i}`]?.pullRequests?.nodes;
+    if (!nodes) return;
+    const [n] = nodes;
+    out.set(`${slug}#${branch}`, n ? { number: n.number, url: n.url, state: readPr(n).state!, head: n.headRefOid } : null);
   });
   return out;
 }

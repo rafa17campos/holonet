@@ -92,7 +92,7 @@ export const full = (): HoloState => ({
   ],
   worktrees: [
     { repo: "app", path: "/work/app-tidy", branch: "tidy", title: "tidy up", session: null, pr: null, mb: 6000, usedAt: now - 9 * DAY, dirty: 0, own: 0, locked: false, spare: true },
-    { repo: "app", path: "/work/app-wip", branch: "wip", title: null, session: "s2", pr: null, mb: 200, usedAt: now, dirty: 2, own: 1, locked: false, spare: false },
+    { repo: "app", path: "/work/app-wip", branch: "wip", title: null, session: "s2", pr: null, prUnknown: true, mb: 200, usedAt: now, dirty: 2, own: 1, locked: false, spare: false },
   ],
   quotas: [
     { tool: "claude", at: now, error: null, limits: [{ scope: null, hours: 5, left: 0.08, resetsAt: now + HOUR }, { scope: null, hours: 168, left: 0.6, resetsAt: now + 3 * DAY }] },

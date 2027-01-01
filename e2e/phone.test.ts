@@ -41,7 +41,7 @@ const PLACES: { [K in keyof HoloState]: ((st: HoloState) => Told) | null } = {
     { tap: [HOME], says: ["Tidy up · alice"] },
   ],
   worktrees: (st) => [
-    { tap: ['[data-pk="sessions"]', '[data-wt="spare"] summary', '[data-wt="rest"] summary'], says: st.worktrees.map((w) => w.path) },
+    { tap: ['[data-pk="sessions"]', '[data-wt="spare"] summary', '[data-wt="rest"] summary'], says: [...st.worktrees.map((w) => w.path), "PR not known"] },
     { tap: [HOME, '.pk-card[data-page="view:worktrees"]'], says: st.worktrees.map((w) => w.path) },
   ],
   quotas: () => [{ tap: [HOME], says: ["Claude", "92%", "40%", "12 points over an even pace", "17 points under", "Codex", "please log in"] }],

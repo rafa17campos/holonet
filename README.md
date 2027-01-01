@@ -363,12 +363,15 @@ them with the session and the pull request each one was for and the space
 deleting it would free (files shared with a cache through hard links do not
 count).
 
-The ones under *Nothing pending* have no session, no lock, nothing
-uncommitted, no commit that is only there (a merged pull request at the same
-commit counts as elsewhere), no open pull request, and nobody has touched them
-in 3 days. Files git ignores, a local `.env` for instance, are not looked at:
-check before deleting. From 5 GB on there is a chip about it. holonet only
-tells; `git worktree remove <folder>` is yours to run.
+The ones under *Nothing pending* have no session, no lock, nothing uncommitted,
+no commit that is only there (a merged pull request at the same commit counts
+as elsewhere), no open pull request, and nobody has touched them in 3 days.
+Whether there is a pull request is asked to GitHub: while it does not say, or
+without a token (see Settings), the worktree is marked *PR not known* and is
+never among them. One whose repository is not on GitHub has none. Files git
+ignores, a local `.env` for instance, are not looked at: check before deleting.
+From 5 GB on there is a chip about it. holonet only tells; `git worktree remove
+<folder>` is yours to run.
 
 ## Quota used
 

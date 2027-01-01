@@ -527,6 +527,8 @@ export interface Worktree {
   title: string | null;
   session: string | null;
   pr: PullRequest | null;
+  /** GitHub has not said whether its branch has one. */
+  prUnknown?: boolean;
   /** What deleting it would free. */
   mb: number;
   usedAt: number | null;
