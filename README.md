@@ -163,7 +163,8 @@ All read-only.
   behind on disk, see "Forgotten worktrees".
 - **Quotas** (optional, through the launcher): what is spent of the plans of
   Claude Code, Codex and Antigravity, see "Quota used".
-- **Hooks** on other machines post session events to `/api/hook`.
+- **Hooks** on other machines post session events to `/api/hook`. Up to 50
+  machines and 200 sessions each are kept; yours in the settings go first.
 - **vulnwatch API** (optional, `vulnwatchUrl` in the settings): the CRITICAL
   and HIGH findings of each container with what each one is (its title, in
   English) and their fixed versions, and the

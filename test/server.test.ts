@@ -71,6 +71,28 @@ test("applyHook drops a report that arrives after a newer one", () => {
   assert.equal(s?.state, "idle");
 });
 
+test("a clock far ahead does not leave a session deaf to what comes next", () => {
+  const now = Date.now();
+  const ev = (name: string, sentAt: number) => ({ host: "testhost", sentAt, event: { session_id: "ahead-1", hook_event_name: name, prompt: "hola" } });
+  assert.equal(applyHook(ev("UserPromptSubmit", now + 365 * 86400_000), now), null);
+  assert.equal(applyHook(ev("Stop", now + 10 * 60_000), now + 10 * 60_000), null);
+  assert.equal(collectHookSessions(new Set()).find((x) => x.id === "ahead-1")?.state, "idle");
+});
+
+test("so many machines can report, and the ones in the settings keep their place", () => {
+  const now = Date.now();
+  const from = (host: string, at: number) => applyHook({ host, event: { session_id: `many-${host}`, hook_event_name: "Stop" } }, at);
+  loadSettings();
+  const kept = settings();
+  assert.ok(saveSettings({ ...kept, hosts: [hostSettings("mine")] }).ok);
+  from("mine", now - 5000);
+  for (let i = 0; i < 120; i++) from(`made-up-${i}`, now - 4000 + i);
+  const hosts = new Set(collectHookSessions(new Set()).map((s) => s.host));
+  assert.equal(hosts.size, 50);
+  assert.deepEqual([hosts.has("mine"), hosts.has("made-up-119"), hosts.has("made-up-0")], [true, true, false]);
+  assert.ok(saveSettings({ ...settings(), hosts: kept.hosts }).ok);
+});
+
 test("an idle reminder clears a session stuck as busy", () => {
   applyHook({ host: "testhost", event: { session_id: "stuck-1", hook_event_name: "UserPromptSubmit", prompt: "go" } });
   applyHook({ host: "testhost", event: { session_id: "stuck-1", hook_event_name: "Notification", notification_type: "idle_prompt", message: "Claude is waiting for your input" } });

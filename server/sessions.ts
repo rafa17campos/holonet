@@ -421,21 +421,38 @@ export function notificationState(type: string | null, message: string | null): 
   return "waiting";
 }
 
-/** Whoever has the hook token could make up sessions without end: the oldest of a machine makes room. */
+/**
+ * Whoever has the hook token could make up sessions without end: the oldest of
+ * a machine makes room, and so does the machine quiet for longest, unless it is
+ * one of the settings (40 at most).
+ */
 const MAX_PER_HOST = 200;
+const MAX_HOSTS = 50;
 function makeRoom(host: string): void {
-  const own = [...hookSessions.values()].filter((s) => s.host === host).sort((a, b) => a.lastEventAt - b.lastEventAt);
-  for (const s of own.slice(0, Math.max(0, own.length - MAX_PER_HOST + 1))) {
+  const all = [...hookSessions.values()].sort((a, b) => a.lastEventAt - b.lastEventAt);
+  const own = all.filter((s) => s.host === host);
+  const drop = own.slice(0, Math.max(0, own.length - MAX_PER_HOST + 1));
+  if (!own.length) {
+    // from the last heard to the quietest
+    const hosts = [...new Set(all.toReversed().map((s) => s.host))];
+    const spare = hosts.filter((h) => !settings().hosts.some((x) => x.id === h)).toReversed().slice(0, Math.max(0, hosts.length - MAX_HOSTS + 1));
+    drop.push(...all.filter((s) => spare.includes(s.host)));
+  }
+  for (const s of drop) {
     hookSessions.delete(s.key);
     persist({ key: s.key, gone: true });
   }
 }
+
+/** How far ahead the clock of a machine may be: taken at its word, a date of next year would silence the session until then. */
+const AHEAD_MS = 5 * 60_000;
 
 /** Applies one hook report. Returns an error string for bad input. */
 export function applyHook(raw: unknown, now = Date.now()): string | null {
   const report = parseHookBody(raw);
   if (typeof report === "string") return report;
   const { host, event: ev, registry: reg } = report;
+  if (report.sentAt) report.sentAt = Math.min(report.sentAt, now + AHEAD_MS);
   const key = `${host}/${ev.session_id}`;
   const prev = hookSessions.get(key);
   // Hooks post in the background, so a report can overtake an older one.
