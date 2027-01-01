@@ -8,7 +8,7 @@ import { fill } from "./fill.ts";
 import { isPocket } from "./nav.ts";
 
 const KEY = "holonet.lastSeen";
-/** Where the stretch of an unread summary outlives a reload. */
+/** Where the stretch of an unread summary outlives the load of a new version. */
 const KEPT = "holonet.keptSince";
 /** Away for less than this is the same visit. */
 const AWAY_MS = 30 * 60_000;

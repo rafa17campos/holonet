@@ -2,9 +2,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { assetsOf } from "../web/src/version.ts";
 
-Object.assign(globalThis, { window: { addEventListener: () => undefined } });
-const { assetsOf } = await import("../web/src/version.ts");
 
 test("the files of a page: from its HTML or its tags, in any order, and none when it is not ours", () => {
   const html = '<script type="module" crossorigin src="./assets/index-B-HJj_wx.js"></script><link rel="stylesheet" href="./assets/index-BKH.css"><link href="/icon.png">';

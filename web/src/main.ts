@@ -8,7 +8,7 @@ import { PocketView } from "./pocket.ts";
 import { Scene } from "./scene.ts";
 import { startTrends, onTrends } from "./trends.ts";
 import { checkSession, signedIn } from "./auth.ts";
-import { checkVersion } from "./version.ts";
+import { newVersion } from "./version.ts";
 import "./style.css";
 import "./console.css";
 
@@ -148,7 +148,7 @@ function connect(): void {
   source.onmessage = (e) => {
     heard();
     apply(JSON.parse(e.data));
-    void checkVersion(() => panel.keepDigest());
+    void newVersion().then((is) => is !== null && panel.setNewVersion(is));
   };
   source.addEventListener("patch", (e) => {
     heard();

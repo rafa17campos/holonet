@@ -471,8 +471,8 @@ The stream sends the whole state once, then a `patch` event with only what
 changed (hosts whose containers did not change go without them; new log
 events only) and a `tick` with the sources every 15 s. The client reopens the
 stream when it has heard nothing for 40 s and dims the map meanwhile. Each time
-it opens, the page looks for a newer version of itself and loads it, once
-nothing is being written and nobody has touched it for 30 s (`web/src/version.ts`). Requests
+it opens, the page looks for a newer version of itself and, if there is one,
+says so in the header with a button to load it (`web/src/version.ts`). Requests
 whose `Host` is not an accepted name get 421 (DNS rebinding).
 
 ## Text mode
