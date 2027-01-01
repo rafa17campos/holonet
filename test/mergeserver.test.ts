@@ -137,6 +137,8 @@ test("a merge nobody said the end of is looked up on GitHub, and only then writt
   await settleMerges();
   assert.equal(mergeState(id)!.state, "checking", "still open, and there is time left");
   await assert.rejects(merge(ref), /not known yet/, "not twice");
+  const row = () => snapshot().pulls.find((p) => p.number === 12);
+  assert.equal(row()!.merging, true, "on any page, also after a reload");
   world.down = true;
   await settleMerges();
   assert.equal(mergeState(id)!.state, "checking", "GitHub not answering says nothing");

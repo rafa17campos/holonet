@@ -30,7 +30,7 @@ export function pullsChip(st: HoloState): string | null {
 export const pullAuthor = (p: Pick<OpenPull, "author" | "fork">) => `${esc(p.author ?? t("prNoAuthor"))}${p.fork ? ` · <span class="warn-text">${esc(t("prFork"))}</span>` : ""}`;
 
 /** "draft · checks red · has conflicts", what is known of it. */
-export const pullNotes = (p: OpenPull): string[] => [p.draft ? esc(t("prDraft")) : "", checksHtml(p.checks), p.conflict ? `<span class="bad-text">${esc(t("pullConflict"))}</span>` : "", isReady(p) ? `<span class="warn-text">${esc(t("pullReady"))}</span>` : ""].filter(Boolean);
+export const pullNotes = (p: OpenPull): string[] => [p.draft ? esc(t("prDraft")) : "", checksHtml(p.checks), p.conflict ? `<span class="bad-text">${esc(t("pullConflict"))}</span>` : "", p.merging ? esc(t("pullMerging")) : isReady(p) ? `<span class="warn-text">${esc(t("pullReady"))}</span>` : ""].filter(Boolean);
 
 export const worktreeName = (w: Worktree) => w.title ?? w.branch ?? w.path.split("/").pop()!;
 

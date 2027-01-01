@@ -710,6 +710,48 @@ test("a pull request is merged with a passkey for the commit on screen", async (
   await page.unrouteAll();
 });
 
+test("a merge not known yet says so on its row, keeps nobody from another, and is not asked about for ever", async () => {
+  let status = 200;
+  let looks = 0;
+  await page.route("**/api/passkey/confirm/options", (r) => r.fulfill({ json: { challenge: "AQ", rpId: "localhost", allow: [] } }));
+  await page.route("**/api/merge", (r) => r.fulfill({ status: 202, json: { checking: 6 } }));
+  await page.route("**/api/merge?id=6", (r) => (looks++, r.fulfill({ status, json: { state: "checking", branch: null, error: null } })));
+  await page.evaluate(() => {
+    const b = new Uint8Array([1]).buffer;
+    navigator.credentials.get = async () => ({ rawId: b, response: { clientDataJSON: b, authenticatorData: b, signature: b } }) as never;
+  });
+  const dialog = page.locator(".legend.jobs-dlg:not([hidden])");
+  const row = (title: string) => page.locator('.cx-list [data-key^="pr:"]', { hasText: title });
+  push((st) => void Object.assign(st.pulls[1], { draft: false, checks: "ok", fork: false }));
+  await run("pulls");
+  await row("Later").locator("[data-merge]").waitFor({ state: "attached" });
+  const ask = async () => {
+    await run("pulls tidy");
+    await press("M");
+    await dialog.locator("[data-go]").click();
+    await dialog.getByText("Not known yet whether it was merged").waitFor();
+  };
+  await ask();
+  await press("Escape");
+  await run("pulls later");
+  await press("M");
+  assert.match(await dialog.innerText(), /acme\/lib #9/);
+  assert.ok(await dialog.locator("[data-go]").isEnabled());
+  await press("Escape");
+  status = 404;
+  await ask();
+  await dialog.locator(".f-status.bad", { hasText: "Nobody could say whether it was merged" }).waitFor();
+  const before = looks;
+  await page.waitForTimeout(3500);
+  assert.equal(looks, before, "it is not asked again");
+  await press("Escape");
+  await run("pulls tidy");
+  push((st) => void (st.pulls[0].merging = true));
+  await row("Tidy up").filter({ hasText: "merge asked for, checking how it went" }).waitFor();
+  assert.equal(await row("Tidy up").locator("[data-merge]").count(), 0);
+  await page.unrouteAll();
+});
+
 test("a task nobody could say the end of is told apart from one that failed", async () => {
   const job = { id: 4, at: now, user: "alice", kind: "alert", subject: "alpha", status: "checking", state: null, url: null, error: "timeout" };
   await page.route("**/api/jobs", (r) => r.fulfill({ json: { jobs: [job], passkey: { address: "localhost", usable: true, elsewhere: [] }, ready: true } }));

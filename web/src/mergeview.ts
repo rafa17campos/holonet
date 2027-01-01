@@ -31,7 +31,10 @@ export class MergeView {
   private target: Target | null = null;
   private from: HTMLElement | null = null;
   private deleteBranch = true;
+  /** Waiting for the answer... */
   private busy = false;
+  /** ...or only looking at how the one on screen goes, which goes on without this. */
+  private following = false;
   private done: Merged | null = null;
   private status: { text: string; bad: boolean } | null = null;
 
@@ -68,6 +71,7 @@ export class MergeView {
     // one still on its way keeps the dialog: its answer belongs there
     if (!this.busy) {
       this.target = target;
+      this.following = false;
       this.deleteBranch = true;
       this.done = null;
       this.status = null;
@@ -85,19 +89,20 @@ export class MergeView {
   }
 
   private async merge(): Promise<void> {
-    if (!this.target || this.busy) return;
-    const { repo, number, head, base } = this.target;
+    const target = this.target;
+    if (!target || this.busy || this.following) return;
+    const { repo, number, head, base } = target;
     this.busy = true;
     this.status = { text: t("mergeDoing"), bad: false };
     this.draw();
     const result = await mergePull({ repo, number, head, base, deleteBranch: this.deleteBranch });
+    this.busy = false;
     if (result.ok && "checking" in result.done) {
-      // it goes on by itself: this only follows it
+      this.following = true;
       this.status = { text: t("mergeChecking"), bad: false };
       this.draw();
-      return void this.follow(result.done.checking);
+      return void this.follow(result.done.checking, target);
     }
-    this.busy = false;
     if (result.ok) {
       this.done = result.done as Merged;
       this.status = null;
@@ -106,25 +111,29 @@ export class MergeView {
     if (!this.dlg.hidden) this.dlg.querySelector<HTMLElement>("[data-go], .close")?.focus();
   }
 
-  /** Until somebody can say how it went. */
-  private async follow(id: number): Promise<void> {
+  /** Until somebody can say how it went, while it is on screen: its row tells it too. */
+  private async follow(id: number, target: Target): Promise<void> {
+    const gone = () => this.dlg.hidden || this.target !== target;
+    if (gone()) return;
     const now = await mergeState(id);
-    if (!now || now.state === "checking") return void window.setTimeout(() => void this.follow(id), 3000);
-    this.busy = false;
+    if (gone()) return;
+    if (!now || now.state === "checking") return void window.setTimeout(() => void this.follow(id, target), 3000);
+    this.following = false;
     if (now.state === "merged") {
       this.done = { merged: true, branch: now.branch ?? "unknown" };
       this.status = null;
-    } else this.status = { text: now.state === "unknown" ? t("mergeUnknown") : `${t("mergeFailed")}: ${now.error ?? ""}`, bad: true };
+    } else this.status = { text: now.state === "unknown" ? `${t("mergeUnknown")}${now.error ? ` (${now.error})` : ""}` : `${t("mergeFailed")}: ${now.error ?? ""}`, bad: true };
     this.draw();
   }
 
   private draw(): void {
     const p = this.target!;
+    const off = this.busy || this.following ? "disabled" : "";
     const main = this.done
       ? `<p>${esc(t("mergeDone"))} ${esc(t(BRANCH[this.done.branch]))}</p>${p.deploys ? `<p class="hint">${esc(t("mergeDeploying"))}</p>` : ""}`
       : `<p>${esc(t("mergeWhat"))}</p>${p.deploys ? `<p class="warn-text">${esc(t("mergeDeploys"))}</p>` : ""}
-        ${p.autoDelete ? `<p class="hint">${esc(t("mergeBranchAuto"))}</p>` : `<label class="check"><input type="checkbox" name="branch" ${this.deleteBranch ? "checked" : ""} ${this.busy ? "disabled" : ""}> ${esc(t("mergeBranchToo"))}</label>`}
-        <div class="f-actions"><button class="btn primary" data-go ${this.busy ? "disabled" : ""}>${esc(t("jobConfirm"))}</button> <button class="btn" data-cancel>${esc(t("vulnCancel"))}</button></div>`;
+        ${p.autoDelete ? `<p class="hint">${esc(t("mergeBranchAuto"))}</p>` : `<label class="check"><input type="checkbox" name="branch" ${this.deleteBranch ? "checked" : ""} ${off}> ${esc(t("mergeBranchToo"))}</label>`}
+        <div class="f-actions"><button class="btn primary" data-go ${off}>${esc(t("jobConfirm"))}</button> <button class="btn" data-cancel>${esc(t("vulnCancel"))}</button></div>`;
     this.dlg.innerHTML = `<div class="legend-card"><button class="close" aria-label="${esc(t("close"))}">✕</button><h2>${esc(t("mergeTitle"))}</h2>
       <p><b>${esc(p.title)}</b><br>${esc(t("cxAuthor"))}: ${pullAuthor(p)}<br><a href="${esc(p.url)}" target="_blank" rel="noreferrer">${esc(`${p.repo} #${p.number}`)}</a> · <code>${esc(p.head.slice(0, 7))}</code> → <code>${esc(p.base)}</code></p>${p.fork ? `<p class="warn-text">${esc(t("mergeFork"))}</p>` : ""}${main}
       <p class="f-status${this.status?.bad ? " bad" : ""}" role="status">${esc(this.status?.text ?? "")}</p></div>`;

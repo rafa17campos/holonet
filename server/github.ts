@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import type { MergeRules, OpenPull, PullRequest, Session } from "../shared/types.ts";
 import { deploysFrom } from "../shared/pulls.ts";
 import { CONFIG } from "./config.ts";
+import { db } from "./db.ts";
 import { ask, launcherReady } from "./launcher.ts";
 
 type PrState = Pick<PullRequest, "state" | "checks">;
@@ -95,13 +96,14 @@ interface OwnRepos {
   viewer: { repositories: { nodes: { nameWithOwner: string; deleteBranchOnMerge?: boolean; pullRequests: { nodes: PullNode[] } }[] } };
 }
 
-let pulls: Omit<OpenPull, "merge">[] = [];
+let pulls: Omit<OpenPull, "merge" | "merging">[] = [];
 const NO_RULES: MergeRules = { owners: [], deploys: [], forks: false };
 let rules = NO_RULES;
 export const openPulls = (): OpenPull[] => {
   const on = launcherReady();
   const mine = (repo: string) => rules.owners.some((o) => repo.toLowerCase().startsWith(`${o.toLowerCase()}/`));
-  return pulls.map((p) => ({ ...p, merge: !on || !mine(p.repo) || (p.fork && !rules.forks) ? null : deploysFrom(rules.deploys, p) ? "deploys" : "merges" }));
+  const merging = new Set((db().prepare("SELECT url FROM merges WHERE status = 'asked'").all() as { url: string }[]).map((r) => r.url));
+  return pulls.map((p) => ({ ...p, ...(merging.has(p.url) ? { merging: true as const } : {}), merge: !on || !mine(p.repo) || (p.fork && !rules.forks) ? null : deploysFrom(rules.deploys, p) ? "deploys" : "merges" }));
 };
 /** Merged from here, until GitHub's answers stop listing them as open: one may have been asked for before. */
 const merged = new Set<string>();

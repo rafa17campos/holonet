@@ -152,11 +152,13 @@ export async function mergePull(pull: MergeRef): Promise<{ ok: true; done: Merge
   }
 }
 
-/** How a merge nobody said the end of is going; null when the server does not answer. */
+/** How a merge nobody said the end of is going; null when the server does not answer now. */
 export async function mergeState(id: number): Promise<MergeState | null> {
   const res = await fetch(`api/merge?id=${id}`).catch(() => null);
   if (res?.status === 401) startOver();
-  return res?.ok ? res.json() : null;
+  // not for us any more, or not there: nobody is going to say
+  if (res?.status === 403 || res?.status === 404) return { state: "unknown", branch: null, error: null };
+  return res?.ok ? res.json().catch(() => null) : null;
 }
 
 export async function getJobs(): Promise<{ ready: boolean; passkey: PasskeyHere; jobs: Job[] } | null> {

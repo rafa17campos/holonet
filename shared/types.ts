@@ -490,6 +490,8 @@ export interface OpenPull {
   autoDelete: boolean;
   /** What merging it from here does; null when it cannot be done from here. */
   merge: "merges" | "deploys" | null;
+  /** It was asked to be merged from here and nobody has said how it went yet. */
+  merging?: true;
 }
 
 /** A pull request as it was when somebody said yes to merging it. */
