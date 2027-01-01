@@ -308,7 +308,7 @@ const hookSessions = new Map<string, HookSession>();
 /**
  * Hook sessions on disk: every change appends the session as one line, a
  * forgotten one appends a tombstone. Loading keeps the last line per key; the
- * file is compacted to the live sessions when it outgrows 1 MB.
+ * file is compacted to the live sessions past 1 MB, once it has doubled.
  */
 type HookLine = HookSession | { key: string; gone: true };
 let journal: Journal<HookLine> | null = null;

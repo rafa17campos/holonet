@@ -211,6 +211,16 @@ test("Journal appends lines, skips a torn one and compacts atomically", async ()
   assert.equal(readFileSync(path, "utf8").trim().split("\n").length, 3);
 });
 
+test("a journal that stays big after compacting waits until it doubles", async () => {
+  const { Journal } = await import("../server/journal.ts");
+  const j = new Journal<{ n: number }>(join(process.env.HOLONET_DATA_DIR!, "j-big.jsonl"), 200);
+  const many = Array.from({ length: 40 }, (_, n) => ({ n: 100 + n })); // 400 bytes
+  j.compact(many);
+  let added = 0;
+  for (; !j.oversized; added++) j.append({ n: 100 });
+  assert.equal(added, 41);
+});
+
 test("hook sessions survive a restart from the journal, tombstones included", async () => {
   const { readFileSync } = await import("node:fs");
   applyHook({ host: "testhost", event: { session_id: "persist-1", hook_event_name: "UserPromptSubmit", prompt: "hola" } });

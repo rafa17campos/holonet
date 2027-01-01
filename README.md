@@ -603,7 +603,7 @@ The compose project lives in `~/docker/docker-compose/holonet`
 State on disk (`HOLONET_DATA_DIR`) is append-only JSON lines: `events.jsonl`
 (every log event, kept back to the last 10,000 when it passes 4 MB) and
 `hook-sessions.jsonl` (each change of a remote session, last line per key
-wins, tombstones for forgotten ones; compacted at 1 MB) and `lan.jsonl`. The
+wins, tombstones for forgotten ones; compacted past 1 MB, once it has doubled) and `lan.jsonl`. The
 settings are `settings.json`, rewritten only when you save. Accounts,
 passkeys, open sessions, the audit log (every login, failure, save, mark,
 task and merge), the tasks for Claude, the merges asked for, what was put off and the image each container last
