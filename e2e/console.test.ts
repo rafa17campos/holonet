@@ -729,9 +729,9 @@ test("a merge not known yet says so on its row, keeps nobody from another, and i
     await run("pulls tidy");
     await press("M");
     await dialog.locator("[data-go]").click();
-    await dialog.getByText("Not known yet whether it was merged").waitFor();
   };
   await ask();
+  await dialog.getByText("Not known yet whether it was merged").waitFor();
   await press("Escape");
   await run("pulls later");
   await press("M");
