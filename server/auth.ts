@@ -14,6 +14,7 @@
 //   agents for 12 hours. Only hashes of the sessions are kept; they survive restarts.
 // - Failed logins slow every password login down (the server sits behind a
 //   proxy, so there is no client address to count per); passkeys still work.
+//   Logging in clears the failures of that account only.
 // - Every login, failure and change goes to the audit log.
 //
 // All of it is in holonet.db, see db.ts.
@@ -195,16 +196,20 @@ function openSession(req: IncomingMessage, res: ServerResponse, user: User, how:
   db().prepare("INSERT INTO sessions (id, user, created_at, last_seen, device, how, passkey) VALUES (?, ?, ?, ?, ?, ?, ?)").run(digest(token), user.name, now, now, device, how, passkey);
   res.setHeader("Set-Cookie", cookie(token, LIFE[user.role].idle / 1000));
   audit(user.name, "login", { how, device });
+  failures.delete(user.name);
 }
 
 // --- login throttling ------------------------------------------------------------
 
-let failures = 0;
-let lockedUntil = 0;
+/** Per account, so that getting into one says nothing of the tries at another. All the names that do not exist share NOBODY. */
+const failures = new Map<string, { count: number; at: number; until: number }>();
+const NOBODY = "";
 
 /** Seconds to wait before the next attempt is even checked. */
 export function loginWait(): number {
-  return Math.max(0, Math.ceil((lockedUntil - Date.now()) / 1000));
+  const now = Date.now();
+  for (const [name, f] of failures) if (now - f.at > DAY) failures.delete(name);
+  return Math.max(0, ...[...failures.values()].map((f) => Math.ceil((f.until - now) / 1000)));
 }
 
 export async function login(name: string, password: string, req: IncomingMessage, res: ServerResponse): Promise<{ ok: true; user: string } | { ok: false; status: number; error: string; retryAfter?: number }> {
@@ -217,15 +222,19 @@ export async function login(name: string, password: string, req: IncomingMessage
   // Counted as a failure before checking it, which takes a while: attempts sent
   // all at once must not all get in before the first one fails.
   // 5 free tries, then 2, 4, 8… seconds, up to 15 minutes, for everyone
-  failures++;
-  if (failures >= 5) lockedUntil = Date.now() + Math.min(15 * 60, 2 ** (failures - 4)) * 1000;
+  const now = Date.now();
+  const mine = failures.get(user?.name ?? NOBODY) ?? { count: 0, at: 0, until: 0 };
+  failures.set(user?.name ?? NOBODY, mine);
+  mine.count++;
+  mine.at = now;
+  const all = [...failures.values()].reduce((n, f) => n + f.count, 0);
+  if (all >= 5) mine.until = now + Math.min(15 * 60, 2 ** (all - 4)) * 1000;
   const good = await verify(password, user?.hash ?? DUMMY);
   if (!user || !good) {
     audit(null, "login_failed", { user: String(name).slice(0, 32) });
     return { ok: false, status: 401, error: "wrong user or password" };
   }
-  failures = 0;
-  lockedUntil = 0;
+  failures.delete(NOBODY);
   openSession(req, res, user, "password");
   return { ok: true, user: user.name };
 }
