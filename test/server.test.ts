@@ -1,7 +1,7 @@
 // Unit tests for the server's pure parts: run with `npm test`.
 
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -189,6 +189,7 @@ test("hostsOf lists the usable addresses and refuses big ranges", () => {
   assert.equal(all[0], "10.20.30.1");
   assert.equal(all.at(-1), "10.20.30.254");
   assert.throws(() => hostsOf("10.0.0.0/8"));
+  assert.throws(() => hostsOf("203.0.113.0/24"), /not a home network/);
 });
 
 test("readArp keeps complete entries of the subnet", () => {
@@ -291,6 +292,8 @@ test("validateSettings accepts a full document and rejects the dangerous bits", 
   assert.match(String(bad({ hosts: [hostSettings("Bad Id")] })), /not valid/);
   assert.match(String(bad({ routes: [{ url: "https://x.org", host: "nobody" }] })), /no machine/);
   assert.match(String(bad({ lanCidr: "10.0.0.0/8" })), /22 to \/30/);
+  for (const lanCidr of ["203.0.113.0/24", "172.15.0.0/24", "172.32.0.0/24", "192.167.0.0/24", "100.63.0.0/22", "100.128.0.0/22", "127.0.0.0/24", "169.254.0.0/24"]) assert.match(String(bad({ lanCidr })), /must be inside/, lanCidr);
+  for (const lanCidr of ["", "10.0.0.0/22", "172.16.0.0/24", "172.31.255.0/24", "192.168.1.0/24", "100.64.0.0/22", "100.127.252.0/22"]) assert.equal(typeof bad({ lanCidr }), "object", lanCidr);
   assert.match(String(bad({ hosts: [hostSettings("alpha", { diskMount: "/x; rm -rf" })] })), /not valid/);
 });
 
@@ -308,6 +311,21 @@ test("saveSettings needs the current revision and keeps the previous file", () =
   assert.equal(factionOf("my-app", "acme/my-app"), "jawa");
   assert.ok(saveSettings({ ...settings(), factions: { "my-app": "hunter" } }).ok);
   assert.equal(factionOf("my-app", "acme/my-app"), "hunter", "your choice before the rules");
+});
+
+test("a network saved before it was checked does not stop the start, and is not saved again", (t) => {
+  const warn = t.mock.method(console, "warn", () => undefined);
+  const path = join(process.env.HOLONET_DATA_DIR!, "settings.json");
+  const before = readFileSync(path, "utf8");
+  writeFileSync(path, JSON.stringify({ ...settings(), lanCidr: "203.0.113.0/24" }));
+  loadSettings();
+  assert.equal(settings().lanCidr, "203.0.113.0/24");
+  assert.equal(warn.mock.callCount(), 1);
+  const again = saveSettings({ ...settings() });
+  assert.match(!again.ok ? again.error : "saved", /must be inside/);
+  assert.ok(saveSettings({ ...settings(), lanCidr: "" }).ok);
+  writeFileSync(path, before);
+  loadSettings();
 });
 
 test("applyLanSettings: your label wins, machines are matched by LAN address or name", () => {

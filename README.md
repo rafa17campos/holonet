@@ -182,7 +182,8 @@ All read-only.
 - **Home LAN scan** (`server/lan.ts`, every 15 minutes, first one 10 s after
   start) from the server's network, unprivileged and with no extra tools: a
   TCP connect to port 80 of every address of the home network in the
-  settings (empty turns it off) so the kernel ARPs them, then
+  settings (empty turns it off; only 10/8, 172.16/12, 192.168/16 and 100.64/10
+  are taken) so the kernel ARPs them, then
   `/proc/net/arp`; mDNS (legacy unicast), SSDP/UPnP and NetBIOS names; about 30
   common TCP ports with the page title, TLS certificate and SSH banner; the
   maker from the MAC prefix (Wireshark's `manuf`, downloaded to the data dir

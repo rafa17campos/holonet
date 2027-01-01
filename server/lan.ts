@@ -22,6 +22,7 @@ import { connect as tlsConnect } from "node:tls";
 import { gunzipSync } from "node:zlib";
 import type { LanDevice, LanHa, LanKind, LanPast, LanPort, LanWhat, Settings } from "../shared/types.ts";
 import { CONFIG } from "./config.ts";
+import { isHomeNet } from "./settings.ts";
 
 // --- ports ---------------------------------------------------------------------
 
@@ -77,6 +78,7 @@ export function hostsOf(cidr: string): string[] {
   const [base, bitsText] = cidr.split("/");
   const bits = Number(bitsText);
   if (!(bits >= 22 && bits <= 30)) throw new Error(`refusing to scan ${cidr}: use a /22 to /30`);
+  if (!isHomeNet(cidr)) throw new Error(`refusing to scan ${cidr}: it is not a home network`);
   const size = 2 ** (32 - bits);
   const start = (ipToInt(base) & ~(size - 1)) >>> 0;
   return Array.from({ length: size - 2 }, (_, i) => intToIp(start + 1 + i));
