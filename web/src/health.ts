@@ -1,4 +1,4 @@
-// Words for the slow things: backups, disks, keys, certificates.
+// Words for the slow things: backups, disks, keys, certificates, reboots.
 
 import type { HealthItem, HoloState, HostState } from "../../shared/types.ts";
 import { ago, t } from "./i18n.ts";
@@ -7,7 +7,7 @@ import { trendOf } from "./trends.ts";
 /** A disk that fills up sooner than this is worth saying out loud. */
 export const DISK_SOON_DAYS = 30;
 
-const KIND = { backup: "hBackup", backup_check: "hCheck", offsite: "hOffsite", disk: "hDisk", key: "hKey", cert: "hCert" } as const;
+const KIND = { backup: "hBackup", backup_check: "hCheck", offsite: "hOffsite", disk: "hDisk", key: "hKey", cert: "hCert", reboot: "hReboot" } as const;
 export const healthKind = (i: HealthItem) => t(KIND[i.kind]);
 
 export function healthText(i: HealthItem): string {
@@ -19,6 +19,10 @@ export function healthText(i: HealthItem): string {
       d.reallocated ? `${d.reallocated} ${t("hReallocated")}` : "",
       d.years !== null ? t("hYears").replace("{n}", String(d.years)) : "",
     ].filter(Boolean).join(" · ");
+  }
+  if (i.kind === "reboot") {
+    if (i.level === "ok") return t("hRebootNone");
+    return i.at === null ? t("hRebootPending") : t("hRebootSince").replace("{ago}", ago(i.at));
   }
   if (i.at === null) return t("unknown");
   if (i.kind === "key" || i.kind === "cert") {

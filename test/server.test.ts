@@ -376,6 +376,8 @@ test("buildHealth: levels by age and expiry, virtual disks left out", async () =
       s({ instance: "https://b.home.example/", fingerprint_sha256: "f1", subjectalternative: "home.example,*.home.example", issuer: "CN=R1,O=Let's Encrypt,C=US" }, 1),
       s({ instance: "https://own.home.example/", fingerprint_sha256: "f2", subjectalternative: "home.example,own.home.example", issuer: "CN=R1" }, 1),
     ],
+    reboot: [s({ instance: "a:9100", job: "a" }, 1), s({ instance: "b:9100", job: "b" }, 0), s({ instance: "c:9100", job: "c" }, 1)],
+    rebootClear: [s({ instance: "a:9100", job: "a" }, sec(-2)), s({ instance: "b:9100", job: "b" }, sec(0))],
   }, (m) => m.host ?? null, now);
   const level = (id: string) => items.find((i) => i.id === id)?.level;
   assert.equal(level("backup:a"), "ok");
@@ -390,6 +392,8 @@ test("buildHealth: levels by age and expiry, virtual disks left out", async () =
   assert.deepEqual([shared?.subject, shared?.level, shared?.cert], ["*.home.example", "warn", { issuer: "Let's Encrypt", sites: ["a.home.example", "b.home.example"] }]);
   assert.equal(items.find((i) => i.id === "cert:f2")?.subject, "own.home.example");
   assert.equal(items.filter((i) => i.kind === "cert").length, 3);
+  const reboots = items.filter((i) => i.kind === "reboot").map((i) => [i.subject, i.level, i.at]);
+  assert.deepEqual(reboots, [["a", "warn", now - 2 * 86400_000], ["c", "warn", null], ["b", "ok", null]], "pending since it was last clear, if that is known");
   assert.equal(items[0].level, "bad");
 });
 
