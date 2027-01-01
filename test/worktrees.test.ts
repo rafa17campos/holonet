@@ -82,16 +82,18 @@ test("a pull request nobody has said anything about is not the same as none", as
   await once(launcher, "listening");
   writeFileSync(join(box, "token"), "t");
   Object.assign(CONFIG, { launcherSocket: path, githubTokenFile: "" });
-  const row = (branch: string) => worktreeList([]).find((w) => w.path === `/w/${branch}`)!;
-  const told = (branch: string) => [row(branch).pr?.number ?? null, row(branch).prUnknown ?? false, row(branch).spare];
+  const told = (branch: string, now = Date.now()) => {
+    const row = worktreeList([], now).find((w) => w.path === `/w/${branch}`)!;
+    return [row.pr?.number ?? null, row.prUnknown ?? false, row.spare];
+  };
 
   await refreshWorktrees();
   assert.deepEqual([told("b0"), told("elsewhere")], [[null, true, false], [null, false, true]], "without a token");
 
   CONFIG.githubTokenFile = join(box, "token");
-  let down = true;
+  let down: boolean | "second" = true;
   globalThis.fetch = (async (_: string, init: { body: string }) => {
-    if (down) return new Response("", { status: 502 });
+    if (down === true || (down && init.body.includes('\\"b64\\"'))) return new Response("", { status: 502 });
     const data: Record<string, unknown> = {};
     for (const [, alias, name, branch] of JSON.parse(init.body).query.matchAll(/(b\d+): repository\(owner: "acme", name: "(\w+)"\) \{ pullRequests\(headRefName: "(\w+)"/g)) {
       data[alias] = name === "hidden" ? null : { pullRequests: { nodes: branch === "b64" ? [{ number: 7, url: "https://github.com/acme/app/pull/7", state: "OPEN", headRefOid: "abc" }] : [] } };
@@ -109,6 +111,32 @@ test("a pull request nobody has said anything about is not the same as none", as
   down = true;
   await refreshWorktrees();
   assert.deepEqual([told("b0"), told("b64")], [[null, false, true], [7, false, false]], "what it said last is kept");
+
+  // not for ever: a pull request may have been opened since
+  const now = Date.now();
+  const MIN = 60_000;
+  await refreshWorktrees(now + 30 * MIN);
+  assert.deepEqual(told("b0", now + 30 * MIN), [null, false, true]);
+  await refreshWorktrees(now + 40 * MIN);
+  assert.deepEqual([told("b0", now + 40 * MIN), told("elsewhere", now + 40 * MIN)], [[null, true, false], [null, false, true]]);
+
+  down = "second";
+  await refreshWorktrees(now + 50 * MIN);
+  assert.deepEqual([told("b0", now + 50 * MIN), told("b64", now + 50 * MIN)], [[null, false, true], [null, true, false]], "a batch that fails does not take the others with it");
+
+  // the launcher stopped: they are still there, and after a while nobody knows how
+  CONFIG.launcherSocket = join(box, "stopped.sock");
+  await refreshWorktrees(now + 60 * MIN);
+  assert.deepEqual(told("elsewhere", now + 60 * MIN), [null, false, true]);
+  assert.deepEqual(told("elsewhere", now + 90 * MIN), [null, false, false]);
+  CONFIG.launcherSocket = path;
+
+  CONFIG.githubTokenFile = "";
+  await refreshWorktrees(now + 61 * MIN);
+  assert.deepEqual(told("b0", now + 61 * MIN), [null, true, false], "without a token, at once");
+  CONFIG.launcherSocket = "";
+  await refreshWorktrees();
+  assert.deepEqual(worktreeList([]), []);
 });
 
 test("a session works in a worktree by its folder or because it was told to", () => {

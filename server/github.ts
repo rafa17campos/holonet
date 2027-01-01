@@ -177,7 +177,14 @@ export async function branchPrs(branches: { slug: string; branch: string }[]): P
   const token = tokenNow();
   const list = branches.filter((b) => b.slug.split("/").every((x) => NAME_RE.test(x)));
   const out = new Map<string, BranchPr | null>();
-  for (let i = 0; token && i < list.length; i += BRANCHES) for (const [k, pr] of await askBranches(token, list.slice(i, i + BRANCHES))) out.set(k, pr);
+  for (let i = 0; token && i < list.length; i += BRANCHES) {
+    try {
+      for (const [k, pr] of await askBranches(token, list.slice(i, i + BRANCHES))) out.set(k, pr);
+    } catch (err) {
+      // the others may do better
+      console.error("pull requests of the worktrees:", (err as Error).message);
+    }
+  }
   return out;
 }
 
