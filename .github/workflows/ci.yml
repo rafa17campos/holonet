@@ -39,6 +39,8 @@ jobs:
           docker build -t holonet:ci --provenance=false \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --label org.opencontainers.image.revision=${{ github.sha }} .
+      - name: It says which commit it is, which publishing relies on
+        run: test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' holonet:ci)" = "$GITHUB_SHA"
       - name: The image starts and answers
         run: |
           data=$(mktemp -d) && chmod 777 "$data"
@@ -82,15 +84,32 @@ jobs:
           docker push "$IMAGE:sha-${GITHUB_SHA::7}"
       - name: It is one version of the package
         run: docker manifest inspect "$IMAGE:sha-${GITHUB_SHA::7}" | jq -e 'has("manifests") | not'
-      # running an old commit again must not take the installs back to it
-      - name: Move main to it, if it is still the last commit
+      # Running an old commit again must not take the installs back to it. Compared with what main
+      # was built from, not with the last commit: that one may never publish ([skip ci], a failure).
+      - name: Move main to it, if it is ahead
         id: main
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            echo "::notice::main is at $head now: only the image of this commit was published"
+          built=
+          if out=$(docker pull -q "$IMAGE:main" 2>&1); then
+            built=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE:main")
+          elif ! grep -qiE 'manifest unknown|not found' <<< "$out"; then
+            echo "::error::could not read $IMAGE:main: $out"
+            exit 1
+          fi
+          # the first one, or built from nobody knows what: it moves
+          where=ahead
+          if [[ $built =~ ^[0-9a-f]{40}$ ]] && ! where=$(gh api "repos/$GITHUB_REPOSITORY/compare/$built...$GITHUB_SHA" --jq .status 2> why); then
+            grep -q 'HTTP 404' why || { cat why >&2; exit 1; }
+            where=ahead
+          fi
+          # the history of main was written again: only its last commit
+          if [ "$where" = diverged ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA" ]; then where=ahead; fi
+          if [ "$where" != ahead ] && [ "$where" != identical ]; then
+            said="main was not moved: it is at $built, and this commit is $where. Only sha-${GITHUB_SHA::7} was published."
+            echo "::warning::$said"
+            echo "$said" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           docker tag holonet:ci "$IMAGE:main"
