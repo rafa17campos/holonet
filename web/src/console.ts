@@ -3,7 +3,7 @@
 // nothing can be done on the map and not here. "/" filters, ":" goes anywhere.
 
 import type { HoloState } from "../../shared/types.ts";
-import { ALIASES, badges, columnOf, placeOf, searchable, VIEWS, viewOf, viewTitle, type Box, type Column, type Row, type View, type ViewId } from "./consoleviews.ts";
+import { ALIASES, badges, columnOf, listsOf, placeOf, searchable, tabBadge, tabOf, TABS, tabTitle, VIEWS, viewOf, viewTitle, type Box, type Column, type Row, type TabId, type View, type ViewId } from "./consoleviews.ts";
 import { esc } from "./editor.ts";
 import { fill } from "./fill.ts";
 import { ago, getLang, t, tEvent } from "./i18n.ts";
@@ -29,7 +29,7 @@ type Theme = (typeof THEMES)[number];
 const STORE = "holonet.console";
 const HISTORY = "holonet.console.history";
 const BOXES: Box[] = ["now", "machines", "sessions", "quotas", "log"];
-/** The digit of each view: the first ten have one. */
+/** The digit of each entry of the menu: the first ten have one. */
 const digit = (i: number) => (i < 9 ? String(i + 1) : i === 9 ? "0" : "");
 
 interface Place {
@@ -37,7 +37,21 @@ interface Place {
   key: string | null;
   at: number;
   filter: string;
-  sort: { id: string; down: boolean } | null;
+  sort: Partial<Record<ViewId, Sort>>;
+  /** The list the cursor goes to next, unless it is in it already. */
+  land: ViewId | null;
+}
+
+interface Sort {
+  id: string;
+  down: boolean;
+}
+
+/** One of the lists on screen, with the rows the filter leaves. */
+interface Part {
+  id: ViewId;
+  view: View;
+  rows: Row[];
 }
 
 interface Suggestion {
@@ -70,11 +84,12 @@ export class Console {
 
   private host: ConsoleHost;
   private state: HoloState | null = null;
-  private view: ViewId = "home";
-  private places = new Map<ViewId, Place>();
-  private trail: ViewId[] = [];
+  private view: TabId = "home";
+  private places = new Map<TabId, Place>();
+  private trail: TabId[] = [];
+  private parts: Part[] = [];
+  /** Those of every part, one after another: the cursor goes through all of them. */
   private rows: Row[] = [];
-  private columns: Column[] = [];
   private terms: Term[] = [];
 
   private mode: "filter" | "command" | null = null;
@@ -84,7 +99,7 @@ export class Console {
   private past = -1;
   private flashTimer = 0;
   private followTimer = 0;
-  private prefs: { theme: Theme; crt: boolean; view: ViewId } = { theme: "holo", crt: true, view: "home", ...load(STORE, {}) };
+  private prefs: { theme: Theme; crt: boolean; view: TabId } = { theme: "holo", crt: true, view: "home", ...load(STORE, {}) };
 
   constructor(root: HTMLElement, host: ConsoleHost) {
     this.host = host;
@@ -110,7 +125,8 @@ export class Console {
     this.input = q<HTMLInputElement>(".cx-prompt input");
     this.msg = q(".cx-msg");
     this.keybar = q(".cx-keys");
-    if ((VIEWS as readonly string[]).includes(this.prefs.view)) this.view = this.prefs.view;
+    const last = tabOf(this.prefs.view); // it may be from when sessions and quotas had an entry each
+    if (TABS.includes(last)) this.view = last;
     this.applyPrefs();
     this.bindMouse();
     this.bindPrompt();
@@ -148,10 +164,23 @@ export class Console {
 
   // --- where we are --------------------------------------------------------------------------
 
-  private place(v: ViewId = this.view): Place {
+  private place(v: TabId = this.view): Place {
     let p = this.places.get(v);
-    if (!p) this.places.set(v, (p = { key: null, at: 0, filter: "", sort: null }));
+    // the quotas are on top to be seen; what is opened are the sessions
+    if (!p) this.places.set(v, (p = { key: null, at: 0, filter: "", sort: {}, land: v === "ai" ? "sessions" : null }));
     return p;
+  }
+
+  /** The list a row is in; without one, that of the cursor. */
+  private part(r: Row | null = this.row): Part | undefined {
+    return this.parts.find((x) => r && x.rows.includes(r)) ?? this.parts[0];
+  }
+
+  /** The columns of the list the cursor is in, and those only the others have. */
+  private get columns(): Column[] {
+    const mine = this.part();
+    const all = [...(mine?.view.columns ?? []), ...this.parts.filter((x) => x !== mine).flatMap((x) => x.view.columns)];
+    return all.filter((k, i) => all.findIndex((x) => x.id === k.id) === i);
   }
 
   private get row(): Row | null {
@@ -159,7 +188,8 @@ export class Console {
   }
 
   /** Changes the view; false when a half-written form did not let it. */
-  go(v: ViewId, opts: { filter?: string; key?: string | null; back?: boolean } = {}): boolean {
+  go(to: ViewId | TabId, opts: { filter?: string; key?: string | null; back?: boolean } = {}): boolean {
+    const v = tabOf(to);
     const was = this.view;
     const carded = this.host.cardKey !== null;
     if (v !== was && carded && !this.host.closeCard()) return false;
@@ -171,6 +201,7 @@ export class Console {
     if (opts.filter !== undefined) p.filter = opts.filter;
     if (opts.key !== undefined) p.key = opts.key;
     if (opts.filter !== undefined && opts.key === undefined) p.key = null, (p.at = 0);
+    if (v !== to) p.land = to as ViewId;
     if (v !== was) this.list.scrollTop = 0;
     this.render();
     this.scrollToCursor();
@@ -206,7 +237,7 @@ export class Console {
   }
 
   private step(by: number): void {
-    this.go(VIEWS[(VIEWS.indexOf(this.view) + by + VIEWS.length) % VIEWS.length]);
+    this.go(TABS[(TABS.indexOf(this.view) + by + TABS.length) % TABS.length]);
   }
 
   private escape(): void {
@@ -279,7 +310,7 @@ export class Console {
 
   /** A row with no card of its own: all it says, without the cuts of the columns. */
   private plainCard(r: Row): string {
-    const [first, ...rest] = this.columns.filter((k) => r.cells[k.id]?.html);
+    const [first, ...rest] = (this.part(r)?.view.columns ?? []).filter((k) => r.cells[k.id]?.html);
     const name = r.cells.name ?? r.cells.event ?? r.cells.line ?? r.cells[first?.id];
     return `<h2>${esc(name?.text ?? "")}</h2>
       ${r.url ? `<div class="actions"><a class="btn" href="${esc(r.url)}" target="_blank" rel="noreferrer">${esc(t("lanOpen"))} ↗</a></div>` : ""}
@@ -378,18 +409,23 @@ export class Console {
   }
 
   private sortNext(): void {
-    const ids = this.columns.filter((k) => !k.hidden && k.label).map((k) => k.id);
-    if (this.view === "home") return;
-    const p = this.place();
-    const at = p.sort ? ids.indexOf(p.sort.id) : -1;
+    const part = this.part();
+    if (this.view === "home" || !part) return;
+    const ids = part.view.columns.filter((k) => !k.hidden && k.label).map((k) => k.id);
+    const sort = this.place().sort[part.id];
+    const at = sort ? ids.indexOf(sort.id) : -1;
     this.sortBy(at + 1 < ids.length ? ids[at + 1] : null);
   }
 
-  private sortBy(id: string | null, down = false): void {
-    this.place().sort = id ? { id, down } : null;
+  /** Sorts a list: the one of the cursor if it has that column, else the one that does. */
+  private sortBy(id: string | null, down = false, part = this.part()): void {
+    const has = (x?: Part) => x?.view.columns.find((k) => k.id === id);
+    if (id && !has(part)) part = this.parts.find(has);
+    if (!part) return;
+    const k = has(part);
+    this.place().sort[part.id] = id ? { id, down } : undefined;
     this.render();
     this.scrollToCursor();
-    const k = this.columns.find((x) => x.id === id);
     this.flash(k ? `${t("cxSortedBy")} ${k.label.toLowerCase()} ${down ? "▼" : "▲"}` : t("cxSortedDefault"));
   }
 
@@ -443,7 +479,7 @@ export class Console {
   /** Does what a key means; false when it means nothing. Also what the key bar's buttons call. */
   private command(key: string, shift = false): boolean {
     const at = this.place().at;
-    const byDigit = /^[0-9]$/.test(key) ? VIEWS[(Number(key) + 9) % 10] : null;
+    const byDigit = /^[0-9]$/.test(key) ? TABS[(Number(key) + 9) % 10] : null;
     if (byDigit) return this.go(byDigit), this.focusList(), true;
     switch (key) {
       case "j": case "ArrowDown": this.move(at + 1); break;
@@ -465,8 +501,9 @@ export class Console {
       case "m": this.host.open("map"); break;
       case "s": this.sortNext(); break;
       case "S": {
-        const p = this.place();
-        if (p.sort) this.sortBy(p.sort.id, !p.sort.down);
+        const part = this.part();
+        const sort = part && this.place().sort[part.id];
+        if (sort) this.sortBy(sort.id, !sort.down, part);
         break;
       }
       case "o": this.openLink(); break;
@@ -486,7 +523,7 @@ export class Console {
     this.nav.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-view]");
       if (!b) return;
-      this.go(b.dataset.view as ViewId);
+      this.go(b.dataset.view as TabId);
       this.focusList();
     });
     this.head.addEventListener("click", (e) => {
@@ -504,8 +541,9 @@ export class Console {
       const th = el.closest<HTMLElement>("th[data-sort]");
       if (th) {
         const id = th.dataset.sort!;
-        const now = this.place().sort;
-        return now?.id !== id ? this.sortBy(id) : now.down ? this.sortBy(null) : this.sortBy(id, true);
+        const part = this.parts.find((x) => x.id === th.closest<HTMLElement>("[data-list]")!.dataset.list);
+        const now = part && this.place().sort[part.id];
+        return now?.id !== id ? this.sortBy(id, false, part) : now.down ? this.sortBy(null, false, part) : this.sortBy(id, true, part);
       }
       const row = el.closest<HTMLElement>("[data-i]");
       if (!row) return;
@@ -654,7 +692,7 @@ export class Console {
     if (m && id) {
       if (m[3] !== ":") return [];
       const seen = new Map<string, number>();
-      for (const r of this.view === this.cachedFor ? this.cached.rows : []) {
+      for (const r of this.parts.flatMap((x) => x.view.rows)) {
         const v = r.cells[id]?.text.trim();
         if (v && v.length < 40) seen.set(v, (seen.get(v) ?? 0) + 1);
       }
@@ -686,7 +724,11 @@ export class Console {
       if (r === 9 || (rest && r !== -1)) return;
       out.push({ label, hint, icon, fill: `${names[0]}${args ? ` ${args}` : " "}`, run, rank: r });
     };
-    VIEWS.forEach((v, i) => add([v, ...ALIASES[v], viewTitle(v)], rest ? `${viewTitle(v)} /${rest}` : viewTitle(v), digit(i) ? `:${v}   ${digit(i)}` : `:${v}`, "▤", () => this.go(v, { filter: rest })));
+    const view = (v: ViewId | TabId, title: string, names: string[], key = "") => add([v, ...names, title], rest ? `${title} /${rest}` : title, key ? `:${v}   ${key}` : `:${v}`, "▤", () => this.go(v, { filter: rest }));
+    TABS.forEach((tab, i) => {
+      view(tab, tabTitle(tab), tab === "ai" ? ["ia"] : ALIASES[tab], digit(i));
+      if (tab === "ai") for (const v of listsOf(tab)) view(v, viewTitle(v), ALIASES[v]);
+    });
     for (const theme of THEMES) if (!rest || theme.startsWith(plain(rest))) add(["theme", "tema"], `${t("cxTheme")}: ${t(({ holo: "cxThemeHolo", rebel: "cxThemeRebel", amber: "cxThemeAmber", sith: "cxThemeSith" } as const)[theme])}`, `:theme ${theme}`, "◐", () => this.setTheme(theme), theme);
     if (this.view !== "home") for (const k of this.columns) if (!k.hidden && k.label && (!rest || rank(k.id, others[0]) === 0 || rank(k.label, others[0]) === 0) && (rest || word)) add(["sort", "orden"], `${t("cxSort")}: ${k.label}`, `:sort ${k.id}`, "⇅", () => this.sortBy(k.id, /-|desc/.test(others[1] ?? "")), k.id);
     if (!rest) {
@@ -759,35 +801,40 @@ export class Console {
 
   // --- drawing ---------------------------------------------------------------------------------------------
 
-  private cached: View = { columns: [], rows: [], empty: "" };
-  private cachedFor: ViewId | null = null;
-
   render(): void {
     if (!this.visible) return;
     const st = this.state;
     this.renderPrompt(false);
     if (!st) {
+      this.parts = [];
       fill(this.list, `<p class="cx-empty">${esc(t("reconnecting"))}</p>`);
       return;
     }
-    const v = viewOf(this.view, st);
-    this.cached = v;
-    this.cachedFor = this.view;
-    this.columns = v.columns;
+    // who does not ask for the quotas does not need to be told there are none
+    this.parts = listsOf(this.view).map((id) => ({ id, view: viewOf(id, st), rows: [] as Row[] })).filter((x) => x.id !== "quotas" || x.view.rows.length || !st.sources.quotas.off);
     const p = this.place();
     this.terms = parseQuery(p.filter, this.columnId);
-    const found = this.terms.length ? v.rows.filter((r) => matches(searchable(r), this.terms)) : v.rows;
-    this.rows = p.sort ? this.sorted(found, p.sort) : this.view === "home" ? BOXES.flatMap((b) => found.filter((r) => r.box === b)) : found;
+    for (const x of this.parts) {
+      // a condition on a column is only about the lists that have it
+      const about = this.terms.every((k) => !k.field || x.view.columns.some((c) => c.id === k.field));
+      const found = !this.terms.length ? x.view.rows : about ? x.view.rows.filter((r) => matches(searchable(r), this.terms)) : [];
+      const sort = p.sort[x.id];
+      x.rows = sort ? this.sorted(found, sort) : this.view === "home" ? BOXES.flatMap((b) => found.filter((r) => r.box === b)) : found;
+    }
+    this.rows = this.parts.flatMap((x) => x.rows);
+    const land = this.parts.find((x) => x.id === p.land);
+    if (land?.rows.length && !land.rows.some((r) => r.key === p.key)) p.key = land.rows[0].key;
+    p.land = null;
     // the cursor goes with its row; without it, it stays where it was
     const at = p.key === null ? -1 : this.rows.findIndex((r) => r.key === p.key);
     p.at = at >= 0 ? at : Math.max(0, Math.min(p.at, this.rows.length - 1));
     if (at >= 0 || p.key !== null) p.key = this.rows[p.at]?.key ?? p.key;
 
     this.renderNav(st);
-    this.renderHead(v);
-    this.list.setAttribute("aria-label", viewTitle(this.view));
+    this.renderHead();
+    this.list.setAttribute("aria-label", tabTitle(this.view));
     this.list.classList.toggle("home", this.view === "home");
-    fill(this.list, this.view === "home" ? this.homeHtml(st) : this.tableHtml(v));
+    fill(this.list, this.view === "home" ? this.homeHtml(st) : this.tablesHtml());
     this.mark();
     this.highlight();
     this.renderNews();
@@ -796,7 +843,7 @@ export class Console {
     if (plainOpen) this.host.openPlain(plainOpen.key, this.plainCard(plainOpen));
   }
 
-  private sorted(rows: Row[], by: { id: string; down: boolean }): Row[] {
+  private sorted(rows: Row[], by: Sort): Row[] {
     const collator = new Intl.Collator(getLang(), { numeric: true });
     return [...rows].sort((a, b) => {
       const [x, y] = [a.cells[by.id]?.sort ?? null, b.cells[by.id]?.sort ?? null];
@@ -810,30 +857,47 @@ export class Console {
 
   private renderNav(st: HoloState): void {
     const b = badges(st);
-    fill(this.nav, VIEWS.map((v, i) => `${i === 10 ? "<hr>" : ""}<button data-view="${v}" class="${v === this.view ? "on" : ""}" ${v === this.view ? 'aria-current="page"' : ""}><kbd>${digit(i) || "·"}</kbd><span>${esc(viewTitle(v))}</span>${b[v].n ? `<b class="cx-${b[v].tone}">${b[v].n}</b>` : ""}</button>`).join(""));
+    fill(this.nav, TABS.map((v, i) => ({ v, i, badge: tabBadge(b, v) })).map(({ v, i, badge }) => `${i === 10 ? "<hr>" : ""}<button data-view="${v}" class="${v === this.view ? "on" : ""}" ${v === this.view ? 'aria-current="page"' : ""}><kbd>${digit(i) || "·"}</kbd><span>${esc(tabTitle(v))}</span>${badge.n ? `<b class="cx-${badge.tone}">${badge.n}</b>` : ""}</button>`).join(""));
     if (this.nav.scrollWidth > this.nav.clientWidth) this.nav.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" });
   }
 
-  private renderHead(v: View): void {
+  private renderHead(): void {
     const p = this.place();
-    const sort = p.sort && this.columns.find((k) => k.id === p.sort!.id);
-    const total = v.rows.length;
-    fill(this.head, `<h2>${esc(viewTitle(this.view))}</h2>
+    const sorts = this.parts.flatMap((x) => {
+      const by = p.sort[x.id];
+      const k = by && x.view.columns.find((c) => c.id === by.id);
+      return k ? [`${k.label} ${by.down ? "▼" : "▲"}`] : [];
+    });
+    const total = this.parts.reduce((n, x) => n + x.view.rows.length, 0);
+    const note = this.parts.length === 1 ? this.parts[0].view.note : undefined; // with more, each says its own
+    fill(this.head, `<h2>${esc(tabTitle(this.view))}</h2>
       ${this.view === "home" && !p.filter ? "" : `<span class="cx-count"><span class="cx-at"></span>${this.rows.length}${this.rows.length === total ? "" : ` ${esc(t("cxOf"))} ${total}`}</span>`}
       ${p.filter ? `<span class="cx-filter"><button data-refilter title="/">/${esc(p.filter)}</button><button data-clear aria-label="${esc(t("cxClear"))}" title="Esc">✕</button></span>` : ""}
-      ${sort ? `<span class="cx-dim">⇅ ${esc(sort.label)} ${p.sort!.down ? "▼" : "▲"}</span>` : ""}
-      ${v.note ? `<span class="cx-note">${v.note}</span>` : ""}`);
+      ${sorts.length ? `<span class="cx-dim">⇅ ${esc(sorts.join(" · "))}</span>` : ""}
+      ${note ? `<span class="cx-note">${note}</span>` : ""}`);
   }
 
-  private tableHtml(v: View): string {
-    if (!this.rows.length) return `<p class="cx-empty">${this.terms.length ? `${esc(t("cxNoMatch"))} <kbd>Esc</kbd>` : esc(v.empty)}</p>`;
-    const p = this.place();
-    const cols = v.columns.filter((k) => !k.hidden);
+  private tablesHtml(): string {
+    if (this.terms.length && !this.rows.length) return `<p class="cx-empty">${esc(t("cxNoMatch"))} <kbd>Esc</kbd></p>`;
+    if (this.parts.length === 1) return this.rows.length ? this.tableHtml(this.parts[0], 0) : `<p class="cx-empty">${esc(this.parts[0].view.empty)}</p>`;
+    let from = 0;
+    return this.parts.map((x) => {
+      const at = from;
+      from += x.rows.length;
+      if (this.terms.length && !x.rows.length) return "";
+      return `<h3>${esc(viewTitle(x.id))}${x.view.note ? `<span class="cx-note">${x.view.note}</span>` : ""}</h3>${x.rows.length ? this.tableHtml(x, at) : `<p class="cx-none">${esc(x.view.empty)}</p>`}`;
+    }).join("");
+  }
+
+  /** One list; its first row is number `from` of those on screen. */
+  private tableHtml({ id, view, rows }: Part, from: number): string {
+    const sort = this.place().sort[id];
+    const cols = view.columns.filter((k) => !k.hidden);
     const cls = (k: Column) => (k.drop ? ` class="d${k.drop}"` : "");
-    return `<table role="none"><colgroup>${cols.map((k) => `<col${cls(k)}${k.w ? ` style="width:calc(${k.w}ch + 13px)"` : ""}>`).join("")}</colgroup>
-      <thead role="rowgroup"><tr role="row">${cols.map((k) => `<th role="columnheader"${cls(k)} data-sort="${k.id}"${p.sort?.id === k.id ? ` aria-sort="${p.sort.down ? "descending" : "ascending"}"` : ""}>${esc(k.label)}${p.sort?.id === k.id ? (p.sort.down ? " ▼" : " ▲") : ""}</th>`).join("")}</tr></thead>
-      <tbody role="rowgroup">${this.rows
-        .map((r, i) => `<tr role="row" id="cx-r${i}" data-i="${i}" data-key="${esc(r.key)}" class="t-${r.tone || "plain"}">${cols.map((k, n) => `<td role="gridcell"${cls(k)}>${r.cells[k.id]?.html ?? ""}${n || !r.acts ? "" : `<span class="cx-acts">${r.acts}</span>`}</td>`).join("")}</tr>`)
+    return `<table role="none" data-list="${id}"><colgroup>${cols.map((k) => `<col${cls(k)}${k.w ? ` style="width:calc(${k.w}ch + 13px)"` : ""}>`).join("")}</colgroup>
+      <thead role="rowgroup"><tr role="row">${cols.map((k) => `<th role="columnheader"${cls(k)} data-sort="${k.id}"${sort?.id === k.id ? ` aria-sort="${sort.down ? "descending" : "ascending"}"` : ""}>${esc(k.label)}${sort?.id === k.id ? (sort.down ? " ▼" : " ▲") : ""}</th>`).join("")}</tr></thead>
+      <tbody role="rowgroup">${rows
+        .map((r, j) => `<tr role="row" id="cx-r${from + j}" data-i="${from + j}" data-key="${esc(r.key)}" class="t-${r.tone || "plain"}">${cols.map((k, n) => `<td role="gridcell"${cls(k)}>${r.cells[k.id]?.html ?? ""}${n || !r.acts ? "" : `<span class="cx-acts">${r.acts}</span>`}</td>`).join("")}</tr>`)
         .join("")}</tbody></table>`;
   }
 

@@ -24,6 +24,15 @@ import { barsPath, trendOf } from "./trends.ts";
 export const VIEWS = ["home", "sessions", "containers", "machines", "alerts", "cves", "updates", "sites", "lan", "log", "health", "pulls", "worktrees", "quotas", "sources"] as const;
 export type ViewId = (typeof VIEWS)[number];
 
+/** The entries of the console's menu: a list each, but for the AI tools, whose quotas and sessions go together. */
+export const TABS = ["home", "ai", "containers", "machines", "alerts", "cves", "updates", "sites", "lan", "log", "health", "pulls", "worktrees", "sources"] as const;
+export type TabId = (typeof TABS)[number];
+
+/** The lists of an entry, from top to bottom. */
+export const listsOf = (tab: TabId): readonly ViewId[] => (tab === "ai" ? ["quotas", "sessions"] : [tab]);
+export const tabOf = (v: ViewId | TabId): TabId => (v === "sessions" || v === "quotas" ? "ai" : v);
+export const tabTitle = (tab: TabId): string => (tab === "ai" ? t("cxAi") : viewTitle(tab));
+
 /** Other names a view answers to after ":", in both languages. */
 export const ALIASES: Record<ViewId, string[]> = {
   home: ["inicio", "resumen", "overview", "now"],
@@ -700,6 +709,14 @@ export function badges(st: HoloState): Record<ViewId, { n: number; tone: Tone }>
     badge("quotas", 0, lowQuotaTexts(st).length),
     badge("sources", 0, failingSources(st).length),
   ]) as Record<ViewId, { n: number; tone: Tone }>;
+}
+
+const LOUDEST: Tone[] = ["bad", "gold", "warn", "upd"];
+
+/** The figure of an entry of the menu: all its lists together, as loud as the loudest. */
+export function tabBadge(all: Record<ViewId, { n: number; tone: Tone }>, tab: TabId): { n: number; tone: Tone } {
+  const mine = listsOf(tab).map((v) => all[v]);
+  return { n: mine.reduce((n, b) => n + b.n, 0), tone: LOUDEST.find((x) => mine.some((b) => b.n && b.tone === x)) ?? "" };
 }
 
 /** The view that has the row of a pick, and that row. */
