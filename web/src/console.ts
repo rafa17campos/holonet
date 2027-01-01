@@ -64,6 +64,7 @@ export class Console {
   private list: HTMLElement;
   private suggest: HTMLElement;
   private ps: HTMLElement;
+  private idle: HTMLElement;
   private input: HTMLInputElement;
   private msg: HTMLElement;
   private keybar: HTMLElement;
@@ -95,7 +96,7 @@ export class Console {
         <section class="cx-main"><header class="cx-head"></header><div class="cx-list" tabindex="0" role="grid"></div></section>
         <footer class="cx-foot">
           <ul class="cx-suggest" id="cx-suggest" role="listbox" hidden></ul>
-          <div class="cx-prompt"><span class="cx-ps"></span><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-controls="cx-suggest" aria-expanded="false" hidden><i class="cx-caret"></i><span class="cx-msg" role="status"></span></div>
+          <div class="cx-prompt"><span class="cx-ps"></span><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-controls="cx-suggest" aria-expanded="false" hidden><span class="cx-idle"></span><span class="cx-msg" role="status"></span></div>
           <div class="cx-keys"></div>
         </footer>
       </main>`,
@@ -107,6 +108,7 @@ export class Console {
     this.list = q(".cx-list");
     this.suggest = q(".cx-suggest");
     this.ps = q(".cx-ps");
+    this.idle = q(".cx-idle");
     this.input = q<HTMLInputElement>(".cx-prompt input");
     this.msg = q(".cx-msg");
     this.keybar = q(".cx-keys");
@@ -522,7 +524,10 @@ export class Console {
       if (b.dataset.key === "Escape") this.escape();
       else this.command(b.dataset.key!);
     });
-    this.el.querySelector(".cx-prompt")!.addEventListener("click", () => this.mode ?? this.prompt("command"));
+    const line = this.el.querySelector(".cx-prompt")!;
+    // a second click beside the field would take the keyboard from it, and close it
+    line.addEventListener("mousedown", (e) => this.mode && e.target !== this.input && e.preventDefault());
+    line.addEventListener("click", () => this.mode ?? this.prompt("command"));
     this.suggest.addEventListener("mousedown", (e) => e.preventDefault()); // the field keeps the keyboard
     this.suggest.addEventListener("click", (e) => {
       const li = (e.target as HTMLElement).closest<HTMLElement>("[data-s]");
@@ -707,7 +712,9 @@ export class Console {
 
   private renderPrompt(again = true): void {
     if (again) this.suggestions = this.mode === "filter" ? this.filterSuggestions() : this.mode === "command" ? this.commandSuggestions() : [];
-    this.ps.textContent = this.mode === "filter" ? "/" : this.mode === "command" ? ":" : `holonet:${this.view}❯`;
+    this.ps.textContent = this.mode === "filter" ? "/" : this.mode === "command" ? ":" : `holonet:${this.view}`;
+    // no cursor here until there is a field to write in: the letters are keys
+    fill(this.idle, esc(t("cxIdle")).replace("{k}", "<kbd>:</kbd>"));
     this.suggest.hidden = !this.suggestions.length;
     this.suggest.className = `cx-suggest ${this.mode ?? ""}`;
     this.input.setAttribute("aria-expanded", String(this.suggestions.length > 0));
