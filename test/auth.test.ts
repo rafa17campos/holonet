@@ -130,22 +130,40 @@ test("getting into one account does not forget the failures of another", async (
 
 test("how long failures count does not tell which names exist", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 4 * 86400_000 });
-  const fail = async (name: string, times: number) => {
-    for (let i = 0; i < times; i++) assert.equal((await login(name, "wrong password!", none, fakeRes())).ok, false);
+  const wrong = async (name: string) => assert.equal((await login(name, "wrong password!", none, fakeRes())).ok, false);
+  const pass = (ms: number) => t.mock.timers.tick(ms);
+  /** The waits somebody sees who tries these names, the second half hours later. */
+  const waits = async (...names: string[]) => {
+    // at the same distance from the next halving
+    pass(30 * 86400_000 - (Date.now() % (6 * 3600_000)));
+    const seen: number[] = [];
+    for (const [i, name] of names.entries()) {
+      if (i === 6) pass(7 * 3600_000);
+      await wrong(name);
+      seen.push(loginWait());
+      pass(loginWait() * 1000);
+    }
+    return seen;
   };
-  assert.equal(loginWait(), 0);
-  await fail("alice", 3);
-  t.mock.timers.tick(20 * 3600_000);
-  await fail("nobody", 1);
-  t.mock.timers.tick(20 * 3600_000);
-  await fail("nobody", 1);
-  assert.equal(loginWait(), 2, "those of the account that exists still count");
+  const made = await waits(...Array(12).fill("nobody"));
+  assert.deepEqual(made, [0, 0, 0, 0, 2, 4, 0, 2, 4, 8, 16, 32]);
+  assert.deepEqual(await waits(...Array.from({ length: 12 }, (_, i) => (i % 2 ? "alice" : "nobody"))), made);
+  assert.deepEqual(await waits(...Array(12).fill("alice")), made);
 
-  t.mock.timers.tick(25 * 3600_000);
-  await fail("nobody", 4);
+  pass(30 * 86400_000);
+  for (let i = 0; i < 4; i++) await wrong("nobody");
   assert.equal((await login("alice", "correct horse battery", none, fakeRes())).ok, true);
-  await fail("nobody", 1);
-  assert.equal(loginWait(), 2, "and somebody getting in does not forget the made-up ones");
+  await wrong("nobody");
+  assert.equal(loginWait(), 2, "somebody getting in does not forget the made-up ones");
+});
+
+test("a failure now and then never adds up to a wait", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 400 * 86400_000 });
+  for (let i = 0; i < 40; i++) {
+    t.mock.timers.tick(20 * 3600_000);
+    assert.equal((await login("alice", "wrong password!", none, fakeRes())).ok, false);
+    assert.equal(loginWait(), 0, `number ${i + 1}`);
+  }
 });
 
 test("removing an account ends its sessions", async () => {

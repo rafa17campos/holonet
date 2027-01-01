@@ -203,20 +203,22 @@ function openSession(req: IncomingMessage, res: ServerResponse, user: User, how:
 
 /**
  * Per account, so that getting into one does not forget the tries at another.
- * All the names that do not exist share NOBODY, and everything is forgotten at
- * once: a name that stopped counting before the others would tell it is real.
+ * All the names that do not exist share NOBODY, and all of them are halved at
+ * once, without rounding each: names that counted apart would tell which are
+ * real. That somebody got in can still be noticed: the wait gets shorter.
  */
 const failures = new Map<string, { count: number; until: number }>();
 const NOBODY = "";
-/** When the last one was, whoever it was for (or when they were last forgotten). */
-let lastFailure = 0;
+const HALF_MS = 6 * 3600_000;
+let halvedAt = 0;
 
 /** Seconds to wait before the next attempt is even checked. */
 export function loginWait(): number {
   const now = Date.now();
-  if (now - lastFailure > DAY) {
-    failures.clear();
-    lastFailure = now;
+  const halves = Math.floor((now - halvedAt) / HALF_MS);
+  if (halves > 0) {
+    for (const f of failures.values()) f.count /= 2 ** halves;
+    halvedAt += halves * HALF_MS;
   }
   return Math.max(0, ...[...failures.values()].map((f) => Math.ceil((f.until - now) / 1000)));
 }
@@ -235,11 +237,10 @@ export async function login(name: string, password: string, req: IncomingMessage
   const mine = failures.get(user?.name ?? NOBODY) ?? { count: 0, until: 0 };
   failures.set(user?.name ?? NOBODY, mine);
   mine.count++;
-  const all = [...failures.values()].reduce((n, f) => n + f.count, 0);
+  const all = Math.floor([...failures.values()].reduce((n, f) => n + f.count, 0));
   if (all >= 5) mine.until = now + Math.min(15 * 60, 2 ** (all - 4)) * 1000;
   const good = await verify(password, user?.hash ?? DUMMY);
   if (!user || !good) {
-    lastFailure = now;
     audit(null, "login_failed", { user: String(name).slice(0, 32) });
     return { ok: false, status: 401, error: "wrong user or password" };
   }
