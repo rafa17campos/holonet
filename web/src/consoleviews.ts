@@ -12,6 +12,7 @@ import { DISK_SOON_DAYS, fillingUp, healthKind, healthText, staleText, tunnelTex
 import { ago, count, duration, fixShort, fixText, getLang, t, tEvent, tFaction, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind, worstText } from "./i18n.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
+import { mergeButton } from "./mergeview.ts";
 import { plain } from "./query.ts";
 import { lowQuotaTexts, nextJobText, quotaError, quotaName, quotaPaceText, quotaUsed, quotaWindow } from "./quotas.ts";
 import { checksHtml, pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes, worktreesChip } from "./repos.ts";
@@ -487,7 +488,7 @@ function nowRows(st: HoloState): Row[] {
   for (const x of st.hosts.filter((k) => k.tunnelStale !== null)) add(`tstale:${x.id}`, "warn", x.id, esc(tunnelText(x)), { pick: `h:${x.id}` });
   for (const i of st.health.filter((k) => k.level !== "ok")) add(`health:${i.id}`, i.level === "bad" ? "bad" : "warn", `${healthKind(i)}: ${i.subject}`, dim(healthText(i)), i.host ? { pick: `h:${i.host}` } : { go: "health" });
   for (const f of fillingUp(st)) add(`fill:${f.host}`, "warn", f.host, `${esc(t("diskSoon").replace("{d}", String(f.days)))} ${dim(`${f.mount} · ${t("diskPace").replace("{g}", String(f.gibPerDay))}`)}`, { pick: `h:${f.host}` });
-  for (const p of waitingPulls(st)) add(`pr:${p.url}`, "warn", `${p.repo.split("/")[1]} #${p.number}`, `${esc(p.title)} ${dim("·")} ${pullNotes(p).join(" · ")}`, { url: p.url, copy: p.url, go: "pulls" });
+  for (const p of waitingPulls(st)) add(`pr:${p.url}`, "warn", `${p.repo.split("/")[1]} #${p.number}`, `${esc(p.title)} ${dim("·")} ${pullNotes(p).join(" · ")}`, { url: p.url, copy: p.url, go: "pulls", acts: mergeButton(p, st) });
   for (const q of lowQuotaTexts(st)) add(`quota:${q.title}`, "warn", q.title, dim(q.note), { go: "quotas" });
   const forgotten = worktreesChip(st);
   if (forgotten) add("worktrees", "warn", strip(forgotten), dim(t("cxSpare")), { go: "worktrees" });
@@ -623,6 +624,7 @@ export function viewOf(id: ViewId, st: HoloState): View {
           cells: { name: h(`<b>${esc(p.title)}</b>`), repo: c(p.repo.split("/")[1] ?? p.repo), number: c(String(p.number), p.number), state: h(pullNotes(p).join(" · ")), author: c(p.author), updated: when(p.updatedAt) },
           url: p.url,
           copy: p.url,
+          acts: mergeButton(p, st),
           more: `${p.repo} #${p.number}`,
         })),
         empty: t("cxNoPulls"),

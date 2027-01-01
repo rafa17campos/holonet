@@ -5,6 +5,7 @@ import type { HoloState, OpenPull, PullRequest, Worktree } from "../../shared/ty
 import { isReady, waitingPulls } from "../../shared/pulls.ts";
 import { esc } from "./editor.ts";
 import { ago, getLang, t } from "./i18n.ts";
+import { mergeButton } from "./mergeview.ts";
 
 /** Forgotten worktrees are worth a chip from here on. */
 const CHIP_MB = 5 * 1024;
@@ -42,10 +43,10 @@ export function worktreeNotes(w: Worktree): string[] {
   ].filter(Boolean);
 }
 
-const pullRow = (p: OpenPull) => `<li class="row plain" data-key="${esc(`pr:${p.url}`)}"><i class="state ${p.checks === "fail" || p.conflict ? "crit" : p.checks === "pending" || isReady(p) ? "high" : p.checks === "ok" ? "ok" : "idle"}"></i>
-  <div class="grow"><strong>${pullLink(p, p.title)}</strong><small>${[esc(`${p.repo.split("/")[1]} #${p.number}`), ...pullNotes(p), esc(ago(p.updatedAt))].join(" · ")}</small></div></li>`;
+const pullRow = (p: OpenPull, st: HoloState) => `<li class="row plain" data-key="${esc(`pr:${p.url}`)}"><i class="state ${p.checks === "fail" || p.conflict ? "crit" : p.checks === "pending" || isReady(p) ? "high" : p.checks === "ok" ? "ok" : "idle"}"></i>
+  <div class="grow"><strong>${pullLink(p, p.title)}</strong><small>${[esc(`${p.repo.split("/")[1]} #${p.number}`), ...pullNotes(p), esc(ago(p.updatedAt))].join(" · ")}</small></div>${mergeButton(p, st)}</li>`;
 
-export const pullsHtml = (st: HoloState): string => (st.pulls.length ? `<h3 data-section="pulls">${esc(t("pullsTitle"))} · ${st.pulls.length}</h3><ul class="list compact">${st.pulls.map(pullRow).join("")}</ul>` : "");
+export const pullsHtml = (st: HoloState): string => (st.pulls.length ? `<h3 data-section="pulls">${esc(t("pullsTitle"))} · ${st.pulls.length}</h3><ul class="list compact">${st.pulls.map((p) => pullRow(p, st)).join("")}</ul>` : "");
 
 const worktreeRow = (w: Worktree) => {
   const inner = `<i class="state ${w.spare ? "high" : "ok"}"></i>

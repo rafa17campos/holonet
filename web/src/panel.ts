@@ -28,6 +28,7 @@ import { AccountView } from "./accountview.ts";
 import { canEdit, canLaunch } from "./auth.ts";
 import { SnoozeView, snoozeAlert, snoozeUpdate, snoozedHtml, snoozedUpdate, unfoldSnoozed } from "./snoozeview.ts";
 import { JobsView } from "./jobsview.ts";
+import { MergeView } from "./mergeview.ts";
 import { PocketList } from "./pocketlist.ts";
 import { parseView, viewPage, viewTitle, type ViewId } from "./consoleviews.ts";
 
@@ -245,6 +246,7 @@ export class Panel {
     });
     this.accountView = new AccountView(root);
     this.jobs = new JobsView(root);
+    new MergeView(root);
     new SnoozeView(root);
     this.bindEditor(root);
     document.addEventListener("keydown", (e) => {

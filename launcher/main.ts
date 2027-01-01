@@ -11,6 +11,10 @@
 // - holonet asks for a passkey before each launch; the limits here are for
 //   when something goes wrong there.
 //
+// It can also merge pull requests and, if asked, delete their branch, only in the
+// repositories of the owners set here and only what GitHub calls ready
+// (merge.ts), with the GitHub CLI and its login.
+//
 // It also tells which git worktrees were left on this machine and what is left
 // of the plans of the AI tools installed here, and only tells.
 //
@@ -28,6 +32,12 @@
 //   LAUNCHER_QUOTAS     tools to ask what is left of their plan, separated by ",":
 //                       claude, codex and agy, each with =/path/to/it if it is
 //                       not in PATH [none]
+//   LAUNCHER_MERGE      GitHub users, separated by ",", in whose repositories it
+//                       may merge (holonet only lists those of its token's user) [none]
+//   LAUNCHER_DEPLOYS    repositories where a merge goes to production, for the page
+//                       to say so, separated by ",": owner/name when it is into main,
+//                       owner/name#branch otherwise [none]
+//   LAUNCHER_GH         the gh program [gh]
 //   CLAUDE_CONFIG_DIR   passed on to Claude Code
 
 import { execFile } from "node:child_process";
@@ -36,6 +46,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { merge, NotMerged, parseRules, said } from "./merge.ts";
 import { promptFor } from "./prompt.ts";
 import { parseTools, quotas } from "./quotas.ts";
 import { worktrees } from "./worktrees.ts";
@@ -131,12 +142,22 @@ const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
 };
 
 let tools: ReturnType<typeof parseTools>;
+let rules: ReturnType<typeof parseRules>;
 try {
+  rules = parseRules(env.LAUNCHER_MERGE ?? "", env.LAUNCHER_DEPLOYS ?? "");
   tools = parseTools(env.LAUNCHER_QUOTAS ?? "", CLAUDE);
 } catch (err) {
   console.error((err as Error).message);
   process.exit(2);
 }
+
+async function mergeOne(body: Record<string, unknown>) {
+  // in our own folder: gh must not take any repository there for the one meant
+  const done = await merge(body, rules, { path: env.LAUNCHER_GH ?? "gh", cwd: DIR, env: CLEAN });
+  console.log(`merged ${body.repo} #${body.number} at ${body.head}, branch: ${done.branch}`);
+  return done;
+}
+const WORK: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = { "/launch": launch, "/stop": stop, "/merge": mergeOne };
 
 const server = createServer((req, res) => {
   const answer = (status: number, body: unknown) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
@@ -146,17 +167,16 @@ const server = createServer((req, res) => {
   }
   // in our own folder: it is about the account, not about any project
   if (req.method === "GET" && req.url === "/quotas") return void quotas(tools, { cwd: DIR, env: CLEAN }).then((list) => answer(200, { quotas: list }));
-  const work: ((body: Record<string, unknown>) => Promise<unknown>) | null = req.method === "POST" && req.url === "/launch" ? launch : req.method === "POST" && req.url === "/stop" ? stop : null;
+  if (req.method === "GET" && req.url === "/merge") return void answer(200, rules);
+  const work = req.method === "POST" && Object.hasOwn(WORK, req.url ?? "") ? WORK[req.url!] : null;
   if (!work) return void answer(404, { error: "not found" });
   read(req)
     .then((body) => inTurn(() => work(body)))
     .then((out) => answer(200, out))
     .catch((err) => {
-      if (err instanceof Refused) return answer(err.status, { error: err.message });
-      // execFile's message carries the whole command line; what claude said is enough
-      const said = String((err as { stderr?: string }).stderr || (err as Error).message).split("\n")[0].slice(0, 200);
-      console.error(`${req.url} failed: ${said}`);
-      answer(502, { error: said });
+      if (err instanceof Refused || err instanceof NotMerged) return answer(err.status, { error: err.message });
+      console.error(`${req.url} failed: ${said(err)}`);
+      answer(502, { error: said(err) });
     });
 });
 

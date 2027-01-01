@@ -175,8 +175,19 @@ test("with a passkey, others are added and removed from the web; the session alo
   assert.equal((await start(web, used(phone, await challengeFor({ for: "launch", task: web }), { counter: 13 }))).status, 503, "confirmed, but no launcher here");
   assert.deepEqual(((await (await call("GET", "/api/jobs", { cookie: owner })).json()) as { jobs: unknown[] }).jobs, []);
 
+  // a merge: owners only, and confirmed for that very commit
+  const pull = { repo: "acme/app", number: 7, head: "a".repeat(40), base: "main", deleteBranch: true };
+  const merge = (body: object, proof?: unknown, cookie = owner) => call("POST", "/api/merge", { cookie, body: { pull: body, proof } });
+  assert.equal((await merge(pull, undefined, agent)).status, 403);
+  assert.equal((await merge(pull)).status, 403, "only the session");
+  assert.equal((await merge({ ...pull, repo: "../x/y" })).status, 400);
+  assert.equal((await merge({ ...pull, deleteBranch: false }, used(phone, await challengeFor({ for: "merge", pull }), { counter: 14 }))).status, 403, "confirmed with the branch deleted");
+  assert.equal((await merge({ ...pull, base: "next" }, used(phone, await challengeFor({ for: "merge", pull }), { counter: 14 }))).status, 403, "confirmed for another branch");
+  assert.equal((await merge({ ...pull, head: "b".repeat(40) }, used(phone, await challengeFor({ for: "merge", pull }), { counter: 14 }))).status, 403, "confirmed for another commit");
+  assert.equal((await merge(pull, used(phone, await challengeFor({ for: "merge", pull }), { counter: 15 }))).status, 503, "confirmed, but no launcher here");
+
   // a session of the phone, opened with its passkey
-  const onPhone = cookieOf(await passkeyLogin(used(phone, await loginChallenge(), { counter: 14 })));
+  const onPhone = cookieOf(await passkeyLogin(used(phone, await loginChallenge(), { counter: 16 })));
   assert.equal((await call("GET", "/api/account", { cookie: onPhone })).status, 200);
   const [first, second] = await keys();
   await call("POST", "/api/account/forget", { cookie: owner, body: { passkey: first } });

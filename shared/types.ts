@@ -477,6 +477,30 @@ export interface OpenPull {
   checks: PullRequest["checks"];
   /** It does not merge cleanly. */
   conflict: boolean;
+  /** The commit it is at. */
+  head: string;
+  /** The branch it goes into: not always the main one. */
+  base: string;
+  /** GitHub deletes the branch by itself once merged: it cannot be kept. */
+  autoDelete: boolean;
+  /** What merging it from here does; null when it cannot be done from here. */
+  merge: "merges" | "deploys" | null;
+}
+
+/** A pull request as it was when somebody said yes to merging it. */
+export type MergeRef = Pick<OpenPull, "repo" | "number" | "head" | "base"> & { deleteBranch: boolean };
+
+/** What the launcher may merge: nothing without owners. */
+export interface MergeRules {
+  owners: string[];
+  /** Repositories where a merge goes straight to production, as owner/name (into main) or owner/name#branch. */
+  deploys: string[];
+}
+
+export interface Merged {
+  merged: true;
+  /** Why the branch is still there, if it is: asked to keep it, others build on it, it has newer commits, it is in a fork. */
+  branch: "deleted" | "kept" | "stacked" | "moved" | "fork" | "failed";
 }
 
 /** A git worktree left on the machine holonet runs on. */

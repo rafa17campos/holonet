@@ -14,6 +14,7 @@ import { notify } from "./telegram.ts";
 import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, viaGithub, refreshLan, refreshPlans, refreshRoutes, refreshSessions, snapshot, snoozeNow } from "./state.ts";
 import { refreshPrs, refreshPulls } from "./github.ts";
 import { closeJob, jobs, launch, settleJobs } from "./jobs.ts";
+import { mergePull } from "./merge.ts";
 import { JobError, launcherReady } from "./launcher.ts";
 import { wake } from "./snooze.ts";
 import { refreshTrends, trends } from "./trends.ts";
@@ -206,7 +207,7 @@ async function handleAccount(req: IncomingMessage, res: ServerResponse, url: str
   json(req, res, 404, { error: "not found" });
 }
 
-/** Tasks for Claude: launching one (with a passkey) and closing its session. */
+/** What the launcher does: tasks for Claude and merges (with a passkey), and closing a session. */
 async function handleJobs(req: IncomingMessage, res: ServerResponse, url: string): Promise<void> {
   const who = writer(req, res, true);
   if (!who) return;
@@ -219,6 +220,11 @@ async function handleJobs(req: IncomingMessage, res: ServerResponse, url: string
   }
   try {
     if (url === "/api/jobs") return json(req, res, 200, { job: await launch(who, body, siteOf(req)) });
+    if (url === "/api/merge") {
+      const done = await mergePull(who, body, siteOf(req));
+      push();
+      return json(req, res, 200, done);
+    }
     if (url === "/api/jobs/close") {
       await closeJob(who, body.id);
       return json(req, res, 200, { jobs: jobs() });
@@ -460,7 +466,7 @@ function route(req: IncomingMessage, res: ServerResponse): void {
     });
     return;
   }
-  if (req.method === "POST" && (url === "/api/jobs" || url === "/api/jobs/close")) {
+  if (req.method === "POST" && (url === "/api/jobs" || url === "/api/jobs/close" || url === "/api/merge")) {
     handleJobs(req, res, url).catch((err) => {
       console.error("task failed:", err);
       if (!res.headersSent) json(req, res, 500, { error: "internal" });

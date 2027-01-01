@@ -1,0 +1,111 @@
+// Merging a pull request from holonet: says what is about to happen, asks for
+// a passkey for that very commit, and tells how it went.
+
+import { canMerge } from "../../shared/pulls.ts";
+import type { HoloState, MergeRef, Merged, OpenPull } from "../../shared/types.ts";
+import { canEdit, mergePull } from "./auth.ts";
+import { esc } from "./editor.ts";
+import { t } from "./i18n.ts";
+
+interface Target extends Omit<MergeRef, "deleteBranch"> {
+  title: string;
+  url: string;
+  deploys: boolean;
+  autoDelete: boolean;
+}
+
+/** Only on those that can be merged right now, and for who may. */
+export function mergeButton(p: OpenPull, st: HoloState): string {
+  if (!canEdit() || !canMerge(p, st)) return "";
+  const target: Target = { repo: p.repo, number: p.number, head: p.head, base: p.base, autoDelete: p.autoDelete, title: p.title, url: p.url, deploys: p.merge === "deploys" };
+  return `<button class="btn small" data-merge="${esc(JSON.stringify(target))}">${esc(t("mergeDo"))}</button>`;
+}
+
+const BRANCH = { kept: "mergeBranchKept", deleted: "mergeBranchDeleted", stacked: "mergeBranchStacked", moved: "mergeBranchMoved", fork: "mergeBranchFork", failed: "mergeBranchFailed" } as const;
+
+export class MergeView {
+  private dlg: HTMLElement;
+  private target: Target | null = null;
+  private from: HTMLElement | null = null;
+  private deleteBranch = true;
+  private busy = false;
+  private done: Merged | null = null;
+  private status: { text: string; bad: boolean } | null = null;
+
+  constructor(root: HTMLElement) {
+    this.dlg = document.createElement("div");
+    this.dlg.className = "legend jobs-dlg";
+    this.dlg.hidden = true;
+    this.dlg.setAttribute("role", "dialog");
+    this.dlg.setAttribute("aria-modal", "true");
+    root.append(this.dlg);
+    root.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-merge]");
+      if (b) this.show(JSON.parse(b.dataset.merge!) as Target, b);
+    });
+    this.dlg.addEventListener("click", (e) => {
+      const el = e.target as HTMLElement;
+      if (el === this.dlg || el.closest(".close, [data-cancel]")) return this.close();
+      if (el.closest("[data-go]")) void this.merge();
+    });
+    this.dlg.addEventListener("change", (e) => {
+      const box = e.target as HTMLInputElement;
+      if (box.name === "branch") this.deleteBranch = box.checked;
+    });
+    // before the panel's own Escape, which would close what is underneath
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || this.dlg.hidden) return;
+      e.stopImmediatePropagation();
+      this.close();
+    }, true);
+    window.addEventListener("popstate", () => this.close());
+  }
+
+  private show(target: Target, from: HTMLElement): void {
+    // one still on its way keeps the dialog: its answer belongs there
+    if (!this.busy) {
+      this.target = target;
+      this.deleteBranch = true;
+      this.done = null;
+      this.status = null;
+    }
+    this.from = from;
+    this.dlg.hidden = false;
+    this.draw();
+    this.dlg.querySelector<HTMLElement>("[data-go]:enabled, .close")?.focus();
+  }
+
+  private close(): void {
+    if (this.dlg.hidden) return;
+    this.dlg.hidden = true;
+    this.from?.focus();
+  }
+
+  private async merge(): Promise<void> {
+    if (!this.target || this.busy) return;
+    const { repo, number, head, base } = this.target;
+    this.busy = true;
+    this.status = { text: t("mergeDoing"), bad: false };
+    this.draw();
+    const result = await mergePull({ repo, number, head, base, deleteBranch: this.deleteBranch });
+    this.busy = false;
+    if (result.ok) {
+      this.done = result.done;
+      this.status = null;
+    } else this.status = { text: result.why === "unconfirmed" ? t("accNotConfirmed") : result.why === "noPasskey" ? t("accNoPasskeyHere") : `${t("mergeFailed")}: ${result.why}`, bad: true };
+    this.draw();
+    if (!this.dlg.hidden) this.dlg.querySelector<HTMLElement>("[data-go], .close")?.focus();
+  }
+
+  private draw(): void {
+    const p = this.target!;
+    const main = this.done
+      ? `<p>${esc(t("mergeDone"))} ${esc(t(BRANCH[this.done.branch]))}</p>${p.deploys ? `<p class="hint">${esc(t("mergeDeploying"))}</p>` : ""}`
+      : `<p>${esc(t("mergeWhat"))}</p>${p.deploys ? `<p class="warn-text">${esc(t("mergeDeploys"))}</p>` : ""}
+        ${p.autoDelete ? `<p class="hint">${esc(t("mergeBranchAuto"))}</p>` : `<label class="check"><input type="checkbox" name="branch" ${this.deleteBranch ? "checked" : ""} ${this.busy ? "disabled" : ""}> ${esc(t("mergeBranchToo"))}</label>`}
+        <div class="f-actions"><button class="btn primary" data-go ${this.busy ? "disabled" : ""}>${esc(t("jobConfirm"))}</button> <button class="btn" data-cancel>${esc(t("vulnCancel"))}</button></div>`;
+    this.dlg.innerHTML = `<div class="legend-card"><button class="close" aria-label="${esc(t("close"))}">✕</button><h2>${esc(t("mergeTitle"))}</h2>
+      <p><b>${esc(p.title)}</b><br><a href="${esc(p.url)}" target="_blank" rel="noreferrer">${esc(`${p.repo} #${p.number}`)}</a> · <code>${esc(p.head.slice(0, 7))}</code> → <code>${esc(p.base)}</code></p>${main}
+      <p class="f-status${this.status?.bad ? " bad" : ""}" role="status">${esc(this.status?.text ?? "")}</p></div>`;
+  }
+}
