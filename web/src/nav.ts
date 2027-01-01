@@ -9,6 +9,7 @@ export const onPocketChange = (fn: () => void) => POCKET.addEventListener("chang
 
 /**
  * A page is a pick key ("h:solo", "s:…"), a list of the panel ("list:lan") or
+ * of the console ("view:cves", see viewPage in consoleviews.ts), or
  * a dialog ("settings", "search", "legend", "digest"); null is the tab below.
  */
 export type Page = string | null;

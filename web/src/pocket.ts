@@ -3,22 +3,24 @@
 // panel's own cards and lists, see Panel.showPage).
 
 import { waitingPulls } from "../../shared/pulls.ts";
-import { fixAction, fixUrgent, fixWaiting } from "../../shared/fix.ts";
-import type { Alert, HoloState, Session } from "../../shared/types.ts";
+import { fixAction, fixUrgent, fixWaiting, hasCves } from "../../shared/fix.ts";
+import type { Alert, HoloState, HostState, Session } from "../../shared/types.ts";
 import type { Digest } from "../../shared/digest.ts";
 import { esc } from "./editor.ts";
 import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
 import { ago, count, fixCount, fixText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
 import { hostIssues } from "./issues.ts";
+import { viewPage, viewTitle } from "./consoleviews.ts";
+import { gaugeLevel, memNormal } from "./levels.ts";
 import { lowQuotaTexts, nextJobText, quotasHtml } from "./quotas.ts";
-import { pullLink, pullNotes, pullsHtml, worktreesHtml } from "./repos.ts";
+import { pullLink, pullNotes, pullsHtml, size, spareMb, worktreesChip, worktreesHtml } from "./repos.ts";
 import { newLanDevices } from "./landevices.ts";
 import type { Nav } from "./nav.ts";
 import type { Panel } from "./panel.ts";
 import { portraitUrl, spriteUrl } from "./portraits.ts";
 import { statusKey } from "./scene.ts";
 import { snoozedHtml } from "./snoozeview.ts";
-import { failingSources, sourceName } from "./sources.ts";
+import { failingSources, sourceName, sourcesOn } from "./sources.ts";
 import { fill } from "./fill.ts";
 import { updatesTask } from "./tasks.ts";
 import { barsPath, trendOf } from "./trends.ts";
@@ -132,14 +134,15 @@ export class PocketView {
       ...u.quiet.map((h) => card("warn", `h:${h.id}`, h.id, tunnelText(h)!)),
       ...u.silent.map((h) => card("warn", `h:${h.id}`, h.id, staleText(h)!)),
       ...u.stopped.map((c) => card("warn", `c:${c.host}/${c.name}`, `${c.name} · ${t(statusKey(c.status))}`, c.host)),
-      ...(u.fixable.length ? [`<article class="pk-card bad" data-page="list:threats" tabindex="0" role="button"><strong>${u.fixable.length} ${esc(t("fixableCves"))}</strong><p>${esc(u.fixable.map((c) => c.name).join(", "))}</p></article>`] : []),
+      ...(u.fixable.length ? [leads("bad", "list:threats", `${u.fixable.length} ${t("fixableCves")}`, u.fixable.map((c) => c.name).join(", "))] : []),
       ...u.ailing.map((i) => card(i.level === "bad" ? "bad" : "warn", i.host ? `h:${i.host}` : null, `${healthKind(i)}: ${i.subject}`, healthText(i))),
       ...u.filling.map((f) => card("warn", `h:${f.host}`, `${f.host}: ${t("diskSoon").replace("{d}", String(f.days))}`, f.mount)),
       ...(st.routes.some((r) => r.blocked) ? [card("warn", "g", t("sitesBlocked"), t("blockadeHint"))] : []),
       ...waitingPulls(st).map((p) => `<article class="pk-card warn"><strong>${pullLink(p, `${p.repo.split("/")[1]} #${p.number}`)}</strong><p>${esc(p.title)} · ${pullNotes(p).join(" · ")}</p></article>`),
-      ...lowQuotaTexts(st).map((q) => card("warn", null, q.title, q.note)),
+      ...lowQuotaTexts(st).map((q) => card("warn", "q", q.title, q.note)),
       ...u.fresh.map((d) => card("warn", `l:${d.mac}`, t("lanNewChip").replace(/^./, (c) => c.toUpperCase()), `${d.names[0] ?? d.brand ?? ""} ${d.ip}`.trim())),
-      ...u.failing.map((k) => card("warn", null, `${sourceName(k)}: ${t("stale")}`, st.sources[k].error ?? "")),
+      ...(worktreesChip(st) ? [leads("warn", viewPage("worktrees"), `${size(spareMb(st.worktrees))} ${t("wtChip")}`, t("wtSpare"))] : []),
+      ...u.failing.map((k) => leads("warn", viewPage("sources", `src:${k}`), `${sourceName(k)}: ${t("stale")}`, st.sources[k].error ?? "")),
     ];
     const digest = this.panel.digestData;
     const tip = nextJobText(st);
@@ -154,10 +157,14 @@ export class PocketView {
       const cpu = trendOf(h.id)?.cpu;
       return `<li class="pk-host" data-pick="h:${esc(h.id)}" tabindex="0" role="button">
         <img src="${portraitUrl(place)}" alt="" class="${h.up === false || !(known || near) ? "off" : ""}">
-        <div class="grow"><strong>${esc(h.id)}</strong><small>${text}</small></div>
+        <div class="grow"><strong>${esc(h.id)}</strong><small>${text}</small>${figures(h, st)}</div>
         ${cpu?.some((v) => v !== null) ? `<svg class="pk-cpu" viewBox="0 0 ${cpu.length} 24" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="${esc(t("cpu"))} 24 h"><path d="${barsPath(cpu)}"/></svg>` : ""}
         <i class="pk-go" aria-hidden="true">›</i></li>`;
     });
+    const all = st.hosts.flatMap((h) => h.containers);
+    const stopped = u.stopped.length;
+    const cves = all.filter(hasCves).length;
+    const on = sourcesOn(st);
     const up = st.routes.filter((r) => r.ok).length;
     const more = (page: string, title: string, sub: string) => `<li class="pk-more" data-page="${page}" tabindex="0" role="button"><strong>${esc(title)}</strong><small>${esc(sub)}</small><i class="pk-go" aria-hidden="true">›</i></li>`;
     return `${cards.length ? `<div class="pk-cards">${cards.join("")}</div>` : `<p class="pk-calm">✓ ${esc(t("nothingPending"))}</p>`}
@@ -168,9 +175,12 @@ export class PocketView {
       ${quotasHtml(st)}
       <h3>${esc(t("pkMore"))}</h3>
       <ul class="pk-list">
+        ${all.length ? more(viewPage("containers"), t("containers"), `${all.length}${stopped ? ` · ${stopped} ${t(stopped === 1 ? statusKey("exited") : "stoppedShort")}` : ""}`) : ""}
+        ${all.length ? more(viewPage("cves"), viewTitle("cves"), count(cves, "pkImage", "pkImages")) : ""}
         ${st.routes.length ? more("list:routes", t("textSites"), `${up}/${st.routes.length} ${t("routeUp")}`) : ""}
         ${more("list:lan", t("textLan"), `${st.lan.filter((d) => d.online).length} ${t("lanSummary")}`)}
         ${more("list:log", t("textLog"), st.events[0] ? ago(st.events[0].at) : "")}
+        ${on.length ? more(viewPage("sources"), viewTitle("sources"), `${on.length - u.failing.length}/${on.length} ${t("pkAnswer")}`) : ""}
       </ul>`;
   }
 
@@ -219,7 +229,7 @@ export class PocketView {
     return `${p.digestData ? digestCard(p.digestData) : ""}
       ${calm ? `<p class="pk-calm">✓ ${esc(t("allClear"))}</p>` : ""}
       ${section(t("dgOutages"), "bad-text", [...u.down.map((h) => row(`h:${h.id}`, "crit", h.id, t("down"))), ...u.sites.map((r) => row(`r:${r.url}`, "crit", shortUrl(r.url), t("routeDown"))), ...u.tunnels.map((h) => row(`h:${h.id}`, "crit", h.id, `${t("tunnel")} ×0`))])}
-      ${section(t("stale"), "warn-text", [...u.quiet.map((h) => row(`h:${h.id}`, "high", h.id, tunnelText(h)!)), ...u.silent.map((h) => row(`h:${h.id}`, "high", h.id, staleText(h)!)), ...u.failing.map((k) => `<li class="row"><i class="state high"></i><div class="grow"><strong>${esc(sourceName(k))}</strong><small>${esc(st.sources[k].error ?? "")}</small></div></li>`)])}
+      ${section(t("stale"), "warn-text", [...u.quiet.map((h) => row(`h:${h.id}`, "high", h.id, tunnelText(h)!)), ...u.silent.map((h) => row(`h:${h.id}`, "high", h.id, staleText(h)!)), ...u.failing.map((k) => `<li class="row" data-page="${esc(viewPage("sources", `src:${k}`))}" tabindex="0" role="button"><i class="state high"></i><div class="grow"><strong>${esc(sourceName(k))}</strong><small>${esc(st.sources[k].error ?? "")}</small></div></li>`)])}
       ${section(t("critAlertsTitle"), "bad-text", u.critical.filter((a) => a.host).map((a) => p.alertRow(a)))}
       ${section(t("warnAlertsTitle"), "warn-text", u.warnings.filter((a) => a.host).map((a) => p.alertRow(a)))}
       ${section(t("infoAlertsTitle"), "", pending.map((a) => p.alertRow(a)))}
@@ -230,7 +240,7 @@ export class PocketView {
       ${p.healthHtml(st.health)}
       ${section(t("textVulns"), "bad-text", fixable.map((c) => row(`c:${c.host}/${c.name}`, "crit", c.name, `${c.host} · ${fixCount([c])} · ${fixText(c)}`)))}
       ${section(t("fixWaitTitle"), "warn-text", u.fixLater.map((c) => row(`c:${c.host}/${c.name}`, "high", c.name, `${c.host} · ${fixCount([c])} · ${fixText(c)}`)))}
-      ${unfixable ? `<p class="pk-rest" data-page="list:threats" tabindex="0" role="button">${esc(t("pkUnfixable").replace("{n}", String(unfixable)))} ›</p>` : ""}
+      ${unfixable ? `<p class="pk-rest" data-page="${viewPage("cves")}" tabindex="0" role="button">${esc(t("pkUnfixable").replace("{n}", String(unfixable)))} ›</p>` : ""}
       ${updates.length ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${p.taskButton(updatesTask(updates), { kind: "updates" })}<ul class="list">${updates.map((c) => row(`c:${c.host}/${c.name}`, "upd", c.name, `${c.host} · ${c.tag} → ${c.update!.tag} · ${updateKind(c.update!.kind)}`)).join("")}</ul>` : ""}`;
   }
 }
@@ -265,6 +275,17 @@ const pressing = (u: ReturnType<typeof urgent>) =>
 
 const card = (tone: string, pick: string | null, title: string, sub: string) =>
   `<article class="pk-card ${tone}"${pick ? ` data-pick="${esc(pick)}" tabindex="0" role="button"` : ""}><strong>${esc(title)}</strong>${sub ? `<p>${esc(sub)}</p>` : ""}</article>`;
+/** One that leads to a list instead of a card. */
+const leads = (tone: string, page: string, title: string, sub: string) =>
+  `<article class="pk-card ${tone}" data-page="${esc(page)}" tabindex="0" role="button"><strong>${esc(title)}</strong>${sub ? `<p>${esc(sub)}</p>` : ""}</article>`;
+
+/** "CPU 12% · RAM 40% · disk 61%", lit up where it is too much. */
+function figures(h: HostState, st: HoloState): string {
+  const said = ([[t("cpu"), h.cpu, null], [t("ram"), h.mem, memNormal(st, h.id)], [t("disk"), h.disk, null]] as const)
+    .filter(([, v]) => v !== null)
+    .map(([label, v, normal]) => `<span class="${({ "": "", warn: "pk-warn", crit: "pk-bad" } as const)[gaugeLevel(v, normal)]}">${esc(label)} ${Math.round(v! * 100)}%</span>`);
+  return said.length ? `<span class="pk-figs">${said.join("")}</span>` : "";
+}
 const alertCard = (tone: string, a: Alert) => card(tone, `a:${a.host ?? ""}`, `${a.name}${a.host ? ` · ${a.host}` : ""}`, a.summary);
 
 function digestCard(d: Digest): string {

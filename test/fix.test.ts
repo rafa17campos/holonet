@@ -8,7 +8,7 @@ import { test } from "node:test";
 import type { Container } from "../shared/types.ts";
 
 process.env.HOLONET_DATA_DIR = mkdtempSync(join(tmpdir(), "holonet-fix-"));
-const { fixAction, fixUrgent, fixWaiting } = await import("../shared/fix.ts");
+const { fixAction, fixUrgent, fixWaiting, hasCves } = await import("../shared/fix.ts");
 const { collectInfra } = await import("../server/infra.ts");
 const { saveSettings, settings } = await import("../server/settings.ts");
 Object.assign(globalThis, { localStorage: { getItem: () => "en", setItem: () => undefined } });
@@ -19,6 +19,11 @@ const { snooze, snoozes, updateKey, withSnoozes } = await import("../server/snoo
 
 const vulns = (fixableCritical: number, exploited?: number) => ({ critical: 1, high: 0, medium: 0, low: 0, fixableCritical, fixableHigh: 0, ...(exploited ? { exploited } : {}) });
 const update = { tag: "2.0", kind: "major" };
+
+test("the list of CVEs has the critical and high ones, and a lesser one that is being exploited", () => {
+  const some = (over: Partial<NonNullable<Container["vulns"]>>) => hasCves({ vulns: { ...vulns(0), critical: 0, ...over }, update: null });
+  assert.deepEqual([some({ critical: 1 }), some({ high: 1 }), some({ medium: 3, exploited: 1 }), some({ medium: 3 }), hasCves({ vulns: null, update: null })], [true, true, true, false, false]);
+});
 
 test("a patched critical CVE is red only when there is something to do, or it is being exploited", () => {
   const says = (c: Pick<Container, "vulns" | "update" | "built" | "updateSnoozed">) => [fixAction(c), fixUrgent(c), fixWaiting(c)];

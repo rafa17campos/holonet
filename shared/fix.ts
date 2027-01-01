@@ -29,3 +29,6 @@ export function fixUrgent(c: Fixable): boolean {
 
 /** Patched critical CVEs with nothing to install yet. */
 export const fixWaiting = (c: Fixable): boolean => fixAction(c) !== null && !fixUrgent(c);
+
+/** Critical or high CVEs, or any that calls for something: worth a row in the list of them. */
+export const hasCves = (c: Fixable): boolean => Boolean(c.vulns && (c.vulns.critical || c.vulns.high)) || fixAction(c) !== null;

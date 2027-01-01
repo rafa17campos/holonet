@@ -90,7 +90,8 @@ Remote Control is on, and its pull request.
 - **Since your last visit**: after 30 minutes away, a summary of what happened
   meanwhile (alerts, finished missions, deployments, new devices). The time of
   the last visit is kept per browser.
-- **Search** (`/` or Ctrl+K): machines, containers, sessions, sites, devices.
+- **Search** (`/` or Ctrl+K): machines, containers, sessions, sites, devices,
+  alerts, pull requests, worktrees, backups, sources and what happened.
 - **Copy task for Claude**, on containers with a problem and on alerts: copies a
   prompt with the context, to paste in a session.
 - **Put off** (☾) an alert or an update until a date, until the next version or
@@ -485,14 +486,19 @@ Small screens (up to 820 px wide, or a phone on its side) get their own view
 instead of the map with a panel, in four tabs:
 
 - **Home**: what needs you, as cards (a waiting session has its button to open
-  it), then a row per machine with its portrait, its worst problem and its
-  CPU over the last 24 h, then sites, home network and log.
+  it), then a row per machine with its portrait, its worst problem, how full
+  it is and its CPU over the last 24 h, then what is spent of the plans, then
+  containers, CVEs, sites, home network, log and where the data comes from.
 - **Sessions**: title, state, last order, pull request and a button that opens
   the session on claude.ai, or copies the resume command without Remote
   Control.
 - **Alerts**: outages, alerts, stopped containers, backups and expiries,
   critical CVEs (to deal with, and waiting for an image) and updates.
 - **Map**: the galaxy, stacked in one column.
+
+The lists of containers, CVEs, worktrees and sources are those of the console,
+with a field to filter them the same way (`web/src/pocketlist.ts`).
+`e2e/phone.test.ts` checks that a phone can reach every part of the state.
 
 Whatever you tap opens full screen, and the phone's back button or gesture
 closes it (`web/src/nav.ts`). Swipe a machine's page sideways for the next one.
