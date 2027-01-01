@@ -245,6 +245,37 @@ test("the prompt: anything by its name, a view with a filter, what was typed bef
   assert.deepEqual(await page.evaluate(() => [document.body.dataset.cxTheme, document.body.classList.contains("cx-crt")]), ["amber", false], "remembered");
 });
 
+test("nothing looks like a place to write until it is one", async () => {
+  const input = page.locator(".cx-prompt input");
+  const idle = page.locator(".cx-idle", { hasText: "letters are shortcuts" });
+  await idle.waitFor();
+  assert.equal(await idle.innerText(), "press : or click here to type; letters are shortcuts");
+  assert.ok(await input.isHidden());
+  await idle.click();
+  await page.keyboard.type("holo");
+  // as slow as a real one: the field would close while the button is down
+  await page.locator(".cx-ps").click({ delay: 50 });
+  await page.keyboard.type("net");
+  assert.equal(await input.inputValue(), "holonet", "all of it is text, none of it a key");
+  assert.ok(await idle.isHidden());
+  await press("Escape");
+  await idle.waitFor();
+  assert.ok(await inList());
+});
+
+test("in a small window, what is said fits in the line of the prompt", async () => {
+  await page.setViewportSize({ width: 830, height: 800 });
+  const height = () => page.locator(".cx-prompt").evaluate((el) => el.clientHeight);
+  const before = await height();
+  await run("lang"); // the longer of the two
+  await page.locator(".cx-idle", { hasText: "las letras son atajos" }).waitFor();
+  await press("2", "M");
+  const warning = page.locator(".cx-msg.flash.warn", { hasText: "fusionar" });
+  await warning.waitFor();
+  assert.equal(await height(), before);
+  assert.ok(await warning.evaluate((el) => el.scrollWidth <= el.clientWidth), "whole");
+});
+
 test("the search of the map leads to what has no card: its row, in its tab", async () => {
   await press("m");
   const find = async (words: string) => {

@@ -96,7 +96,7 @@
 .cx-rc.on { color: var(--ok); }
 .cx-fac { color: var(--c); }
 .cx-empty { padding: 48px 20px; text-align: center; color: var(--muted); }
-.cx-empty kbd, .cx-keys kbd, .cx-help kbd { border: 1px solid var(--line); padding: 0 5px; color: var(--holo); }
+.cx-empty kbd, .cx-idle kbd, .cx-keys kbd, .cx-help kbd { border: 1px solid var(--line); padding: 0 5px; color: var(--holo); }
 
 /* a gauge of blocks: a bar seen through a comb */
 .cx-g { display: inline-flex; align-items: center; gap: 1ch; vertical-align: middle; width: 100%; max-width: 26ch; color: var(--ok); }
@@ -145,9 +145,10 @@
 .cx-ps { color: var(--holo); font-weight: 700; flex: none; }
 .cx-prompt input { flex: 1 1 50%; min-width: 0; font: inherit; color: var(--text); background: none; border: 0; padding: 0; outline: none; caret-color: var(--holo); }
 .cx-prompt input::placeholder { color: var(--muted); opacity: 0.75; }
-.cx-caret { flex: none; width: 1ch; height: 1.25em; background: var(--holo); animation: cx-blink 1.1s steps(1) infinite; }
-.typing .cx-caret { display: none; }
-@keyframes cx-blink { 50% { opacity: 0; } }
+.cx-idle { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
+/* what has just been said needs the room more */
+.cx-idle:has(+ .cx-msg.flash) { flex-shrink: 9999; }
+.typing .cx-idle { display: none; }
 .cx-msg { margin-left: auto; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .cx-msg.flash { color: var(--holo); }
 .cx-msg.flash.ok { color: var(--ok); }
@@ -213,4 +214,3 @@
   .cx-card .cx-main { margin-right: 0; }
   .textmode.cx-card .panel { width: 100%; border-left: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .cx-caret { animation: none; } }
