@@ -73,6 +73,11 @@ body::after {
 }
 .signal b { color: #ff8a80; letter-spacing: 0.15em; }
 .signal[hidden] { display: none; }
+.new-version {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 12px; font-size: 12px;
+  color: var(--holo); background: rgb(10, 30, 46); border-top: 1px solid var(--line);
+}
+.new-version:empty { display: none; }
 
 /* zoom controls, bottom-left above the ticker */
 .mapctl { position: fixed; left: 12px; bottom: 40px; display: flex; flex-direction: column; gap: 4px; z-index: 4; }

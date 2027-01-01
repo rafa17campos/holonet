@@ -135,6 +135,8 @@ export class Panel {
   private nav: Nav;
   private accountView: AccountView;
   private jobs: JobsView;
+  /** The server has a newer page than this one. */
+  private outdated = false;
   /** Phones: the lists of the console. */
   private lists: PocketList;
 
@@ -152,6 +154,7 @@ export class Panel {
         </header>
         <nav class="strip" aria-live="polite"></nav>
         <div class="signal" role="status" hidden></div>
+        <div class="new-version" role="status"></div>
       </div>
       <aside class="panel" id="panel">
         <header class="pk-bar"><button class="pk-back"></button><strong></strong></header>
@@ -195,6 +198,7 @@ export class Panel {
       );
     }
     q(".reset").addEventListener("click", () => cb.onResetView());
+    q(".new-version").addEventListener("click", (e) => (e.target as HTMLElement).closest("button") && this.loadNewVersion());
     q(".zin").addEventListener("click", () => cb.onZoom(1.4));
     q(".zout").addEventListener("click", () => cb.onZoom(1 / 1.4));
     q(".lang").addEventListener("click", () => {
@@ -456,6 +460,22 @@ export class Panel {
 
   // --- the card, for the console -----------------------------------------------------
 
+  /** Says that there is a newer page than this one; loading it is up to whoever looks. */
+  setNewVersion(is: boolean): void {
+    this.outdated = is;
+    this.renderNewVersion();
+  }
+
+  private renderNewVersion(): void {
+    fill(document.querySelector<HTMLElement>(".new-version")!, this.outdated ? `<span>${esc(t("newVersion"))}</span><button class="btn primary">${esc(t("reload"))}</button>` : "");
+  }
+
+  private loadNewVersion(): void {
+    if (!this.leaveForm(null)) return;
+    this.digest.keep();
+    location.reload();
+  }
+
   get cardKey(): string | null {
     if (!this.textMode) return null;
     return this.plain ? `plain:${this.plain.key}` : this.selected ? `pick:${pickKey(this.selected)}` : null;
@@ -710,6 +730,7 @@ export class Panel {
   private renderStatic(): void {
     const h = this.els.header;
     h.querySelector("h1")!.textContent = t("title");
+    this.renderNewVersion();
     h.querySelector("p")!.textContent = t("subtitle");
     (h.querySelector(".lang") as HTMLElement).textContent = t("lang");
     const label = (el: Element | null, text: string) => {

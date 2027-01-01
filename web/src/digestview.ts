@@ -8,6 +8,8 @@ import { fill } from "./fill.ts";
 import { isPocket } from "./nav.ts";
 
 const KEY = "holonet.lastSeen";
+/** Where the stretch of an unread summary outlives the load of a new version. */
+const KEPT = "holonet.keptSince";
 /** Away for less than this is the same visit. */
 const AWAY_MS = 30 * 60_000;
 const SHOW = 6;
@@ -24,6 +26,8 @@ export class DigestView {
   private headline: () => Headline;
   /** Start of the stretch being summed up: the end of the visit before this one. */
   private from: number | null = null;
+  /** Not closed yet by whoever it is for. */
+  private unread = false;
 
   constructor(root: HTMLElement, headline: () => Headline, onChange: () => void, dismiss: () => void) {
     this.headline = headline;
@@ -49,7 +53,13 @@ export class DigestView {
     return this.data && !this.open ? `<button class="chip since" data-digest>↺ ${esc(t("sinceVisit"))}</button>` : "";
   }
 
+  /** For the page that loads in place of this one. */
+  keep(): void {
+    if (this.unread && this.from) sessionStorage.setItem(KEPT, String(this.from));
+  }
+
   show(open: boolean): void {
+    if (!open && this.open) this.unread = false;
     this.el.hidden = !open;
     if (open) {
       this.seen = true;
@@ -67,10 +77,13 @@ export class DigestView {
   }
 
   private arrive(): void {
-    const last = Number(localStorage.getItem(KEY)) || null;
+    const kept = Number(sessionStorage.getItem(KEPT)) || null;
+    sessionStorage.removeItem(KEPT);
+    const last = kept ?? (Number(localStorage.getItem(KEY)) || null);
     this.leave();
-    if (!last || Date.now() - last < AWAY_MS) return;
+    if (!last || (!kept && Date.now() - last < AWAY_MS)) return;
     this.from = last;
+    this.unread = true;
     void this.load();
   }
 
