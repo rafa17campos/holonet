@@ -359,8 +359,8 @@ another branch), and the button says so first, next to the branch it goes into.
 - things wait their turn in the launcher, and nothing is started once holonet has stopped
   waiting (100 s). When it is not known how a merge that had started went, the page says
   so and holonet asks GitHub until it knows; the audit log and Telegram get it then. It
-  stays unknown when GitHub does not say, or has it in a merge queue, for an hour, and when
-  the launcher is older than holonet and may still do it;
+  stays unknown when GitHub does not say for an hour, when it is still in a merge queue
+  after a day, and when the launcher is older than holonet and may still do it;
 - what GitHub refuses is shown in its own words. A login of `gh` without the
   `workflow` scope, for instance, may not merge changes to workflows;
 - every merge goes to the audit log and, if configured, to Telegram.

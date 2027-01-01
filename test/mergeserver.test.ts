@@ -169,15 +169,18 @@ test("how a merge nobody said the end of ends", async (ctx) => {
   answer = [504, { error: "it may have been merged" }];
   const open = { state: "OPEN", headRefOid: head };
   let at = Date.now();
-  /** Asks for it and looks at it that much later; what became of it, and the last thing written down. */
+  /** Asks for it and looks at it that much later (negative: with GitHub silent from then on); what became of it, and the last thing written down. */
   const after = async (now: object | null, ...waits: number[]) => {
     Object.assign(world, { now, down: now === null });
     const got = await merge(ref);
     assert.ok("checking" in got);
     // as if asked for at `at`, which only goes forward
-    db().prepare("UPDATE merges SET settle_at = ? WHERE id = ?").run(at + 1000, got.checking);
-    for (const ms of waits) await settleMerges(at + ms);
-    at += Math.max(...waits) + 61_000;
+    db().prepare("UPDATE merges SET at = ?, settle_at = ? WHERE id = ?").run(at, at + 1000, got.checking);
+    for (const ms of waits) {
+      if (ms < 0) Object.assign(world, { now: null, down: true });
+      await settleMerges(at + Math.abs(ms));
+    }
+    at += Math.max(...waits.map(Math.abs)) + 61_000;
     const { state, error } = mergeState(got.checking)!;
     if (state === "checking") db().exec("DELETE FROM merges");
     return [state, error, log().action];
@@ -188,10 +191,13 @@ test("how a merge nobody said the end of ends", async (ctx) => {
   assert.equal((await after(null, 2000))[0], "checking", "GitHub silent just after");
   assert.deepEqual(await after(null, 2 * HOUR), ["unknown", "GitHub did not say", "merge_unknown"]);
   // in a queue it is merged when its turn comes, or its checks are done
-  assert.equal((await after({ ...open, isInMergeQueue: true }, 50 * 60_000))[0], "checking");
-  assert.equal((await after({ ...open, autoMergeRequest: {} }, 50 * 60_000))[0], "checking");
-  assert.deepEqual(await after({ ...open, isInMergeQueue: true }, 2 * HOUR), ["unknown", "it is still waiting for its turn on GitHub", "merge_unknown"]);
-  assert.match(told.at(-1)!, /nobody could say whether acme\/app #14, which alice asked to merge, was merged: it is still waiting/);
+  const queued = { ...open, isInMergeQueue: true };
+  assert.equal((await after(queued, 2 * HOUR, 23 * HOUR))[0], "checking");
+  assert.equal((await after({ ...open, autoMergeRequest: {} }, 23 * HOUR))[0], "checking");
+  assert.deepEqual(await after(queued, 23 * HOUR, 25 * HOUR), ["unknown", "after a day it was still waiting for its turn on GitHub", "merge_unknown"]);
+  assert.equal(told.at(-1), "Holonet: acme/app #14, which alice asked to merge, was still waiting for its turn on GitHub after a day, and is not followed any more");
+  assert.equal((await after(queued, 5 * HOUR, -5.5 * HOUR))[0], "checking", "GitHub silent for a moment");
+  assert.deepEqual(await after(queued, 5 * HOUR, -6.5 * HOUR), ["unknown", "GitHub did not say", "merge_unknown"]);
 
   // an older launcher may do it at any time, and calls failed what it does not know
   older = true;

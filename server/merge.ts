@@ -10,7 +10,7 @@ import { db } from "./db.ts";
 import { dropPull, pullNow } from "./github.ts";
 import { JobError, OLDER, ask, honoursDeadlines, launcherReady, mayBeDone } from "./launcher.ts";
 import type { Site } from "./passkeys.ts";
-import { GIVE_UP_MS, type MergeRow, pacer, unsettledMerges } from "./settle.ts";
+import { GIVE_UP_MS, QUEUE_MS, type MergeRow, pacer, unsettledMerges } from "./settle.ts";
 import { snapshot } from "./state.ts";
 import { mergeKey, readMerge } from "./tasks.ts";
 import { notify } from "./telegram.ts";
@@ -39,17 +39,24 @@ export async function settleMerges(now = Date.now()): Promise<void> {
     const ref = JSON.parse(r.ref) as MergeRef;
     const name = `${ref.repo} #${ref.number}`;
     const pr = await pullNow(ref.repo, ref.number).catch(() => null);
-    const idle = pr !== null && !pr.queued;
+    const late = now > r.settle_at!;
+    const unknown = (error: string, said: string) => {
+      db().prepare("UPDATE merges SET status = 'unknown', error = ?, settle_at = NULL WHERE id = ?").run(error, r.id);
+      audit(r.user, "merge_unknown", { ...ref, error });
+      notify(`Holonet: ${said}`);
+    };
     if (pr?.state === "MERGED" && pr.head === ref.head) isMerged(r.id, r.user, ref, r, "unknown", true);
-    else if (pr && (pr.state !== "OPEN" || (idle && r.sure && now > r.settle_at!))) {
+    else if (pr?.state === "OPEN" && pr.queued) {
+      if (now > r.at + QUEUE_MS) unknown("after a day it was still waiting for its turn on GitHub", `${name}, which ${r.user} asked to merge, was still waiting for its turn on GitHub after a day, and is not followed any more`);
+      // should GitHub go silent, the hour it is given starts now
+      else if (late) db().prepare("UPDATE merges SET settle_at = ? WHERE id = ?").run(now, r.id);
+    } else if (pr && (pr.state !== "OPEN" || (r.sure && late))) {
       const error = pr.state === "MERGED" ? "it was merged at another commit" : pr.state === "CLOSED" ? "it was closed without merging" : "it took too long and was not merged";
       isNot(r.id, r.user, ref, error, true);
       notify(`Holonet: ${r.user} tried to merge ${name} and it failed: ${error}`);
-    } else if (now > r.settle_at! + (idle ? 0 : GIVE_UP_MS)) {
-      const error = pr?.queued ? "it is still waiting for its turn on GitHub" : pr ? r.error : "GitHub did not say";
-      db().prepare("UPDATE merges SET status = 'unknown', error = ?, settle_at = NULL WHERE id = ?").run(error, r.id);
-      audit(r.user, "merge_unknown", { ...ref, error });
-      notify(`Holonet: nobody could say whether ${name}, which ${r.user} asked to merge, was merged: ${error}`);
+    } else if (now > r.settle_at! + (pr ? 0 : GIVE_UP_MS)) {
+      const error = (pr && r.error) || "GitHub did not say";
+      unknown(error, `nobody could say whether ${name}, which ${r.user} asked to merge, was merged: ${error}`);
     }
   }
 }

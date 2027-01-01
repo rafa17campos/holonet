@@ -6,6 +6,8 @@ import { db } from "./db.ts";
 
 /** Nobody has been able to say for this long how something went: it stays unknown. */
 export const GIVE_UP_MS = 3600_000;
+/** In GitHub's queue, and GitHub saying so, it is followed for this long since it was asked for. */
+export const QUEUE_MS = 86400_000;
 
 /** Which ones to look for this time: until their settle_at all of them, after it only once a minute. */
 export function pacer() {
@@ -21,6 +23,7 @@ export function pacer() {
 
 export interface MergeRow {
   id: number;
+  at: number;
   user: string;
   ref: string;
   title: string;
