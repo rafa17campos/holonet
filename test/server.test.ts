@@ -74,9 +74,23 @@ test("applyHook drops a report that arrives after a newer one", () => {
 test("a clock far ahead does not leave a session deaf to what comes next", () => {
   const now = Date.now();
   const ev = (name: string, sentAt: number) => ({ host: "testhost", sentAt, event: { session_id: "ahead-1", hook_event_name: name, prompt: "hola" } });
-  assert.equal(applyHook(ev("UserPromptSubmit", now + 365 * 86400_000), now), null);
-  assert.equal(applyHook(ev("Stop", now + 10 * 60_000), now + 10 * 60_000), null);
-  assert.equal(collectHookSessions(new Set()).find((x) => x.id === "ahead-1")?.state, "idle");
+  const state = () => collectHookSessions(new Set()).find((x) => x.id === "ahead-1")?.state;
+  applyHook(ev("UserPromptSubmit", now + 365 * 86400_000), now);
+  applyHook(ev("Stop", now + 1000), now + 1000);
+  assert.equal(state(), "idle", "the clock was put right");
+  applyHook(ev("UserPromptSubmit", now + 3000), now + 3000);
+  applyHook(ev("Stop", now + 2000), now + 3000);
+  assert.equal(state(), "busy", "and the order counts again");
+});
+
+test("a clock that is always ahead still tells which report came first", () => {
+  const now = Date.now();
+  const hour = 3600_000;
+  const ev = (name: string, sentAt: number) => applyHook({ host: "testhost", sentAt: sentAt + hour, event: { session_id: "fast-1", hook_event_name: name, prompt: "hola" } }, now);
+  ev("UserPromptSubmit", now);
+  ev("Stop", now + 2000);
+  ev("UserPromptSubmit", now + 1000);
+  assert.equal(collectHookSessions(new Set()).find((x) => x.id === "fast-1")?.state, "idle", "the prompt arrived late");
 });
 
 test("so many machines can report, and the ones in the settings keep their place", () => {

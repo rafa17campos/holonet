@@ -444,7 +444,7 @@ function makeRoom(host: string): void {
   }
 }
 
-/** How far ahead the clock of a machine may be: taken at its word, a date of next year would silence the session until then. */
+/** A date this far ahead of our clock, when the next one is this far behind it, was a mistake: it must not silence the session until it comes. */
 const AHEAD_MS = 5 * 60_000;
 
 /** Applies one hook report. Returns an error string for bad input. */
@@ -452,11 +452,14 @@ export function applyHook(raw: unknown, now = Date.now()): string | null {
   const report = parseHookBody(raw);
   if (typeof report === "string") return report;
   const { host, event: ev, registry: reg } = report;
-  if (report.sentAt) report.sentAt = Math.min(report.sentAt, now + AHEAD_MS);
   const key = `${host}/${ev.session_id}`;
   const prev = hookSessions.get(key);
   // Hooks post in the background, so a report can overtake an older one.
-  if (prev?.lastSentAt && report.sentAt && report.sentAt < prev.lastSentAt) return null;
+  // By the clock of the machine, which may be a while ahead of ours and still tell which came first.
+  if (prev?.lastSentAt && report.sentAt && report.sentAt < prev.lastSentAt) {
+    if (prev.lastSentAt <= now + AHEAD_MS || report.sentAt >= prev.lastSentAt - AHEAD_MS) return null;
+    prev.lastSentAt = 0;
+  }
   if (!prev) makeRoom(host);
   const s: HookSession = prev ?? {
     key,
