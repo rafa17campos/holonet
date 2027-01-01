@@ -117,10 +117,11 @@ async function launch(body: Record<string, unknown>): Promise<{ session: string 
   launches.push(now);
   const notKnown = (err: unknown) => new Refused(NOT_KNOWN, `it may be open: ${said(err)}`);
   await claude(["--bg", "--permission-mode", MODE, "--remote-control", name, "--name", name, ...(env.LAUNCHER_MODEL ? ["--model", env.LAUNCHER_MODEL] : []), prompt]).catch((err) => {
-    throw (err as { killed?: boolean }).killed ? notKnown(err) : err;
+    const { killed, signal } = err as { killed?: boolean; signal?: string | null };
+    throw killed || signal ? notKnown(err) : err;
   });
   const session = (await ours().catch((err) => Promise.reject(notKnown(err)))).find((a) => a.name === name && (a.startedAt ?? now) >= now - 5000)?.id;
-  if (!session) throw new Error("claude did not open the session");
+  if (!session) throw notKnown(new Error("it is not among the sessions of Claude Code yet"));
   console.log(`opened ${session}: ${name}`);
   return { session };
 }
@@ -192,7 +193,8 @@ const server = createServer((req, res) => {
   }
   // in our own folder: it is about the account, not about any project
   if (req.method === "GET" && req.url === "/quotas") return void quotas(tools, { cwd: DIR, env: CLEAN }).then((list) => answer(200, { quotas: list }));
-  if (req.method === "GET" && req.url === "/merge") return void answer(200, rules);
+  // it also says that what is asked too late is dropped: older ones did not do it
+  if (req.method === "GET" && req.url === "/merge") return void answer(200, { ...rules, deadlines: true });
   // not in turn: it is asked for when something in the queue takes too long
   if (req.method === "GET" && req.url === "/sessions") return void opened().then((list) => answer(200, { sessions: list }), (err) => answer(502, { error: said(err) }));
   const work = req.method === "POST" && Object.hasOwn(WORK, req.url ?? "") ? WORK[req.url!] : null;

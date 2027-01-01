@@ -58,7 +58,10 @@ const fs = require("node:fs"), db = ${JSON.stringify(join(dir, "agents.json"))},
 const list = fs.existsSync(db) ? JSON.parse(fs.readFileSync(db, "utf8")) : [{ id: "11111111", kind: "background", name: "mine", startedAt: 1 }];
 if (args[0] === "agents") console.log(JSON.stringify(list));
 else if (args[0] === "stop") fs.writeFileSync(db, JSON.stringify(list.filter((a) => a.id !== args[1])));
-else {
+else if (fs.existsSync(${JSON.stringify(join(dir, "slow"))})) {
+  // it starts it and is killed, or does not list it yet
+  if (fs.readFileSync(${JSON.stringify(join(dir, "slow"))}, "utf8") === "killed") process.kill(process.pid, "SIGTERM");
+} else {
   fs.writeFileSync(${JSON.stringify(join(dir, "last.json"))}, JSON.stringify({ args, env: process.env }));
   list.push({ id: String(Math.random()).slice(2, 10), kind: "background", name: args[args.indexOf("--name") + 1], startedAt: Date.now() });
   fs.writeFileSync(db, JSON.stringify(list));
@@ -132,4 +135,10 @@ test("what nobody waits for any more is not done, and a session can be found aft
     res.on("data", (d) => (text += d)).on("end", () => resolve(JSON.parse(text)));
   }).end());
   assert.deepEqual(list.sessions.map((s) => s.job), [22]);
+  for (const how of ["killed", "not listed"]) {
+    writeFileSync(join(dir, "slow"), how);
+    const out = await post("/launch", { job: 23, kind: "container", lang: "en", facts: web }, socketPath);
+    assert.equal(out.status, 504, `${how}: ${JSON.stringify(out.body)}`);
+  }
+  rmSync(join(dir, "slow"));
 });

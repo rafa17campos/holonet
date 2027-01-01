@@ -35,6 +35,7 @@ if (args[1] === "graphql") {
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
   if (args[0] === "pr") {
     if (w.refuse) fail(w.refuse);
+    if (w.hang) { process.kill(process.pid, "SIGTERM"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000); }
     if (!w.queue) w.pr.state = "MERGED";
     Object.assign(w.pr, w.after);
     if (w.lost) fail("connection reset");
@@ -120,8 +121,13 @@ test("the launcher merges only so many an hour, and the ones it refuses do not c
 });
 
 test("what GitHub says decides: refused, queued, or merged with the answer lost", async () => {
-  await assert.rejects(go({ refuse: "refusing to allow it without `workflow` scope" }), (err) => String((err as { stderr: string }).stderr).includes("workflow"));
-  await assert.rejects(go({ queue: true }), /queue/);
+  const notKnown = (why: RegExp) => (err: unknown) => err instanceof NotMerged && err.status === 504 && why.test(err.message);
+  for (const no of ["GraphQL: refusing to allow it without `workflow` scope (mergePullRequest)", "X Pull request acme/app#7 is not mergeable: the base branch policy prohibits the merge.", "HTTP 403: Resource not accessible"])
+    await assert.rejects(go({ refuse: no }), (err) => !(err instanceof NotMerged) && String((err as { stderr: string }).stderr).includes(no), no);
+  // still open, and it may be merged a moment later all the same
+  for (const lost of ['Post "https://api.github.com/graphql": EOF', "HTTP 502: Bad Gateway", "HTTP 408: Request Timeout", "GraphQL: Something went wrong while executing your query"]) await assert.rejects(go({ refuse: lost }), notKnown(/may have been merged/), lost);
+  await assert.rejects(go({ hang: true }), notKnown(/may have been merged/), "killed in the middle");
+  await assert.rejects(go({ queue: true }), notKnown(/queue/));
   assert.deepEqual(ran(), [MERGE]);
   assert.deepEqual(await go({ lost: true }), { merged: true, branch: "deleted" });
   await assert.rejects(go({ lost: true, dark: true }), (err) => err instanceof NotMerged && err.status === 504, "the launcher does not know either");

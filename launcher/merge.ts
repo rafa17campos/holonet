@@ -24,6 +24,9 @@ export const tooLate = (body: Record<string, unknown>) => typeof body.deadline =
 /** The status of "it may have been done": holonet finds out by itself. */
 export const NOT_KNOWN = 504;
 
+/** GitHub said no in so many words. Anything else (a timeout, a lost connection, an error of its own) may come after having done it. */
+const REFUSED = /is not mergeable|GraphQL: (?!Something went wrong)|HTTP 4(?!08)\d\d/;
+
 export interface Gh {
   path: string;
   cwd: string;
@@ -106,11 +109,13 @@ export async function merge(body: Record<string, unknown>, rules: MergeRules, gh
   } catch (err) {
     // an answer that got lost is not a merge that failed
     const now = await look().catch(() => null);
-    if (!now) throw new NotMerged(NOT_KNOWN, `it may have been merged: ${said(err)}`);
-    if (now.state !== "MERGED" || now.headRefOid !== head) throw err;
+    if (now?.state !== "MERGED" || now.headRefOid !== head) {
+      const { killed, stderr } = err as { killed?: boolean; stderr?: string };
+      throw !killed && REFUSED.test(stderr ?? "") ? err : new NotMerged(NOT_KNOWN, `it may have been merged: ${said(err)}`);
+    }
   }
   const after = await look().catch(() => null);
-  if (after && after.state !== "MERGED") throw new NotMerged(502, "GitHub took it but has not merged it yet (a merge queue?)");
+  if (after && after.state !== "MERGED") throw new NotMerged(NOT_KNOWN, "GitHub took it but has not merged it yet (a merge queue?)");
 
   // merged from here on: whatever happens with the branch is only told
   return { merged: true, branch: await dropBranch().catch((err) => (console.error(`branch of ${repo} #${number} not deleted: ${said(err)}`), "failed" as const)) };
