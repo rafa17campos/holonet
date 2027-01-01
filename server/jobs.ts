@@ -6,7 +6,7 @@ import type { Container, HoloState, Job, JobTask, VulnFinding } from "../shared/
 import { audit, confirmed, type Who } from "./auth.ts";
 import { CONFIG } from "./config.ts";
 import { db } from "./db.ts";
-import { JobError, OLDER, ask, honoursDeadlines, launcherReady, mayBeDone } from "./launcher.ts";
+import { JobError, OLDER, ask, TooOld, honoursDeadlines, launcherReady, mayBeDone } from "./launcher.ts";
 import type { Site } from "./passkeys.ts";
 import { GIVE_UP_MS, pacer } from "./settle.ts";
 import { snapshot } from "./state.ts";
@@ -95,7 +95,8 @@ const due = pacer();
 export async function settleJobs(now = Date.now()): Promise<void> {
   const rows = due(db().prepare("SELECT * FROM jobs WHERE status = 'starting'").all() as Row[], now);
   if (!rows.length) return;
-  const list = await ask("/sessions").then((r) => r.sessions as { id: string; job: number; at: number | null }[], () => null);
+  let older = false;
+  const list = await ask("/sessions").then((r) => r.sessions as { id: string; job: number; at: number | null }[], (err) => ((older = err instanceof TooOld), null));
   for (const r of rows) {
     const user = String(r.user);
     const job = { id: Number(r.id), kind: String(r.kind), subject: String(r.subject) };
@@ -103,7 +104,7 @@ export async function settleJobs(now = Date.now()): Promise<void> {
     const found = list?.find((s) => s.job === job.id && (s.at ?? now) >= Number(r.at) - 5000);
     if (found) isOpen(user, job, found.id, true);
     else if (list && now > Number(r.settle_at)) isNot(user, job, "it took too long and no session was opened", true);
-    else if (now > Number(r.settle_at) + GIVE_UP_MS) {
+    else if (now > Number(r.settle_at) + (older ? 0 : GIVE_UP_MS)) {
       const error = String(r.error ?? "the launcher did not say");
       // failed, but with its settle_at: that is how it is told from one that is known to have failed
       db().prepare("UPDATE jobs SET status = 'failed', error = ? WHERE id = ?").run(error, job.id);
@@ -118,7 +119,7 @@ export async function launch(who: Who, body: Record<string, unknown>, site: Site
   if (!task) throw new JobError(400, "unknown task");
   if (!confirmed(who, `launch:${taskKey(task)}`, body.proof, site)) throw new JobError(403, "not confirmed");
   if (!launcherReady()) throw new JobError(503, "the launcher is not running");
-  const sure = await honoursDeadlines().catch(() => false);
+  const sure = await honoursDeadlines();
   const facts = await factsOf(task, snapshot());
   if (!facts) throw new JobError(409, "there is nothing to do about it any more");
   const subject = subjectOf(task);

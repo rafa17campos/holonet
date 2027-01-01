@@ -66,7 +66,7 @@ export async function mergePull(who: Who, body: Record<string, unknown>, site: S
   if (!ref) throw new JobError(400, "unknown pull request");
   if (!confirmed(who, `merge:${mergeKey(ref)}`, body.proof, site)) throw new JobError(403, "not confirmed");
   if (!launcherReady()) throw new JobError(503, "the launcher is not running");
-  const sure = await honoursDeadlines().catch(() => false);
+  const sure = await honoursDeadlines();
   const st = snapshot();
   const pull = st.pulls.find((p) => p.repo === ref.repo && p.number === ref.number);
   if (!pull) throw new JobError(409, "it is not open any more");

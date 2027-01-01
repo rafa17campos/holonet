@@ -19,13 +19,19 @@ export class NotKnown extends JobError {}
 /** It tried and it went wrong. */
 class Broke extends JobError {}
 export const OLDER = "the launcher is older than holonet: restart it";
-/** Older ones start things however late it is, and call failed what they do not know. Throws when it does not answer. */
+/** It has never heard of what it was asked. */
+export class TooOld extends JobError {
+  constructor() {
+    super(502, OLDER);
+  }
+}
+/** Older ones start things however late it is, and call failed what they do not know. Throws when it does not answer: nothing has been asked for yet. */
 export async function honoursDeadlines(): Promise<boolean> {
   try {
-    return (await ask("/merge")).deadlines === true;
+    return (await ask("/merge", undefined, CONFIG.launcherSoonMs)).deadlines === true;
   } catch (err) {
-    if ((err as Error).message === "not found") return false;
-    throw err;
+    if (err instanceof TooOld) return false;
+    throw new JobError(502, (err as Error).message);
   }
 }
 /** Is this error not the end of it? `sure`: the launcher honours deadlines. */
@@ -38,8 +44,7 @@ export const launcherReady = () => CONFIG.launcherSocket !== "" && existsSync(CO
 export const launcherDown = () => CONFIG.launcherSocket !== "" && !launcherReady() && (statSync(dirname(CONFIG.launcherSocket), { throwIfNoEntry: false })?.isDirectory() ?? false);
 
 /** A POST with a body, a GET without it. A POST says until when it is waited for: the launcher starts nothing later than that. */
-export function ask(path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const timeout = CONFIG.launcherWaitMs;
+export function ask(path: string, body?: Record<string, unknown>, timeout = CONFIG.launcherWaitMs): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const req = request({ socketPath: CONFIG.launcherSocket, path, method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json" }, timeout }, (res) => {
       let text = "";
@@ -53,6 +58,7 @@ export function ask(path: string, body?: Record<string, unknown>): Promise<Recor
           // below
         }
         if (res.statusCode === 200) resolve(out);
+        else if (res.statusCode === 404) reject(new TooOld());
         else if (res.statusCode === 504) reject(new NotKnown(504, String(out.error ?? "the launcher does not know")));
         else if (res.statusCode === 502) reject(new Broke(502, String(out.error ?? "launcher: HTTP 502")));
         else reject(new JobError(res.statusCode === 429 ? 429 : 502, String(out.error ?? `launcher: HTTP ${res.statusCode}`)));

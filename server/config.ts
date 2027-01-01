@@ -30,6 +30,8 @@ export const CONFIG = {
   launcherWaitMs: 100_000,
   /** ...and for how long after that what it had already started may still happen: longer than any program it runs is given. */
   launcherLateMs: 90_000,
+  /** How long what it answers at once may take. */
+  launcherSoonMs: 5_000,
   settleMs: 5_000,
   /** Bearer token the hooks on other machines send. */
   // "change-me" was in the example file: anybody can read it there, so it opens nothing

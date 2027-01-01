@@ -3,7 +3,7 @@
 
 import type { FoundQuota } from "../launcher/quotas.ts";
 import type { Quota } from "../shared/types.ts";
-import { OLDER, ask, launcherDown, launcherReady } from "./launcher.ts";
+import { ask, launcherDown, launcherReady } from "./launcher.ts";
 
 let known: Quota[] = [];
 
@@ -33,7 +33,7 @@ export async function refreshQuotas(): Promise<string[] | null> {
     known = mergeQuotas(known, (await ask("/quotas")).quotas as FoundQuota[], now);
     return known.length ? silentTools(known, now) : null;
   } catch (err) {
-    const error = (err as Error).message === "not found" ? OLDER : (err as Error).message;
+    const error = (err as Error).message;
     known = known.map((q) => ({ ...q, error }));
     throw new Error(error);
   }

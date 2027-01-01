@@ -48,13 +48,16 @@ function confirm(action: Record<string, unknown>) {
 /** null: it never answers. */
 let answer: [number, object] | null = [200, { merged: true, branch: "deleted" }];
 let sessions: object[] | null = [];
-/** One from before it dropped what is asked too late. */
-let older = false;
+let broken = false;
+/** One from before it dropped what is asked too late; null: one that does not even say what it is. */
+let older: boolean | null = false;
 const asked: unknown[] = [];
 const launcher = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
+  if (req.url === "/sessions" && broken) return void res.writeHead(502).end('{"error":"claude is broken"}');
   if (req.url === "/sessions") return void res.writeHead(sessions ? 200 : 404).end(JSON.stringify(sessions ? { sessions } : { error: "not found" }));
+  if (older === null && req.method === "GET") return;
   const [status, out] = req.method === "GET" ? [200, { owners: ["acme"], deploys: ["acme/app"], ...(older ? {} : { deadlines: true }) }] : (asked.push(JSON.parse(body)), answer ?? []);
   if (!status) return;
   res.writeHead(status).end(JSON.stringify(out));
@@ -211,8 +214,23 @@ test("a launcher nobody listens at has done nothing", async (ctx) => {
   CONFIG.launcherSocket = join(dir, "dead.sock");
   ctx.after(() => (CONFIG.launcherSocket = path));
   writeFileSync(CONFIG.launcherSocket, "");
+  const before = log().action;
   await assert.rejects(merge({ ...pull, number: 15 }), (err) => (err as { status: number }).status === 502 && /did not answer/.test((err as Error).message));
-  assert.equal(log().action, "merge_failed");
+  assert.equal(log().action, before, "nor was it asked for");
+});
+
+test("one that does not say what it is is not asked for anything", async (ctx) => {
+  ctx.mock.method(globalThis, "fetch", answers(16));
+  await refreshPulls();
+  const soon = CONFIG.launcherSoonMs;
+  ctx.after(() => ((CONFIG.launcherSoonMs = soon), (older = false)));
+  CONFIG.launcherSoonMs = 50;
+  hurry(1000);
+  older = null;
+  const before = [asked.length, log().action];
+  await assert.rejects(merge({ ...pull, number: 16 }), (err) => (err as { status: number }).status === 502 && /did not answer \(timeout\)/.test((err as Error).message));
+  assert.deepEqual([asked.length, log().action], before);
+  assert.equal(snapshot().pulls.find((p) => p.number === 16)!.merging, undefined);
 });
 
 test("after its time it is looked for once a minute", () => {
@@ -276,7 +294,9 @@ test("a launch nobody said the end of is looked up among the sessions of the lau
   };
   assert.deepEqual(await then(0), ["failed", "it took too long and no session was opened", "job_failed"]);
   sessions = null;
-  assert.equal((await then(0))[0], "checking", "one that cannot be asked says nothing, however late");
+  assert.deepEqual(await then(0), ["unknown", "the launcher did not answer (timeout)", "job_unknown"], "an older one will never say");
+  broken = true;
+  assert.equal((await then(0))[0], "checking", "one that cannot be asked may say later");
   assert.deepEqual(await then(2 * HOUR), ["unknown", "the launcher did not answer (timeout)", "job_unknown"]);
   answer = [504, { error: "it may be open" }];
   assert.deepEqual(await then(2 * HOUR), ["unknown", "it may be open", "job_unknown"]);
@@ -287,6 +307,13 @@ test("a launch nobody said the end of is looked up among the sessions of the lau
   assert.deepEqual([jobs()[0].status, log().action], ["failed", "job_failed"]);
   answer = [502, { error: "claude did not open the session" }];
   await assert.rejects(start(), /did not open/);
+  older = null;
+  const soon = CONFIG.launcherSoonMs;
+  CONFIG.launcherSoonMs = 50;
+  const count = jobs().length;
+  await assert.rejects(start(), (err) => (err as { status: number }).status === 502 && /did not answer/.test((err as Error).message));
+  assert.equal(jobs().length, count, "not even written down");
+  CONFIG.launcherSoonMs = soon;
   older = true;
   assert.deepEqual(await then(2 * HOUR), ["unknown", "claude did not open the session: the launcher is older than holonet: restart it", "job_unknown"]);
   older = false;
