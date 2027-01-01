@@ -20,7 +20,7 @@ process.env.HOLONET_LAUNCHER_SOCKET = join(dir, "run/launcher.sock");
 const { makePatch } = await import("../server/patch.ts");
 const { refreshPlans, snapshot } = await import("../server/state.ts");
 Object.assign(globalThis, { localStorage: { getItem: () => "en", setItem: () => undefined } });
-const { fuelTexts, fuelTitle, refills, tankText } = await import("../web/src/quotas.ts");
+const { fuelTexts, fuelTitle, quotaPaceText, refills, tankText } = await import("../web/src/quotas.ts");
 const { mergeQuotas, quotaList, silentTools } = await import("../server/quotas.ts");
 const { collectRegistrySessions } = await import("../server/sessions.ts");
 
@@ -117,6 +117,16 @@ test("the even pace goes from all to nothing along the window", () => {
   const h = 3600_000;
   assert.deepEqual([6, 5, 2, 0, -1].map((left) => quotaPace(limit, at - left * h)), [1, 1, 0.4, 0, 0]);
   assert.equal(quotaPace({ ...limit, resetsAt: null }, at), null);
+});
+
+test("the words for the pace say how far from it what is spent is", () => {
+  // half the window to go: an even pace has spent 50 %
+  const say = (left: number | null, resetsAt: number | null = at) => quotaPaceText({ scope: null, hours: 5, left, resetsAt }, at - 2.5 * 3600_000);
+  assert.deepEqual([0.3, 0.47, 0.48, 0.5, 0.52, 0.53, 0.9].map((left) => say(left)), [
+    "20 points over an even pace", "3 points over an even pace", "on an even pace", "on an even pace", "on an even pace", "3 points under an even pace", "40 points under an even pace",
+  ]);
+  assert.equal(say(0.5, null), "");
+  assert.equal(say(null), "", "started again: not known until it is read");
 });
 
 test("the tanks have what the 5 hours let a tool spend and the store what the week does, by group when they share no limit", () => {

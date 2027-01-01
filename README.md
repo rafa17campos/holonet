@@ -371,7 +371,8 @@ With two or more tools answering, a headline says who to give the next job to:
 of those with more than a quarter left now, the one with the most to spare over
 an even pace on its longest limit, which would otherwise go to waste. It is worked out
 from the last reading; none is kept. The mark on each bar is where spending evenly until then would have
-it: a bar that goes past its mark is being used too fast. From 90 % used on
+it: a bar that goes past its mark is being used too fast, and the note next to it (on
+the map, its tooltip) says by how many points. From 90 % used on
 there is a chip about it. The launcher reads its file, and its own code, only
 when it starts: after changing one or updating holonet,
 `systemctl --user restart holonet-launcher` (the open sessions go on).
