@@ -277,8 +277,8 @@ stay in for 30 days since their last visit (180 at most), agents for 12 hours.
 Sessions survive restarts (only their hashes are kept); a new password
 closes all of them, and removing a passkey closes the ones it opened. After 5 failed passwords every attempt waits 2, 4, 8…
 seconds (up to 15 minutes), whoever it is for; passkeys still work. Logging in
-forgets the failures of that account, not those of the others, which are
-forgotten after a day without any. Logins, failures, saves and
+forgets the failures of that account only; the rest are forgotten all at once,
+after a day without any. Logins, failures, saves and
 marks go to the audit log.
 
 ## Giving tasks to Claude

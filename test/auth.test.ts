@@ -128,6 +128,26 @@ test("getting into one account does not forget the failures of another", async (
   cli(["remove", "bot"], "");
 });
 
+test("how long failures count does not tell which names exist", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 4 * 86400_000 });
+  const fail = async (name: string, times: number) => {
+    for (let i = 0; i < times; i++) assert.equal((await login(name, "wrong password!", none, fakeRes())).ok, false);
+  };
+  assert.equal(loginWait(), 0);
+  await fail("alice", 3);
+  t.mock.timers.tick(20 * 3600_000);
+  await fail("nobody", 1);
+  t.mock.timers.tick(20 * 3600_000);
+  await fail("nobody", 1);
+  assert.equal(loginWait(), 2, "those of the account that exists still count");
+
+  t.mock.timers.tick(25 * 3600_000);
+  await fail("nobody", 4);
+  assert.equal((await login("alice", "correct horse battery", none, fakeRes())).ok, true);
+  await fail("nobody", 1);
+  assert.equal(loginWait(), 2, "and somebody getting in does not forget the made-up ones");
+});
+
 test("removing an account ends its sessions", async () => {
   // a fresh process: the throttle above is per server
   const out = cli(["remove", "alice"], "");

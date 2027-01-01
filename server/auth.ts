@@ -201,14 +201,23 @@ function openSession(req: IncomingMessage, res: ServerResponse, user: User, how:
 
 // --- login throttling ------------------------------------------------------------
 
-/** Per account, so that getting into one says nothing of the tries at another. All the names that do not exist share NOBODY. */
-const failures = new Map<string, { count: number; at: number; until: number }>();
+/**
+ * Per account, so that getting into one does not forget the tries at another.
+ * All the names that do not exist share NOBODY, and everything is forgotten at
+ * once: a name that stopped counting before the others would tell it is real.
+ */
+const failures = new Map<string, { count: number; until: number }>();
 const NOBODY = "";
+/** When the last one was, whoever it was for (or when they were last forgotten). */
+let lastFailure = 0;
 
 /** Seconds to wait before the next attempt is even checked. */
 export function loginWait(): number {
   const now = Date.now();
-  for (const [name, f] of failures) if (now - f.at > DAY) failures.delete(name);
+  if (now - lastFailure > DAY) {
+    failures.clear();
+    lastFailure = now;
+  }
   return Math.max(0, ...[...failures.values()].map((f) => Math.ceil((f.until - now) / 1000)));
 }
 
@@ -223,18 +232,17 @@ export async function login(name: string, password: string, req: IncomingMessage
   // all at once must not all get in before the first one fails.
   // 5 free tries, then 2, 4, 8… seconds, up to 15 minutes, for everyone
   const now = Date.now();
-  const mine = failures.get(user?.name ?? NOBODY) ?? { count: 0, at: 0, until: 0 };
+  const mine = failures.get(user?.name ?? NOBODY) ?? { count: 0, until: 0 };
   failures.set(user?.name ?? NOBODY, mine);
   mine.count++;
-  mine.at = now;
   const all = [...failures.values()].reduce((n, f) => n + f.count, 0);
   if (all >= 5) mine.until = now + Math.min(15 * 60, 2 ** (all - 4)) * 1000;
   const good = await verify(password, user?.hash ?? DUMMY);
   if (!user || !good) {
+    lastFailure = now;
     audit(null, "login_failed", { user: String(name).slice(0, 32) });
     return { ok: false, status: 401, error: "wrong user or password" };
   }
-  failures.delete(NOBODY);
   openSession(req, res, user, "password");
   return { ok: true, user: user.name };
 }
