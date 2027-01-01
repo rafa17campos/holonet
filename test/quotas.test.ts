@@ -285,11 +285,12 @@ test("from the programs to an open page", async () => {
   rmSync(join(dir, "logged-out"));
 });
 
-test("a launcher that does not know, and none at all", async () => {
+test("a launcher that does not know, and none at all", async (t) => {
   launcher.kill();
   await new Promise((r) => launcher.once("exit", r));
   const old = createServer((_, res) => res.writeHead(404).end('{"error":"not found"}'));
   await new Promise<void>((r) => old.listen(socket, r));
+  t.after(() => old.close());
   const told = async () => {
     await refreshLauncher();
     const { ok, off, error } = snapshot().sources.launcher;
@@ -298,15 +299,19 @@ test("a launcher that does not know, and none at all", async () => {
   assert.deepEqual(await told(), [false, false, "the launcher is older than holonet: restart it"]);
   await refreshPlans();
   const { ok, off, error } = snapshot().sources.quotas;
-  assert.deepEqual([ok, off, error], [false, undefined, "the launcher is older than holonet: restart it"]);
-  assert.ok(snapshot().quotas.every((q) => q.error && q.limits.length));
+  assert.deepEqual([ok, off, error], [true, undefined, null], "told once, by the launcher's own source");
+  assert.ok(snapshot().quotas.length && snapshot().quotas.every((q) => q.error === "the launcher is older than holonet: restart it" && q.at && q.limits.length));
   await new Promise((r) => old.close(r));
   writeFileSync(socket, "");
   assert.match(String((await told())[2]), /did not answer/, "killed: nobody listens at what it left");
   rmSync(socket, { force: true });
   assert.deepEqual(await told(), [false, false, "the launcher is not running"], "its folder is there: it is set up, and stopped");
   await refreshPlans();
-  assert.equal(snapshot().sources.quotas.ok, true, "a moment without them is told on their rows");
+  assert.equal(snapshot().sources.quotas.ok, true);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 3600_000 });
+  await refreshPlans();
+  assert.equal(snapshot().sources.quotas.ok, true, "however long it has been");
+  t.mock.timers.reset();
   assert.ok(snapshot().quotas.length && snapshot().quotas.every((q) => q.error === "the launcher is not running" && q.limits.length), "the last numbers stay, as old");
   rmSync(join(dir, "run"), { recursive: true });
   await refreshPlans();

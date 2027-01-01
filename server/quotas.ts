@@ -3,7 +3,7 @@
 
 import type { FoundQuota } from "../launcher/quotas.ts";
 import type { Quota } from "../shared/types.ts";
-import { ask, launcherDown, launcherReady } from "./launcher.ts";
+import { TooOld, ask, launcherDown, launcherReady } from "./launcher.ts";
 
 let known: Quota[] = [];
 
@@ -21,13 +21,16 @@ const PATIENCE_MS = 12 * 60_000;
 /** "codex: not logged in", for each tool with nothing recent to show. */
 export const silentTools = (list: Quota[], now: number): string[] => list.filter((q) => q.error && now - (q.at ?? -Infinity) > PATIENCE_MS).map((q) => `${q.tool}: ${q.error}`);
 
-/** Which tools do not answer; null when there is nobody to ask. Throws if the launcher does not answer. */
+/**
+ * Which tools do not answer; null when there is nobody to ask. Throws if the
+ * launcher does not answer. Stopped, or too old to know, the last numbers stay
+ * with that on their rows, and the source that fails is the launcher's own.
+ */
 export async function refreshQuotas(): Promise<string[] | null> {
   const now = Date.now();
   if (!launcherReady()) {
-    // stopped: the last numbers stay. That it is stopped is for its own source to say
     known = launcherDown() ? known.map((q) => ({ ...q, error: "the launcher is not running" })) : [];
-    return known.length ? silentTools(known, now) : null;
+    return known.length ? [] : null;
   }
   try {
     known = mergeQuotas(known, (await ask("/quotas")).quotas as FoundQuota[], now);
@@ -35,7 +38,8 @@ export async function refreshQuotas(): Promise<string[] | null> {
   } catch (err) {
     const error = (err as Error).message;
     known = known.map((q) => ({ ...q, error }));
-    throw new Error(error);
+    if (err instanceof TooOld) return known.length ? [] : null;
+    throw err;
   }
 }
 
