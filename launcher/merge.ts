@@ -24,8 +24,29 @@ export const tooLate = (body: Record<string, unknown>) => typeof body.deadline =
 /** The status of "it may have been done": holonet finds out by itself. */
 export const NOT_KNOWN = 504;
 
-/** GitHub said no in so many words. Anything else (a timeout, a lost connection, an error of its own) may come after having done it. */
-const REFUSED = /is not mergeable|GraphQL: (?!Something went wrong)|HTTP 4(?!08)\d\d/;
+/**
+ * What GitHub, or gh before asking it, says when it has not merged and will not.
+ * Anything else, also what is not known here, may come after having done it: it is looked into.
+ */
+const REFUSED = new RegExp(
+  [
+    "is not mergeable",
+    "(Head|Base) branch was modified",
+    "still a draft|in draft state",
+    "merges are not allowed",
+    "(review|checks?|conversation)\\b.* (is|are|must be) (required|expected|resolved)",
+    "must have verified signatures",
+    "Repository rule violations",
+    "Changes must be made through",
+    "refusing to allow",
+    "Resource not accessible",
+    "Could not resolve to a",
+    "rate limit",
+    "HTTP (401|403|404|422|429)\\b",
+    "gh auth login",
+  ].join("|"),
+  "i",
+);
 
 export interface Gh {
   path: string;

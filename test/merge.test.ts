@@ -122,10 +122,10 @@ test("the launcher merges only so many an hour, and the ones it refuses do not c
 
 test("what GitHub says decides: refused, queued, or merged with the answer lost", async () => {
   const notKnown = (why: RegExp) => (err: unknown) => err instanceof NotMerged && err.status === 504 && why.test(err.message);
-  for (const no of ["GraphQL: refusing to allow it without `workflow` scope (mergePullRequest)", "X Pull request acme/app#7 is not mergeable: the base branch policy prohibits the merge.", "HTTP 403: Resource not accessible"])
+  for (const no of ["GraphQL: refusing to allow it without `workflow` scope (mergePullRequest)", "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)", "GraphQL: Squash merges are not allowed on this repository. (mergePullRequest)", "GraphQL: At least 1 approving review is required by reviewers with write access. (mergePullRequest)", 'GraphQL: Required status check "test" is expected. (mergePullRequest)', "GraphQL: Resource not accessible by personal access token (mergePullRequest)", "HTTP 401: Bad credentials", "X Pull request acme/app#7 is not mergeable: the base branch policy prohibits the merge.", "HTTP 403: Resource not accessible"])
     await assert.rejects(go({ refuse: no }), (err) => !(err instanceof NotMerged) && String((err as { stderr: string }).stderr).includes(no), no);
   // still open, and it may be merged a moment later all the same
-  for (const lost of ['Post "https://api.github.com/graphql": EOF', "HTTP 502: Bad Gateway", "HTTP 408: Request Timeout", "GraphQL: Something went wrong while executing your query"]) await assert.rejects(go({ refuse: lost }), notKnown(/may have been merged/), lost);
+  for (const lost of ['Post "https://api.github.com/graphql": EOF', "HTTP 502: Bad Gateway", "HTTP 408: Request Timeout", "GraphQL: Something went wrong while executing your query", "GraphQL: Merge already in progress (mergePullRequest)", "GraphQL: Timeout while executing the mutation", "GraphQL: something nobody here has heard of (mergePullRequest)"]) await assert.rejects(go({ refuse: lost }), notKnown(/may have been merged/), lost);
   await assert.rejects(go({ hang: true }), notKnown(/may have been merged/), "killed in the middle");
   await assert.rejects(go({ queue: true }), notKnown(/queue/));
   assert.deepEqual(ran(), [MERGE]);
