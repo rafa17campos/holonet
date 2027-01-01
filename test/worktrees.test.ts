@@ -70,7 +70,7 @@ test("a pull request nobody has said anything about is not the same as none", as
   const names = Array.from({ length: 65 }, (_, i) => `b${i}`);
   const old = Date.now() - 9 * 86400_000;
   const at = (branch: string, over: object = {}) => ({ repo: "app", slug: "acme/app", path: `/w/${branch}`, branch, head: "abc", mb: 1, usedAt: old, dirty: 0, own: 0, locked: false, ...over });
-  const found = [...names.map((n) => at(n)), at("hidden", { slug: "acme/hidden" }), at("elsewhere", { slug: null })];
+  const found = [at("done", { own: 2 }), ...names.map((n) => at(n)), at("hidden", { slug: "acme/hidden" }), at("elsewhere", { slug: null })];
   const launcher = createServer((_, res) => res.end(JSON.stringify({ worktrees: found }))).listen(path);
   const real = { ...CONFIG };
   const realFetch = globalThis.fetch;
@@ -96,7 +96,7 @@ test("a pull request nobody has said anything about is not the same as none", as
     if (down === true || (down && init.body.includes('\\"b64\\"'))) return new Response("", { status: 502 });
     const data: Record<string, unknown> = {};
     for (const [, alias, name, branch] of JSON.parse(init.body).query.matchAll(/(b\d+): repository\(owner: "acme", name: "(\w+)"\) \{ pullRequests\(headRefName: "(\w+)"/g)) {
-      data[alias] = name === "hidden" ? null : { pullRequests: { nodes: branch === "b64" ? [{ number: 7, url: "https://github.com/acme/app/pull/7", state: "OPEN", headRefOid: "abc" }] : [] } };
+      data[alias] = name === "hidden" ? null : { pullRequests: { nodes: branch === "done" ? [{ number: 8, url: "https://github.com/acme/app/pull/8", state: "MERGED", headRefOid: "abc" }] : branch === "b64" ? [{ number: 7, url: "https://github.com/acme/app/pull/7", state: "OPEN", headRefOid: "abc" }] : [] } };
     }
     return Response.json({ data });
   }) as typeof fetch;
@@ -129,6 +129,7 @@ test("a pull request nobody has said anything about is not the same as none", as
   await refreshWorktrees(now + 60 * MIN);
   assert.deepEqual(told("elsewhere", now + 60 * MIN), [null, false, true]);
   assert.deepEqual(told("elsewhere", now + 90 * MIN), [null, false, false]);
+  assert.deepEqual([told("done", now + 90 * MIN), worktreeList([], now + 90 * MIN).find((w) => w.path === "/w/done")!.own], [[8, false, false], 0], "what GitHub had said by then still holds");
   CONFIG.launcherSocket = path;
 
   CONFIG.githubTokenFile = "";

@@ -73,7 +73,8 @@ export async function refreshWorktrees(now = Date.now()): Promise<void> {
 export function worktreeList(sessions: Session[], now = Date.now()): Worktree[] {
   return known
     .map(({ found: f, pr: said, prAt, last }): Worktree => {
-      const pr = now - prAt < KEEP_MS ? said : undefined;
+      // by the last listing: with the launcher stopped nobody asks GitHub either, and what it said then still goes with the rest
+      const pr = listedAt - prAt < KEEP_MS ? said : undefined;
       const live = sessions.find((s) => worksIn(f.path, s, cwdOf(s.key)));
       const usedAt = Math.max(f.usedAt ?? 0, last?.at ?? 0) || null;
       return {
