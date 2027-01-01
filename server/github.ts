@@ -5,8 +5,8 @@ import { readFileSync } from "node:fs";
 import type { MergeRules, OpenPull, PullRequest, Session } from "../shared/types.ts";
 import { deploysFrom } from "../shared/pulls.ts";
 import { CONFIG } from "./config.ts";
-import { db } from "./db.ts";
 import { ask, launcherReady } from "./launcher.ts";
+import { unsettledMerges } from "./settle.ts";
 
 type PrState = Pick<PullRequest, "state" | "checks">;
 const known = new Map<string, PrState>();
@@ -102,7 +102,7 @@ let rules = NO_RULES;
 export const openPulls = (): OpenPull[] => {
   const on = launcherReady();
   const mine = (repo: string) => rules.owners.some((o) => repo.toLowerCase().startsWith(`${o.toLowerCase()}/`));
-  const merging = new Set((db().prepare("SELECT url FROM merges WHERE status = 'asked'").all() as { url: string }[]).map((r) => r.url));
+  const merging = new Set(unsettledMerges().map((r) => r.url));
   return pulls.map((p) => ({ ...p, ...(merging.has(p.url) ? { merging: true as const } : {}), merge: !on || !mine(p.repo) || (p.fork && !rules.forks) ? null : deploysFrom(rules.deploys, p) ? "deploys" : "merges" }));
 };
 /** Merged from here, until GitHub's answers stop listing them as open: one may have been asked for before. */

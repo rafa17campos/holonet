@@ -21,9 +21,10 @@ const { CONFIG } = await import("../server/config.ts");
 const { confirmChallenge } = await import("../server/auth.ts");
 const { db } = await import("../server/db.ts");
 const { refreshPulls } = await import("../server/github.ts");
-const { jobs, launch, pacer, resumeJobs, settleJobs } = await import("../server/jobs.ts");
+const { jobs, launch, resumeJobs, settleJobs } = await import("../server/jobs.ts");
 const { mergePull, mergeState, resumeMerges, settleMerges } = await import("../server/merge.ts");
 const { saveSettings, settings } = await import("../server/settings.ts");
+const { pacer } = await import("../server/settle.ts");
 const { refreshInfra, snapshot } = await import("../server/state.ts");
 
 const site = { origin: "http://localhost", rpId: "localhost" };

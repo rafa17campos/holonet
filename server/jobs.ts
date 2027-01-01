@@ -8,6 +8,7 @@ import { CONFIG } from "./config.ts";
 import { db } from "./db.ts";
 import { JobError, OLDER, ask, honoursDeadlines, launcherReady, mayBeDone } from "./launcher.ts";
 import type { Site } from "./passkeys.ts";
+import { GIVE_UP_MS, pacer } from "./settle.ts";
 import { snapshot } from "./state.ts";
 import { readTask, taskKey } from "./tasks.ts";
 import { notify } from "./telegram.ts";
@@ -47,19 +48,6 @@ export async function factsOf(task: JobTask, st: HoloState, cves = vulnDetails):
 
 type Row = Record<string, string | number | null>;
 const GRACE_MS = 60_000;
-/** Nobody has been able to say for this long how something went: it stays unknown. */
-export const GIVE_UP_MS = 3600_000;
-/** Which ones to look for this time: until their settle_at all of them, after it only once a minute. */
-export function pacer() {
-  let last = 0;
-  return <T extends { settle_at?: unknown }>(rows: T[], now: number): T[] => {
-    const slow = Math.abs(now - last) >= 60_000;
-    const late = (r: T) => Number(r.settle_at) < now;
-    const list = rows.filter((r) => r.settle_at !== null && (slow || !late(r)));
-    if (slow && list.some(late)) last = now;
-    return list;
-  };
-}
 
 function toJob(r: Row, sessions = snapshot().sessions): Job {
   const live = r.status === "open" && r.session ? sessions.find((s) => s.source === "registry" && s.id.startsWith(String(r.session))) : undefined;

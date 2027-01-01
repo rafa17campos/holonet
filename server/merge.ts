@@ -8,27 +8,12 @@ import { audit, confirmed, type Who } from "./auth.ts";
 import { CONFIG } from "./config.ts";
 import { db } from "./db.ts";
 import { dropPull, pullNow } from "./github.ts";
-import { GIVE_UP_MS, pacer } from "./jobs.ts";
 import { JobError, OLDER, ask, honoursDeadlines, launcherReady, mayBeDone } from "./launcher.ts";
 import type { Site } from "./passkeys.ts";
+import { GIVE_UP_MS, type MergeRow, pacer, unsettledMerges } from "./settle.ts";
 import { snapshot } from "./state.ts";
 import { mergeKey, readMerge } from "./tasks.ts";
 import { notify } from "./telegram.ts";
-
-interface Row {
-  id: number;
-  user: string;
-  ref: string;
-  title: string;
-  url: string;
-  status: "asked" | "merged" | "failed" | "unknown";
-  branch: Merged["branch"] | null;
-  error: string | null;
-  settle_at: number | null;
-  sure: number;
-}
-/** The ones nobody has said the end of, whether anybody is still waiting for the launcher or not. */
-const unsettled = () => db().prepare("SELECT * FROM merges WHERE status = 'asked'").all() as unknown as Row[];
 
 function isMerged(id: number, user: string, ref: MergeRef, pull: { title: string; url: string }, branch: Merged["branch"], late = false): void {
   db().prepare("UPDATE merges SET status = 'merged', branch = ?, error = NULL, settle_at = NULL WHERE id = ?").run(branch, id);
@@ -50,7 +35,7 @@ export function resumeMerges(): void {
 const due = pacer();
 /** Finds out from GitHub about the merges nobody said the end of. */
 export async function settleMerges(now = Date.now()): Promise<void> {
-  for (const r of due(unsettled(), now)) {
+  for (const r of due(unsettledMerges(), now)) {
     const ref = JSON.parse(r.ref) as MergeRef;
     const name = `${ref.repo} #${ref.number}`;
     const pr = await pullNow(ref.repo, ref.number).catch(() => null);
@@ -71,7 +56,7 @@ export async function settleMerges(now = Date.now()): Promise<void> {
 
 /** How one that was asked for is going; null when there is no such. */
 export function mergeState(id: number): MergeState | null {
-  const r = db().prepare("SELECT * FROM merges WHERE id = ?").get(id) as unknown as Row | undefined;
+  const r = db().prepare("SELECT * FROM merges WHERE id = ?").get(id) as unknown as MergeRow | undefined;
   if (!r) return null;
   return { state: r.status === "asked" ? "checking" : r.status, branch: r.branch, error: r.error };
 }
@@ -87,7 +72,7 @@ export async function mergePull(who: Who, body: Record<string, unknown>, site: S
   if (!pull) throw new JobError(409, "it is not open any more");
   if (pull.head !== ref.head) throw new JobError(409, "it has new commits since you looked");
   if (pull.base !== ref.base) throw new JobError(409, "it goes into another branch since you looked");
-  if (unsettled().some((r) => r.url === pull.url)) throw new JobError(409, "it is not known yet how the last try went");
+  if (unsettledMerges().some((r) => r.url === pull.url)) throw new JobError(409, "it is not known yet how the last try went");
   if (!canMerge(pull, st)) throw new JobError(409, "it is not ready to merge, or a session is at work on it");
   // written down first: whatever happens while waiting, it is looked into
   const id = Number(db().prepare("INSERT INTO merges (at, user, ref, title, url, status, error, sure) VALUES (?, ?, ?, ?, ?, 'asked', ?, ?)").run(Date.now(), who.user, JSON.stringify(ref), pull.title, pull.url, sure ? null : OLDER, Number(sure)).lastInsertRowid);
