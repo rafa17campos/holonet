@@ -10,7 +10,10 @@ export const DISK_SOON_DAYS = 30;
 const KIND = { backup: "hBackup", backup_check: "hCheck", offsite: "hOffsite", disk: "hDisk", key: "hKey", cert: "hCert", reboot: "hReboot" } as const;
 export const healthKind = (i: HealthItem) => t(KIND[i.kind]);
 
-export function healthText(i: HealthItem): string {
+/** What it said when it was last seen goes after saying that it is not seen. */
+export const healthText = (i: HealthItem): string => (i.goneSince === undefined ? healthSaid(i) : `${t("hNoData")} · ${t("dataFrom")} ${ago(i.goneSince)} · ${healthSaid(i)}`);
+
+function healthSaid(i: HealthItem): string {
   if (i.disk) {
     const d = i.disk;
     return [

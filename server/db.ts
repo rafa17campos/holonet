@@ -52,6 +52,8 @@ const MIGRATIONS = [
      status TEXT NOT NULL CHECK (status IN ('asked', 'merged', 'failed')), branch TEXT, error TEXT, settle_at INTEGER
    ) STRICT;
    ALTER TABLE jobs ADD COLUMN settle_at INTEGER;`,
+  // the backups, disks, keys… last seen in Prometheus (health.ts): one that goes missing is missed after a restart too
+  `CREATE TABLE health (id TEXT PRIMARY KEY, item TEXT NOT NULL, seen_at INTEGER NOT NULL) STRICT;`,
 ];
 
 let open: { path: string; db: DatabaseSync } | null = null;

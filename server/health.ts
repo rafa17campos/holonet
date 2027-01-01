@@ -1,13 +1,19 @@
 // Things that fail quietly and slowly, read from Prometheus: restic backups,
 // disks (SMART), Tailscale keys, web certificates and pending reboots. Every family is optional:
-// one that is not there (or whose query fails) just has no rows.
+// one that was never there just has no rows. One that was and is not any more, or whose
+// query fails, keeps its row and says that there is no data.
 
 import type { HealthItem, HealthKind } from "../shared/types.ts";
+import { db, transaction } from "./db.ts";
 import { type Sample, query } from "./infra.ts";
 import { settings } from "./settings.ts";
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
+/** Missing for less than this (two rounds and a bit) is a scrape that did not come. */
+const PATIENCE_MS = 12 * 60_000;
+/** Missing for longer than this is something you do not have any more. */
+export const FORGET_MS = 14 * DAY;
 
 const QUERIES = {
   backup: "restic_backup_last_success_timestamp_seconds",
@@ -82,7 +88,8 @@ function certItems(certs: Sample[], info: Sample[], now: number): HealthItem[] {
   });
 }
 
-export function buildHealth(r: HealthSamples, hostOf: (labels: Record<string, string>) => string | null, now = Date.now()): HealthItem[] {
+/** `unwatched` gets the ids of what is there and has nothing to look after. */
+export function buildHealth(r: HealthSamples, hostOf: (labels: Record<string, string>) => string | null, now = Date.now(), unwatched = new Set<string>()): HealthItem[] {
   const out: HealthItem[] = [];
   for (const s of r.backup ?? []) {
     const at = value(s) * 1000;
@@ -108,7 +115,12 @@ export function buildHealth(r: HealthSamples, hostOf: (labels: Record<string, st
   for (const s of r.smart ?? []) {
     // virtual disks have no SMART and always read as "not healthy"
     const available = find(r.smartAvailable, s.metric, ["instance", "disk"]);
-    if (available && value(available) !== 1) continue;
+    const disk = s.metric.disk?.replace("/dev/", "") ?? "?";
+    const id = `disk:${s.metric.instance}:${disk}`;
+    if (available && value(available) !== 1) {
+      unwatched.add(id);
+      continue;
+    }
     const attr = (name: string) => {
       const a = r.smartAttrs?.find((x) => x.metric.instance === s.metric.instance && x.metric.disk === s.metric.disk && x.metric.name === name);
       return a ? value(a) : null;
@@ -117,9 +129,8 @@ export function buildHealth(r: HealthSamples, hostOf: (labels: Record<string, st
     const reallocated = attr("reallocated_sector_ct") ?? 0;
     const pending = attr("current_pending_sector") ?? 0;
     const hours = attr("power_on_hours");
-    const disk = s.metric.disk?.replace("/dev/", "") ?? "?";
     out.push({
-      id: `disk:${s.metric.instance}:${disk}`,
+      id,
       kind: "disk",
       host: hostOf(s.metric),
       subject: [disk, s.metric.model ?? s.metric.product].filter(Boolean).join(" · "),
@@ -130,8 +141,11 @@ export function buildHealth(r: HealthSamples, hostOf: (labels: Record<string, st
   }
   for (const s of r.keys ?? []) {
     const at = value(s) * 1000;
-    if (at <= 0) continue; // expiry disabled
     const subject = s.metric.device ?? "?";
+    if (at <= 0) {
+      unwatched.add(`key:${subject}`); // expiry disabled
+      continue;
+    }
     out.push({ id: `key:${subject}`, kind: "key", host: hostOf({ host: subject.toLowerCase() }), subject, level: byExpiry(at, now, 14 * DAY, 3 * DAY), at });
   }
   for (const s of r.reboot ?? []) {
@@ -146,8 +160,58 @@ export function buildHealth(r: HealthSamples, hostOf: (labels: Record<string, st
   return out.sort((a, b) => RANK[a.level] - RANK[b.level] || a.id.localeCompare(b.id));
 }
 
-export async function collectHealth(prev: HealthItem[]): Promise<HealthItem[]> {
-  if (!settings().prometheusUrl) return [];
+/** When each row was last in Prometheus. */
+const seen = new Map<string, number>();
+let failing: string[] = [];
+/** The queries that got no answer in the last round. */
+export const healthFailed = (): string[] => failing;
+
+/** The rows of before a restart. */
+export function loadHealth(): HealthItem[] {
+  const rows = db().prepare("SELECT id, item, seen_at FROM health").all() as { id: string; item: string; seen_at: number }[];
+  for (const r of rows) seen.set(r.id, r.seen_at);
+  return rows.map((r) => JSON.parse(r.item) as HealthItem);
+}
+
+/** Another Prometheus: what the one before had is not missing. */
+export function forgetHealth(): void {
+  seen.clear();
+  failing = [];
+  db().exec("DELETE FROM health");
+}
+
+/** A renewed certificate has another id: the old one is not missing when its sites serve others. */
+const renewed = (i: HealthItem, fresh: HealthItem[]) => i.cert !== undefined && i.cert.sites.every((s) => fresh.some((f) => f.cert?.sites.includes(s)));
+
+/** The rows that were there and are not now, from when they were. */
+function missing(prev: HealthItem[], fresh: HealthItem[], unwatched: Set<string>, now: number): HealthItem[] {
+  const there = new Set(fresh.map((i) => i.id));
+  return prev
+    .filter((i) => !there.has(i.id) && !unwatched.has(i.id) && !renewed(i, fresh) && now - (seen.get(i.id) ?? now) < FORGET_MS)
+    .map((i) => {
+      const at = seen.get(i.id) ?? now;
+      return now - at < PATIENCE_MS ? i : { ...i, level: i.level === "ok" ? "warn" : i.level, goneSince: at };
+    });
+}
+
+function remember(fresh: HealthItem[], kept: HealthItem[], now: number): void {
+  for (const i of fresh) seen.set(i.id, now);
+  const all = new Set([...fresh, ...kept].map((i) => i.id));
+  const gone = [...seen.keys()].filter((id) => !all.has(id));
+  for (const id of gone) seen.delete(id);
+  transaction((d) => {
+    const put = d.prepare("INSERT INTO health (id, item, seen_at) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET item = excluded.item, seen_at = excluded.seen_at");
+    for (const i of fresh) put.run(i.id, JSON.stringify(i), now);
+    const drop = d.prepare("DELETE FROM health WHERE id = ?");
+    for (const id of gone) drop.run(id);
+  });
+}
+
+export async function collectHealth(prev: HealthItem[], now = Date.now()): Promise<HealthItem[]> {
+  if (!settings().prometheusUrl) {
+    failing = [];
+    return [];
+  }
   const names = Object.keys(QUERIES) as (keyof typeof QUERIES)[];
   const settled = await Promise.allSettled(names.map((n) => query(QUERIES[n])));
   const samples: HealthSamples = {};
@@ -162,6 +226,10 @@ export async function collectHealth(prev: HealthItem[]): Promise<HealthItem[]> {
     return hosts.find((h) => h.id === name || (m.job !== undefined && (h.nodeJob === m.job || h.winJob === m.job)))?.id ?? null;
   };
   const lost = (k: HealthKind) => NEEDS[k].some((n) => failed.has(n));
-  const fresh = buildHealth(samples, hostOf).filter((i) => !lost(i.kind));
-  return [...fresh, ...prev.filter((i) => lost(i.kind))].sort((a, b) => RANK[a.level] - RANK[b.level] || a.id.localeCompare(b.id));
+  failing = [...failed];
+  const unwatched = new Set<string>();
+  const fresh = buildHealth(samples, hostOf, now, unwatched).filter((i) => !lost(i.kind));
+  const kept = missing(prev, fresh, unwatched, now);
+  remember(fresh, kept, now);
+  return [...fresh, ...kept].sort((a, b) => RANK[a.level] - RANK[b.level] || a.id.localeCompare(b.id));
 }

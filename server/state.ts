@@ -14,7 +14,8 @@ import { collectHa } from "./homeassistant.ts";
 import { countPresence, presenceOf, readPresence, writePresence } from "./presence.ts";
 import type { PresenceBook } from "./presence.ts";
 import { settings } from "./settings.ts";
-import { collectHealth } from "./health.ts";
+import { collectHealth, forgetHealth, healthFailed, loadHealth } from "./health.ts";
+import { trendsFailed } from "./trends.ts";
 import { githubOn, openPulls, withPrStates } from "./github.ts";
 import { noteImages } from "./images.ts";
 import { dropSpent, snooze, snoozes, withSnoozes } from "./snooze.ts";
@@ -242,7 +243,9 @@ export async function refreshInfra(): Promise<void> {
     emit([...fresh, ...recovered(openOutages, fresh, infraUp(next))]);
     hosts = next;
     primed.infra = true;
-    sources.prometheus = failed.length ? partial(`${failed.length} queries failed: ${failed.join(", ")}`) : ok();
+    // also those of the slower rounds: what they say is old until they are answered
+    const unanswered = [...failed, ...healthFailed(), ...trendsFailed()];
+    sources.prometheus = unanswered.length ? partial(`${unanswered.length} queries failed: ${unanswered.join(", ")}`) : ok();
   } catch (err) {
     sources.prometheus = fail(err, sources.prometheus);
   }
@@ -261,6 +264,14 @@ export async function refreshInfra(): Promise<void> {
   dropSpent(hosts, answered ? alerts : null);
 }
 
+export function restoreHealth(): void {
+  health = loadHealth();
+}
+/** For another Prometheus. */
+export function restartHealth(): void {
+  health = [];
+  forgetHealth();
+}
 export async function refreshHealth(): Promise<void> {
   health = await collectHealth(health);
 }

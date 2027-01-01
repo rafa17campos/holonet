@@ -171,6 +171,8 @@ export interface HealthItem {
   level: "ok" | "warn" | "bad";
   /** Last success (backups), expiry (keys, certificates) or last time it was not pending (reboots), epoch ms. */
   at: number | null;
+  /** When it was last in Prometheus (epoch ms), once it has been missing for a while: the rest is from then. */
+  goneSince?: number;
   /** What a disk reports, as counts of bad sectors. */
   disk?: { failing: boolean; reallocated: number; pending: number; years: number | null };
   /** Who issued a web certificate and the watched sites that serve it. */

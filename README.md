@@ -141,7 +141,10 @@ All read-only.
   pending reboots (`node_reboot_required`, from `apt_info.py` of the
   node_exporter textfile collectors; on Debian, the package
   `prometheus-node-exporter-collectors`). They make the *Backups, disks,
-  expiries and reboots* list (`server/health.ts`). And the last 24 hours of
+  expiries and reboots* list (`server/health.ts`). One that was there and has been
+  missing for 12 minutes, or whose query fails for that long, turns amber and says *no data*
+  and from when the last are, for 14 days; after that it is taken for something you no longer
+  have. And the last 24 hours of
   every machine with a forecast of when its disk fills up, from the slope of
   the last 14 days (`server/trends.ts`).
 - **Grafana** alert API: firing and pending alerts. Without a token it is off.

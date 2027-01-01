@@ -34,7 +34,7 @@ const PLACES: { [K in keyof HoloState]: ((st: HoloState) => Told) | null } = {
   events: () => [{ tap: more("list:log"), says: ["task s3", "cron", "gamma"] }],
   strayAlerts: (st) => [{ tap: ['[data-pk="alerts"]'], says: st.strayAlerts.map((a) => a.name) }],
   lan: (st) => [{ tap: more("list:lan"), says: st.lan.map((d) => d.ip) }],
-  health: (st) => [{ tap: ['[data-pk="alerts"]', ".h-ok:not(.snoozed) summary"], says: st.health.map((i) => i.subject) }],
+  health: (st) => [{ tap: ['[data-pk="alerts"]', ".h-ok:not(.snoozed) summary"], says: [...st.health.map((i) => i.subject), "no data · data from 3h ago"] }],
   snoozed: (st) => [{ tap: ['[data-pk="alerts"]', ".snoozed summary"], says: st.snoozed.map((s) => s.subject) }],
   pulls: (st) => [
     { tap: ['[data-pk="sessions"]'], says: [...st.pulls.map((p) => p.title), "bob · from a fork"] },

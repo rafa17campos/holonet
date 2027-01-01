@@ -79,6 +79,7 @@ export const full = (): HoloState => ({
   health: [
     { id: "b1", kind: "backup", host: "beta", subject: "nightly", level: "bad", at: now - 9 * DAY },
     { id: "c1", kind: "cert", host: null, subject: "*.example.com", level: "ok", at: now + 60 * DAY, cert: { issuer: "Acme CA", sites: ["app.example.com"] } },
+    { id: "d1", kind: "disk", host: "gamma", subject: "sdq", level: "warn", at: null, goneSince: now - 3 * HOUR, disk: { failing: false, reallocated: 0, pending: 0, years: 2 } },
     { id: "r1", kind: "reboot", host: "alpha", subject: "alpha", level: "warn", at: now - 2 * DAY },
   ],
   snoozed: [

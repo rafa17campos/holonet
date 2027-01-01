@@ -65,5 +65,5 @@ test("passkeys of a database from before their address was kept stay, with none"
   v2.close();
   CONFIG.dataDir = old;
   assert.deepEqual({ ...db().prepare("SELECT * FROM passkeys").get() }, { id: "k1", user: "ana", key: "AAA", counter: 3, name: "Chrome", created_at: 5, last_used: 6, rp_id: null });
-  assert.equal(db().prepare("PRAGMA user_version").get()!.user_version, 5);
+  assert.equal(db().prepare("PRAGMA user_version").get()!.user_version, 6);
 });
