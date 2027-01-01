@@ -1,0 +1,90 @@
+// Merging through the launcher, with a stand-in `gh`: what it refuses, what it
+// runs, and which branches it leaves alone.
+
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { merge, NotMerged, parseRules } from "../launcher/merge.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "holonet-merge-"));
+const gh = join(dir, "gh");
+const world = join(dir, "world.json");
+const log = join(dir, "log.jsonl");
+writeFileSync(gh, `#!${process.execPath}
+const fs = require("node:fs"), args = process.argv.slice(2), w = JSON.parse(fs.readFileSync(${JSON.stringify(world)}, "utf8"));
+const save = () => fs.writeFileSync(${JSON.stringify(world)}, JSON.stringify(w));
+const fail = (m) => { save(); console.error(m); process.exit(1); };
+if (args[1] === "graphql") {
+  if (args.some((a) => a.includes("baseRefName"))) console.log(JSON.stringify({ data: { repository: { pullRequests: { totalCount: w.stacked } } } }));
+  else {
+    console.log(JSON.stringify({ data: { repository: { pullRequest: w.pr } } }));
+    if (w.pr?.mergeable === "UNKNOWN") { if (--w.unknown <= 0) w.pr.mergeable = "MERGEABLE"; save(); }
+  }
+} else {
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+  if (args[0] === "pr") {
+    if (w.refuse) fail(w.refuse);
+    if (!w.queue) w.pr.state = "MERGED";
+    Object.assign(w.pr, w.after);
+    if (w.lost) fail("connection reset");
+  } else if (w.keep) fail("gh: Reference cannot be deleted (HTTP 422)");
+  save();
+}
+`);
+chmodSync(gh, 0o755);
+
+const head = "a".repeat(40);
+const good = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", headRefOid: head, headRefName: "fix/a b", isCrossRepository: false, headRef: { target: { oid: head } }, statusCheckRollup: { state: "SUCCESS" } };
+const rules = parseRules("acme", "acme/app");
+const go = (w: { pr?: object | null; [k: string]: unknown } = {}, body: object = {}) => {
+  writeFileSync(world, JSON.stringify({ stacked: 0, ...w, pr: w.pr === null ? null : { ...good, ...w.pr } }));
+  writeFileSync(log, "");
+  return merge({ repo: "acme/app", number: 7, head, ...body }, rules, { path: gh, cwd: dir, env: { PATH: process.env.PATH! }, waitMs: 1 });
+};
+const ran = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]) : []);
+const MERGE = ["pr", "merge", "7", "--repo", "acme/app", "--squash", "--match-head-commit", head];
+const DELETE = ["api", "-X", "DELETE", "repos/acme/app/git/refs/heads/fix/a%20b"];
+
+test("a ready one is squashed at that commit and its branch deleted", async () => {
+  assert.deepEqual(await go(), { merged: true, branch: "deleted" });
+  assert.deepEqual(ran(), [MERGE, DELETE]);
+  assert.deepEqual(await go({ pr: { mergeable: "UNKNOWN" }, unknown: 3 }), { merged: true, branch: "deleted" }, "it waits for GitHub to work it out");
+});
+
+test("anything else is refused before running anything", async () => {
+  const no = async (status: number, w: Parameters<typeof go>[0], body?: object) => {
+    await assert.rejects(go(w, body), (err) => err instanceof NotMerged && err.status === status, JSON.stringify([w, body]));
+    assert.deepEqual(ran(), []);
+  };
+  for (const pr of [{ state: "MERGED" }, { headRefOid: "b".repeat(40) }, { isDraft: true }, { statusCheckRollup: null }, { statusCheckRollup: { state: "PENDING" } }, { mergeable: "CONFLICTING" }]) await no(409, { pr });
+  await no(409, { pr: { mergeable: "UNKNOWN" }, unknown: 99 });
+  await no(404, { pr: null });
+  await no(403, {}, { repo: "other/app" });
+  for (const body of [{ repo: "acme" }, { repo: "acme/app/x" }, { number: "7" }, { number: 0 }, { head: "--admin" }]) await no(400, {}, body);
+  await assert.rejects(merge({ repo: "acme/app", number: 7, head }, parseRules("", ""), { path: gh, cwd: dir, env: {} }), /not allowed/, "off until told otherwise");
+});
+
+test("a branch that somebody still needs stays", async () => {
+  assert.equal((await go({ stacked: 1 })).branch, "stacked");
+  assert.equal((await go({ pr: { isCrossRepository: true } })).branch, "fork");
+  assert.equal((await go({ after: { headRef: { target: { oid: "c".repeat(40) } } } })).branch, "moved");
+  assert.deepEqual(ran(), [MERGE]);
+  assert.equal((await go({ after: { headRef: null } })).branch, "deleted", "the repository deletes them by itself");
+  assert.deepEqual(ran(), [MERGE]);
+  assert.equal((await go({ keep: true })).branch, "failed", "merged all the same");
+});
+
+test("what GitHub says decides: refused, queued, or merged with the answer lost", async () => {
+  await assert.rejects(go({ refuse: "refusing to allow it without `workflow` scope" }), (err) => String((err as { stderr: string }).stderr).includes("workflow"));
+  await assert.rejects(go({ queue: true }), /queue/);
+  assert.deepEqual(ran(), [MERGE]);
+  assert.deepEqual(await go({ lost: true }), { merged: true, branch: "deleted" });
+});
+
+test("the rules are names, nothing else", () => {
+  assert.deepEqual(parseRules(" acme, me ", "acme/app"), { owners: ["acme", "me"], deploys: ["acme/app"] });
+  assert.throws(() => parseRules("acme/app", ""));
+  assert.throws(() => parseRules("acme", "app"));
+});

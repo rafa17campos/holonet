@@ -1,7 +1,7 @@
 // Logging in: nothing is shown without a session. With a passkey (fingerprint,
 // face, device PIN) where the browser has them, or user and password.
 
-import type { Account, Job, JobTask, PasskeyHere, Role, Settings } from "../../shared/types.ts";
+import type { Account, Job, JobTask, MergeRef, Merged, PasskeyHere, Role, Settings } from "../../shared/types.ts";
 import { getLang, t } from "./i18n.ts";
 
 const esc = (s: unknown) =>
@@ -96,7 +96,7 @@ export type NotConfirmed = "unconfirmed" | "noPasskey";
 
 /** Has an action signed with a passkey. */
 export async function prove(
-  action: { for: "invite" } | { for: "remove"; passkey: string } | { for: "launch"; task: JobTask } | { for: "sources"; sources: Pick<Settings, "grafanaUrl" | "vulnwatchUrl" | "homeAssistantUrl"> },
+  action: { for: "invite" } | { for: "remove"; passkey: string } | { for: "launch"; task: JobTask } | { for: "merge"; pull: MergeRef } | { for: "sources"; sources: Pick<Settings, "grafanaUrl" | "vulnwatchUrl" | "homeAssistantUrl"> },
 ): Promise<{ proof: unknown } | NotConfirmed> {
   try {
     const asked = await post("api/passkey/confirm/options", action);
@@ -134,6 +134,19 @@ export async function launchJob(task: JobTask): Promise<{ ok: true; job: Job } |
     const res = await post("api/jobs", { task, lang: getLang(), ...proven });
     const body = (await res.json()) as { job?: Job; error?: string };
     return body.job ? { ok: true, job: body.job } : { ok: false, why: res.status === 403 ? "unconfirmed" : (body.error ?? `HTTP ${res.status}`) };
+  } catch {
+    return { ok: false, why: t("loginOffline") };
+  }
+}
+
+/** Merges a pull request at that commit; `why` is a NotConfirmed or what the server said. */
+export async function mergePull(pull: MergeRef): Promise<{ ok: true; done: Merged } | { ok: false; why: string }> {
+  const proven = await prove({ for: "merge", pull });
+  if (typeof proven === "string") return { ok: false, why: proven };
+  try {
+    const res = await post("api/merge", { pull, ...proven });
+    const body = (await res.json()) as Partial<Merged> & { error?: string };
+    return res.ok && body.merged ? { ok: true, done: body as Merged } : { ok: false, why: res.status === 403 ? "unconfirmed" : (body.error ?? `HTTP ${res.status}`) };
   } catch {
     return { ok: false, why: t("loginOffline") };
   }

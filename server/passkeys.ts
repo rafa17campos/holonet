@@ -24,8 +24,8 @@ export interface Site {
 }
 
 const TTL_MS = 5 * 60_000;
-/** "invite", "remove:<passkey>", "launch:<task>" and "sources:<urls>" confirm one action of somebody already logged in. */
-export type Purpose = "login" | "add" | "invite" | `remove:${string}` | `launch:${string}` | `sources:${string}`;
+/** "invite", "remove:<passkey>", "launch:<task>", "merge:<pull request>" and "sources:<urls>" confirm one action of somebody already logged in. */
+export type Purpose = "login" | "add" | "invite" | `remove:${string}` | `launch:${string}` | `merge:${string}` | `sources:${string}`;
 
 // A challenge carries its own proof that we made it, so nothing is kept for the
 // ones nobody answers: anybody can ask for a login challenge, as often as they like.

@@ -24,7 +24,7 @@ import type { Account, PasskeyHere, Role } from "../shared/types.ts";
 import { db, transaction } from "./db.ts";
 import { challenge, checkNew, checkUse, type Passkey, type Site, type Purpose } from "./passkeys.ts";
 import { readSources, sourcesKey, type TokenSources } from "./settings.ts";
-import { readTask, taskKey } from "./tasks.ts";
+import { mergeKey, readMerge, readTask, taskKey } from "./tasks.ts";
 import { notify } from "./telegram.ts";
 
 const COOKIE = "holonet_session";
@@ -357,6 +357,10 @@ function actionOf(body: Record<string, unknown>): Purpose | null {
   if (body.for === "launch") {
     const task = readTask(body.task);
     return task && `launch:${taskKey(task)}`;
+  }
+  if (body.for === "merge") {
+    const pull = readMerge(body.pull);
+    return pull && `merge:${mergeKey(pull)}`;
   }
   if (body.for === "sources") {
     const sources = readSources(body.sources);

@@ -2,8 +2,9 @@
 // Optional: without a token file nothing is asked and the cards show the bare link.
 
 import { readFileSync } from "node:fs";
-import type { OpenPull, PullRequest, Session } from "../shared/types.ts";
+import type { MergeRules, OpenPull, PullRequest, Session } from "../shared/types.ts";
 import { CONFIG } from "./config.ts";
+import { ask, launcherReady } from "./launcher.ts";
 
 type PrState = Pick<PullRequest, "state" | "checks">;
 const known = new Map<string, PrState>();
@@ -84,24 +85,29 @@ interface PullNode extends PrNode {
   url: string;
   updatedAt: string;
   mergeable?: string;
+  headRefOid: string;
   author?: { login?: string } | null;
 }
 interface OwnRepos {
   viewer: { repositories: { nodes: { nameWithOwner: string; pullRequests: { nodes: PullNode[] } }[] } };
 }
 
-let pulls: OpenPull[] = [];
-export const openPulls = (): OpenPull[] => pulls;
+let pulls: Omit<OpenPull, "merge">[] = [];
+let rules: MergeRules = { owners: [], deploys: [] };
+const among = (list: string[], name: string) => list.some((x) => x.toLowerCase() === name.toLowerCase());
+export const openPulls = (): OpenPull[] => pulls.map((p) => ({ ...p, merge: !launcherReady() || !among(rules.owners, p.repo.split("/")[0]) ? null : among(rules.deploys, p.repo) ? "deploys" : "merges" }));
+/** One that was just merged: no need to wait for the next round to stop showing it. */
+export const dropPull = (url: string) => void (pulls = pulls.filter((p) => p.url !== url));
 
 const PULLS = `{ viewer { repositories(first: 100, ownerAffiliations: [OWNER], isArchived: false, orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { nameWithOwner
-  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable author { login } statusCheckRollup { state } } } } } } }`;
+  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable headRefOid author { login } statusCheckRollup { state } } } } } } }`;
 
-export function readPulls(data: OwnRepos): OpenPull[] {
+export function readPulls(data: OwnRepos): Omit<OpenPull, "merge">[] {
   return data.viewer.repositories.nodes
     .flatMap((r) =>
       r.pullRequests.nodes.map((n) => {
         const { state, checks } = readPr(n);
-        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING" };
+        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING", head: n.headRefOid };
       }),
     )
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -111,6 +117,8 @@ export function readPulls(data: OwnRepos): OpenPull[] {
 export async function refreshPulls(): Promise<void> {
   const token = tokenNow();
   if (!token) return;
+  // an older launcher, or one that was not told it may merge, has no answer: no button then
+  rules = launcherReady() ? await ask("/merge").then((r) => r as unknown as MergeRules, () => ({ owners: [], deploys: [] })) : { owners: [], deploys: [] };
   const data = await graphql<OwnRepos>(token, PULLS);
   pulls = readPulls(data);
 }

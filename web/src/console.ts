@@ -474,6 +474,7 @@ export class Console {
       case "e": this.press("[data-edit]", t("cxNoEdit")); break;
       case "z": this.press("[data-snooze], [data-wake]", t("cxNoSnooze")); break;
       case "t": this.press("[data-job]", t("cxNoTask")); break;
+      case "M": this.press("[data-merge]", t("cxNoMerge")); break;
       case "c": this.press("[data-copy][data-label]", t("cxNoTask")); break;
       case "x": void this.markCve(); break;
       default: return false;
@@ -886,6 +887,7 @@ export class Console {
       ["e", "e", t("edit"), has("[data-edit]")],
       ["z", "z", t(has("[data-wake]") ? "snoozeEnd" : "snooze"), has("[data-snooze], [data-wake]")],
       ["t", "t", t("jobTitle"), has("[data-job]")],
+      ["M", "M", t("mergeDo"), has("[data-merge]")],
       ["x", "x", t("cxKeyMark"), container && card],
       ["s", "s", t("cxSort"), this.view !== "home"],
       ["Escape", "esc", t(card ? "close" : this.place().filter ? "cxClear" : "pkBack"), card || this.place().filter || this.trail.length || this.view !== "home"],
@@ -903,7 +905,7 @@ export function consoleHelpHtml(): string {
   return `<div class="legend-card cx-help-card"><button class="close" aria-label="${esc(t("close"))}">✕</button><h2>${esc(t("cxHelp"))}</h2>
     <div class="cx-help-cols"><div>
     <h3>${esc(t("cxHelpMove"))}</h3>${keys([["j k ↓ ↑", t("cxHJk")], ["g G", t("cxHEnds")], ["Space PgDn PgUp", t("cxHPage")], ["1 … 0", t("cxHDigits")], ["h l ← →", t("cxHSides")], ["⏎", t("cxHEnter")], ["J K", t("cxHScroll")], ["Esc", t("cxHEsc")]])}
-    <h3>${esc(t("cxHelpDo"))}</h3>${keys([["o", t("cxHOpen")], ["y", t("cxHCopy")], ["e", t("cxHEdit")], ["z", t("cxHSnooze")], ["t", t("cxHTask")], ["c", t("copyTaskHint")], ["x", t("cxHMark")], ["s S", t("cxHSort")], ["m", t("viewMapHint")]])}
+    <h3>${esc(t("cxHelpDo"))}</h3>${keys([["o", t("cxHOpen")], ["y", t("cxHCopy")], ["e", t("cxHEdit")], ["z", t("cxHSnooze")], ["t", t("cxHTask")], ["M", t("cxHMerge")], ["c", t("copyTaskHint")], ["x", t("cxHMark")], ["s S", t("cxHSort")], ["m", t("viewMapHint")]])}
     </div><div>
     <h3>/ ${esc(t("cxFilter"))}</h3>${typed([["grafana alpha", t("cxHWords")], ["host:alpha", t("cxHField")], ["cpu>50  since<2h", t("cxHFigure")], ["-state:idle", t("cxHNot")], ['"two words"', t("cxHPhrase")]])}<p class="hint">${esc(t("cxHTab"))}</p>
     <h3>: ${esc(t("cxCommand"))}</h3>${typed([[":containers grafana", t("cxHGo")], [":grafana", t("cxHAny")], [":sort cpu desc", t("cxHSortCmd")], [":theme amber", t("cxHTheme")], [":crt", t("cxHCrt")]])}<p class="hint">${esc(t("cxHHistory"))}</p>

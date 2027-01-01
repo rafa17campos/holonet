@@ -450,6 +450,7 @@ body:not(.pocket-view) .phone-only { display: none; }
 .pk-card strong { display: block; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
 .pk-card strong small { color: var(--muted); font-weight: 400; }
 .pk-card p { margin: 4px 0 0; font-size: 13px; color: #b4c0d3; overflow-wrap: anywhere; }
+.pk-card [data-merge] { margin-top: 10px; }
 .pk-card.bad { border-left-color: var(--bad); background: rgba(70, 14, 16, 0.6); }
 .pk-card.warn { border-left-color: var(--warn); }
 .pk-card.tip { border-left-color: var(--ok); margin-top: 10px; }

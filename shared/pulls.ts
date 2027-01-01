@@ -2,13 +2,17 @@
 
 import type { HoloState, OpenPull } from "./types.ts";
 
+/** Is a session busy with it? */
+const atWork = (p: OpenPull, st: Pick<HoloState, "sessions">) => st.sessions.some((s) => s.state === "busy" && s.pr?.url === p.url);
+
 /**
  * The ones no session is at work on and only you can move: red, in conflict,
  * or green and waiting to be merged.
  */
 export function waitingPulls(st: Pick<HoloState, "pulls" | "sessions">): OpenPull[] {
-  const atWork = new Set(st.sessions.filter((s) => s.state === "busy" && s.pr).map((s) => s.pr!.url));
-  return st.pulls.filter((p) => !p.draft && !atWork.has(p.url) && (p.checks === "fail" || p.conflict || isReady(p)));
+  return st.pulls.filter((p) => !p.draft && !atWork(p, st) && (p.checks === "fail" || p.conflict || isReady(p)));
 }
 /** Green: only the merge is missing. */
 export const isReady = (p: OpenPull) => !p.draft && !p.conflict && p.checks === "ok";
+/** Ready, nobody at work on it, and the launcher may merge it. */
+export const canMerge = (p: OpenPull, st: Pick<HoloState, "sessions">) => p.merge !== null && isReady(p) && !atWork(p, st);

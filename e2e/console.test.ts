@@ -376,6 +376,10 @@ test("what can be done with a row: open, copy, put off, bring back, hand to Clau
   await page.waitForFunction(() => document.querySelector<HTMLButtonElement>(".cx-list .on [data-wake]")?.disabled);
   assert.deepEqual(fake.written.map((w) => [w.method, w.url, (w.body as { key: string }).key]), [["POST", "/api/snooze", "alert:disk"], ["DELETE", "/api/snooze", "alert:later"]]);
 
+  await run("pulls later");
+  await press("M");
+  await page.locator(".cx-msg.flash.warn").waitFor();
+
   await run("alerts disk");
   await press("t");
   await dialog.locator("[data-launch]").waitFor();
@@ -458,4 +462,33 @@ test("nothing is cut off sideways, with the card and without it, down to a small
     }
   }
   assert.deepEqual(wide, []);
+});
+
+test("a pull request is merged with a passkey for the commit on screen", async () => {
+  const asked: { url: string; body: { pull: unknown; for?: string } }[] = [];
+  let answer: [number, object] = [502, { error: "gh: refusing to allow it without `workflow` scope" }];
+  await page.route("**/api/passkey/confirm/options", (r) => (asked.push({ url: "confirm", body: r.request().postDataJSON() }), r.fulfill({ json: { challenge: "AAAA", rpId: "localhost", allow: [] } })));
+  await page.route("**/api/merge", (r) => (asked.push({ url: "merge", body: r.request().postDataJSON() }), r.fulfill({ status: answer[0], json: answer[1] })));
+  await page.evaluate(() => {
+    const b = new Uint8Array([1]).buffer;
+    navigator.credentials.get = async () => ({ rawId: b, response: { clientDataJSON: b, authenticatorData: b, signature: b } }) as never;
+  });
+  const pull = { repo: "acme/app", number: 7, head: "7".repeat(40) };
+  const dialog = page.locator(".legend.jobs-dlg:not([hidden])");
+  await run("pulls tidy");
+  await press("M");
+  assert.match(await dialog.innerText(), /Tidy up[\s\S]*acme\/app #7[\s\S]*also deploys/);
+  assert.equal(asked.length, 0, "nothing before the yes");
+  await dialog.locator("[data-go]").click();
+  await dialog.locator(".f-status.bad", { hasText: "without `workflow` scope" }).waitFor();
+  answer = [200, { merged: true, branch: "stacked" }];
+  await dialog.locator("[data-go]").click();
+  await dialog.getByText("another open pull request builds on it").waitFor();
+  assert.equal(await dialog.locator("[data-go]").count(), 0);
+  assert.deepEqual(asked.slice(2).map((a) => [a.url, a.body.for, a.body.pull]), [["confirm", "merge", pull], ["merge", undefined, pull]]);
+  await press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  push((st) => void (st.pulls[0].merge = null));
+  await page.waitForFunction(() => !document.querySelector(".cx-list [data-merge]"));
+  await page.unrouteAll();
 });

@@ -317,6 +317,26 @@ set `LAUNCHER_TEMPLATES` to it, and keep `{{facts}}` where the facts go. What
 Claude should know about your network belongs in the `CLAUDE.md` of
 `LAUNCHER_WORKDIR`.
 
+## Merging pull requests
+
+With the launcher running and `LAUNCHER_MERGE=your-github-user` in
+`~/.config/holonet/launcher.env`, the open pull requests that are green, without
+conflicts, not a draft and with no session at work on them get a **Merge**
+button, on the map, in the console (`M`) and on phones. It squashes the pull
+request into one commit and deletes its branch. List in `LAUNCHER_DEPLOYS` the
+repositories where a merge goes to production, and the button says so first.
+
+- only an **owner** can merge, and every merge is confirmed with a **passkey**
+  for that very commit: if somebody pushed since, it is refused;
+- the GitHub token of holonet stays read-only. The launcher merges, with the
+  `gh` of your user and its login, only in the repositories of the owners you
+  listed, and asks GitHub again whether it is ready before doing it;
+- the branch stays when another open pull request builds on it (deleting it
+  would close that one), when it got newer commits, or when it is in a fork;
+- what GitHub refuses is shown in its own words. A login of `gh` without the
+  `workflow` scope, for instance, may not merge changes to workflows;
+- every merge goes to the audit log and, if configured, to Telegram.
+
 ## Forgotten worktrees
 
 Claude Code can give each session a git worktree of its own, and they pile up.
@@ -468,6 +488,7 @@ meanwhile. On phones there is no console: they have their own view.
 | `:` or `Ctrl+K` | go to anything by its name, or give an order |
 | `o` `y` `e` | open its page, copy (resume command, image, IP…), edit |
 | `z` `t` `x` | put off or bring back, hand to Claude, mark a CVE as not applicable |
+| `M` | merge the pull request |
 | `s` `S` | sort by the next column, the other way round |
 | `m` `?` | the map, every key |
 
