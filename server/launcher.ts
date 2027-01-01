@@ -1,8 +1,9 @@
 // Talks to the launcher (launcher/main.ts), the program on the host that does
 // what a container cannot, over its Unix socket.
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { request } from "node:http";
+import { dirname } from "node:path";
 import { CONFIG } from "./config.ts";
 
 export class JobError extends Error {
@@ -19,6 +20,8 @@ export class NotKnown extends JobError {}
 const UNHEARD = ["ENOENT", "ECONNREFUSED", "EACCES", "ENOTDIR"];
 
 export const launcherReady = () => CONFIG.launcherSocket !== "" && existsSync(CONFIG.launcherSocket);
+/** There is one, its folder is here, but it is not running. Without one, docker-compose.yml puts /dev/null in the folder's place. */
+export const launcherDown = () => CONFIG.launcherSocket !== "" && !launcherReady() && (statSync(dirname(CONFIG.launcherSocket), { throwIfNoEntry: false })?.isDirectory() ?? false);
 
 /** A POST with a body, a GET without it. A POST says until when it is waited for: the launcher starts nothing later than that. */
 export function ask(path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {

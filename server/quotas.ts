@@ -3,7 +3,7 @@
 
 import type { FoundQuota } from "../launcher/quotas.ts";
 import type { Quota } from "../shared/types.ts";
-import { ask, launcherReady } from "./launcher.ts";
+import { ask, launcherDown, launcherReady } from "./launcher.ts";
 
 let known: Quota[] = [];
 
@@ -21,13 +21,14 @@ const PATIENCE_MS = 12 * 60_000;
 /** "codex: not logged in", for each tool with nothing recent to show. */
 export const silentTools = (list: Quota[], now: number): string[] => list.filter((q) => q.error && now - (q.at ?? -Infinity) > PATIENCE_MS).map((q) => `${q.tool}: ${q.error}`);
 
-/** Which tools do not answer; null when there is nobody to ask. Throws if the launcher does not answer. */
+/** Which tools do not answer; null when there is nobody to ask. Throws if there is a launcher and it does not answer. */
 export async function refreshQuotas(): Promise<string[] | null> {
-  if (!launcherReady()) {
+  if (!launcherReady() && !launcherDown()) {
     known = [];
     return null;
   }
   try {
+    if (launcherDown()) throw new Error("the launcher is not running");
     const now = Date.now();
     known = mergeQuotas(known, (await ask("/quotas")).quotas as FoundQuota[], now);
     return known.length ? silentTools(known, now) : null;

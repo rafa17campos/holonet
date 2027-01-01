@@ -295,5 +295,13 @@ test("a launcher that does not know, and none at all", async () => {
   await new Promise((r) => old.close(r));
   rmSync(socket, { force: true });
   await refreshPlans();
+  const stopped = snapshot().sources.quotas;
+  assert.deepEqual([stopped.ok, stopped.off, stopped.error], [false, undefined, "the launcher is not running"], "its folder is there: it is set up, and stopped");
+  assert.ok(snapshot().quotas.length && snapshot().quotas.every((q) => q.error === "the launcher is not running" && q.limits.length), "the last numbers stay, as old");
+  rmSync(join(dir, "run"), { recursive: true });
+  await refreshPlans();
   assert.deepEqual([snapshot().quotas, snapshot().sources.quotas.off], [[], true]);
+  writeFileSync(join(dir, "run"), "");
+  await refreshPlans();
+  assert.equal(snapshot().sources.quotas.off, true, "what docker-compose.yml puts there without one is not a folder");
 });

@@ -398,7 +398,9 @@ prompt: it uses none of the quota, and holonet never sees a credential. The
 interfaces are not documented (`get_usage` of Claude Code, `account/rateLimits/read`
 of Codex's app server, `agy usage --json`), so an update may break one: its row
 then says it is not answering and from when the last numbers are, and there is
-a chip if it goes on for more than a few minutes.
+a chip if it goes on for more than a few minutes. A launcher that is set up but
+stopped is told the same way; if you no longer use it, take
+`HOLONET_LAUNCHER_HOST_DIR` out of holonet's `.env`.
 
 ## CVEs and "not applicable"
 
