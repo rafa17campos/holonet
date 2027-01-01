@@ -136,7 +136,10 @@ test("a merge nobody said the end of is looked up on GitHub, and only then writt
   const since = () => actions().slice(before);
   hurry(60_000);
   answer = null;
-  const id = await ask();
+  const asking = ask();
+  while (!asked.some((a) => (a as { number: number }).number === 12)) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(snapshot().pulls.find((p) => p.number === 12)!.merging, true, "with the launcher still at it");
+  const id = await asking;
   assert.deepEqual(since(), ["merge_checking"]);
   await settleMerges();
   assert.equal(mergeState(id)!.state, "checking", "still open, and there is time left");

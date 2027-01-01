@@ -165,6 +165,16 @@ test("what an older Prometheus was still answering is not for the new one", asyn
   open();
   await Promise.all(rounds);
   assert.deepEqual(known(), [["new"], ["new"], null]);
+  // nor is anything of the one before shown when the new one does not answer
+  world.has[QUERIES.cpu] = [{ ...sample({ job: "node" }, 0.9), values: [[Math.floor(Date.now() / 900_000) * 900, "0.9"]] }];
+  world.has["deriv(node_filesystem"] = world.has.node_filesystem_avail_bytes = [sample({ job: "node", mountpoint: "/" }, 1)];
+  await refreshTrends();
+  assert.ok(known()[2] === 0.9 && trends().hosts.server1.forecastAt);
+  fetched.mock.mockImplementation(async () => new Response("", { status: 503 }));
+  restartPrometheus();
+  await Promise.all([refreshHealth(), refreshTrends()]);
+  assert.deepEqual([known(), trends().hosts.server1.forecastAt], [[[], [], null], null]);
+  fetched.mock.mockImplementation(answers);
   // and a row nobody has seen is not taken for one seen now
   world.has = {};
   const ghost = { id: "backup:ghost", kind: "backup", host: null, subject: "ghost", level: "ok", at: 1 } as const;

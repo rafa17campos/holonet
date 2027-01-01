@@ -56,11 +56,15 @@ const socket = join(dir, "run/launcher.sock");
 writeFileSync(fake, `#!${process.execPath}
 const fs = require("node:fs"), db = ${JSON.stringify(join(dir, "agents.json"))}, args = process.argv.slice(2);
 const list = fs.existsSync(db) ? JSON.parse(fs.readFileSync(db, "utf8")) : [{ id: "11111111", kind: "background", name: "mine", startedAt: 1 }];
-if (args[0] === "agents") console.log(JSON.stringify(list));
+const slow = ${JSON.stringify(join(dir, "slow"))}, how = fs.existsSync(slow) ? fs.readFileSync(slow, "utf8") : "";
+if (args[0] === "agents" && how === "blind" && fs.existsSync(slow + "-bg")) process.exit(4);
+else if (args[0] === "agents") console.log(JSON.stringify(list));
 else if (args[0] === "stop") fs.writeFileSync(db, JSON.stringify(list.filter((a) => a.id !== args[1])));
-else if (fs.existsSync(${JSON.stringify(join(dir, "slow"))})) {
-  // it starts it and is killed, or does not list it yet
-  if (fs.readFileSync(${JSON.stringify(join(dir, "slow"))}, "utf8") === "killed") process.kill(process.pid, "SIGTERM");
+else if (how) {
+  // it starts it and is killed, does not list it yet or cannot list any; or it says no
+  fs.writeFileSync(slow + "-bg", "");
+  if (how === "killed") process.kill(process.pid, "SIGTERM");
+  if (how === "refused") console.error("Remote Control is not on for this account"), process.exit(1);
 } else {
   fs.writeFileSync(${JSON.stringify(join(dir, "last.json"))}, JSON.stringify({ args, env: process.env }));
   list.push({ id: String(Math.random()).slice(2, 10), kind: "background", name: args[args.indexOf("--name") + 1], startedAt: Date.now() });
@@ -135,10 +139,16 @@ test("what nobody waits for any more is not done, and a session can be found aft
     res.on("data", (d) => (text += d)).on("end", () => resolve(JSON.parse(text)));
   }).end());
   assert.deepEqual(list.sessions.map((s) => s.job), [22]);
-  for (const how of ["killed", "not listed"]) {
+  for (const [how, status, error] of [
+    ["killed", 504, "it may be open: it was stopped (SIGTERM) and said nothing"],
+    ["not listed", 504, "it may be open: it is not among the sessions of Claude Code yet"],
+    ["blind", 504, "it may be open: it ended with code 4 and said nothing"],
+    ["refused", 502, "Remote Control is not on for this account"],
+  ] as const) {
     writeFileSync(join(dir, "slow"), how);
+    rmSync(join(dir, "slow-bg"), { force: true });
     const out = await post("/launch", { job: 23, kind: "container", lang: "en", facts: web }, socketPath);
-    assert.equal(out.status, 504, `${how}: ${JSON.stringify(out.body)}`);
+    assert.deepEqual([out.status, out.body.error], [status, error], how);
   }
   rmSync(join(dir, "slow"));
 });
