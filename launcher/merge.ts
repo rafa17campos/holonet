@@ -27,11 +27,11 @@ export interface Gh {
   waitMs?: number;
 }
 
-/** LAUNCHER_MERGE (owners) and LAUNCHER_DEPLOYS (owner/name), separated by ",". */
+/** LAUNCHER_MERGE (owners) and LAUNCHER_DEPLOYS (owner/name or owner/name#branch), separated by ",". */
 export function parseRules(owners: string, deploys: string): MergeRules {
   const list = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
-  for (const o of list(owners)) if (!/^[A-Za-z0-9-]{1,39}$/.test(o)) throw new Error(`LAUNCHER_MERGE: "${o}" is not a GitHub user or organization`);
-  for (const r of list(deploys)) if (!REPO_RE.test(r)) throw new Error(`LAUNCHER_DEPLOYS: "${r}" is not owner/name`);
+  for (const o of list(owners)) if (!/^[A-Za-z0-9-]{1,39}$/.test(o)) throw new Error(`LAUNCHER_MERGE: "${o}" is not a GitHub user`);
+  for (const r of list(deploys)) if (!REPO_RE.test(r.split("#")[0]) || /#(.*#|$)/.test(r)) throw new Error(`LAUNCHER_DEPLOYS: "${r}" is not owner/name or owner/name#branch`);
   return { owners: list(owners), deploys: list(deploys) };
 }
 
@@ -41,18 +41,20 @@ interface Pr {
   mergeable: string;
   headRefOid: string;
   headRefName: string;
+  baseRefName: string;
   isCrossRepository: boolean;
-  headRef: { target: { oid: string } } | null;
   statusCheckRollup: { state: string } | null;
 }
 
-const PR = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-  state isDraft mergeable headRefOid headRefName isCrossRepository headRef { target { oid } } statusCheckRollup { state } } } }`;
-const STACKED = `query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, baseRefName: $branch) { totalCount } } }`;
+const PR = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { deleteBranchOnMerge pullRequest(number: $number) {
+  state isDraft mergeable headRefOid headRefName baseRefName isCrossRepository statusCheckRollup { state } } } }`;
+/** Where the branch is and who builds on it, in one look: it is the last thing seen before deleting it. */
+const BRANCH = `query($owner: String!, $name: String!, $number: Int!, $branch: String!) { repository(owner: $owner, name: $name) {
+  pullRequest(number: $number) { headRef { target { oid } } } pullRequests(states: OPEN, baseRefName: $branch) { totalCount } } }`;
 
 export async function merge(body: Record<string, unknown>, rules: MergeRules, gh: Gh): Promise<Merged> {
-  const { repo, number, head, deleteBranch } = body;
-  if (typeof repo !== "string" || !REPO_RE.test(repo) || !Number.isSafeInteger(number) || Number(number) < 1 || typeof head !== "string" || !/^[0-9a-f]{40,64}$/.test(head) || typeof deleteBranch !== "boolean") throw new NotMerged(400, "bad pull request");
+  const { repo, number, head, base, deleteBranch } = body;
+  if (typeof repo !== "string" || !REPO_RE.test(repo) || !Number.isSafeInteger(number) || Number(number) < 1 || typeof head !== "string" || !/^[0-9a-f]{40,64}$/.test(head) || typeof base !== "string" || typeof deleteBranch !== "boolean") throw new NotMerged(400, "bad pull request");
   const [owner, name] = repo.split("/");
   if (!rules.owners.some((o) => o.toLowerCase() === owner.toLowerCase())) throw new NotMerged(403, `merging in ${owner}'s repositories is not allowed here`);
 
@@ -61,10 +63,12 @@ export async function merge(body: Record<string, unknown>, rules: MergeRules, gh
     const out = JSON.parse(await call(["api", "graphql", "-f", `query=${text}`, "-f", `owner=${owner}`, "-f", `name=${name}`, ...extra]));
     return out.data.repository as T;
   };
+  let autoDelete = false;
   const look = async (): Promise<Pr> => {
-    const pr = (await query<{ pullRequest: Pr | null }>(PR, ["-F", `number=${number}`])).pullRequest;
-    if (!pr) throw new NotMerged(404, "there is no such pull request");
-    return pr;
+    // one that does not exist is an error of gh, in its own words
+    const found = await query<{ deleteBranchOnMerge: boolean; pullRequest: Pr }>(PR, ["-F", `number=${number}`]);
+    autoDelete = found.deleteBranchOnMerge;
+    return found.pullRequest;
   };
   const pause = () => new Promise((r) => setTimeout(r, gh.waitMs ?? 2000));
 
@@ -77,6 +81,8 @@ export async function merge(body: Record<string, unknown>, rules: MergeRules, gh
   const why =
     pr.state !== "OPEN" ? `it is already ${pr.state.toLowerCase()}`
     : pr.headRefOid !== head ? "it has new commits since you looked"
+    : pr.baseRefName !== base ? "it goes into another branch since you looked"
+    : !deleteBranch && autoDelete && !pr.isCrossRepository ? "this repository deletes merged branches by itself: it cannot be kept"
     : pr.isDraft ? "it is a draft"
     : pr.statusCheckRollup?.state !== "SUCCESS" ? "its checks are not green"
     : pr.mergeable === "CONFLICTING" ? "it has conflicts"
@@ -100,12 +106,13 @@ export async function merge(body: Record<string, unknown>, rules: MergeRules, gh
   async function dropBranch(): Promise<Merged["branch"]> {
     if (!deleteBranch) return "kept";
     if (pr.isCrossRepository) return "fork";
-    const now = after ?? (await look());
-    // the repository deletes them by itself
-    if (!now.headRef) return "deleted";
-    if (now.headRef.target.oid !== head) return "moved";
+    // GitHub is at it, and points the ones on top of it elsewhere
+    if (autoDelete) return "deleted";
+    const now = await query<{ pullRequest: { headRef: { target: { oid: string } } | null }; pullRequests: { totalCount: number } }>(BRANCH, ["-F", `number=${number}`, "-f", `branch=${pr.headRefName}`]);
+    if (!now.pullRequest.headRef) return "deleted";
+    if (now.pullRequest.headRef.target.oid !== head) return "moved";
     // deleting it would close the pull requests on top of it
-    if ((await query<{ pullRequests: { totalCount: number } }>(STACKED, ["-f", `branch=${pr.headRefName}`])).pullRequests.totalCount) return "stacked";
+    if (now.pullRequests.totalCount) return "stacked";
     await call(["api", "-X", "DELETE", `repos/${repo}/git/refs/heads/${pr.headRefName.split("/").map(encodeURIComponent).join("/")}`]);
     return "deleted";
   }

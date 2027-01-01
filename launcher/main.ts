@@ -32,10 +32,11 @@
 //   LAUNCHER_QUOTAS     tools to ask what is left of their plan, separated by ",":
 //                       claude, codex and agy, each with =/path/to/it if it is
 //                       not in PATH [none]
-//   LAUNCHER_MERGE      GitHub users or organizations, separated by ",", in whose
-//                       repositories it may merge [none]
-//   LAUNCHER_DEPLOYS    repositories (owner/name, separated by ",") where a merge
-//                       goes to production, for the page to say so [none]
+//   LAUNCHER_MERGE      GitHub users, separated by ",", in whose repositories it
+//                       may merge (holonet only lists those of its token's user) [none]
+//   LAUNCHER_DEPLOYS    repositories where a merge goes to production, for the page
+//                       to say so, separated by ",": owner/name when it is into main,
+//                       owner/name#branch otherwise [none]
 //   LAUNCHER_GH         the gh program [gh]
 //   CLAUDE_CONFIG_DIR   passed on to Claude Code
 

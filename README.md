@@ -324,10 +324,11 @@ With the launcher running and `LAUNCHER_MERGE=your-github-user` in
 conflicts, not a draft and with no session at work on them get a **Merge**
 button, on the map, in the console (`M`) and on phones. It squashes the pull
 request into one commit and, unless you untick it, deletes its branch. List in `LAUNCHER_DEPLOYS` the
-repositories where a merge goes to production, and the button says so first.
+repositories where a merge into `main` goes to production (`you/app#release` for
+another branch), and the button says so first, next to the branch it goes into.
 
 - only an **owner** can merge, and every merge is confirmed with a **passkey**
-  for that very commit: if somebody pushed since, it is refused;
+  for that very commit and target branch: if either changed since, it is refused;
 - the GitHub token of holonet stays read-only. The launcher merges, with the
   `gh` of your user and its login, only in the repositories of the owners you
   listed, and asks GitHub again whether it is ready before doing it;

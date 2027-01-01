@@ -11,7 +11,7 @@ import { parseList, slugOf, worktrees, type FoundWorktree } from "../launcher/wo
 
 process.env.HOLONET_DATA_DIR = mkdtempSync(join(tmpdir(), "holonet-wt-"));
 const { readPulls } = await import("../server/github.ts");
-const { canMerge, waitingPulls } = await import("../shared/pulls.ts");
+const { canMerge, deploysFrom, waitingPulls } = await import("../shared/pulls.ts");
 const { isSpare, worksIn } = await import("../server/worktrees.ts");
 
 test("worktrees: what is only there, what it frees and who is left out", async () => {
@@ -70,7 +70,7 @@ test("a session works in a worktree by its folder or because it was told to", ()
 });
 
 test("readPulls: every repository together, the newest first", () => {
-  const node = (number: number, updatedAt: string, over = {}) => ({ number, title: `t${number}`, url: `https://github.com/acme/app/pull/${number}`, state: "OPEN", updatedAt, author: { login: "alice", __typename: "User" }, mergeable: "MERGEABLE", headRefOid: `c${number}`, ...over });
+  const node = (number: number, updatedAt: string, over = {}) => ({ number, title: `t${number}`, url: `https://github.com/acme/app/pull/${number}`, state: "OPEN", updatedAt, author: { login: "alice", __typename: "User" }, mergeable: "MERGEABLE", headRefOid: `c${number}`, baseRefName: "main", ...over });
   const checks = (state: string) => ({ statusCheckRollup: { state } });
   const list = readPulls({ viewer: { repositories: { nodes: [
     { nameWithOwner: "acme/app", pullRequests: { nodes: [node(1, "2026-01-01T00:00:00Z", { ...checks("FAILURE"), mergeable: "CONFLICTING" })] } },
@@ -80,10 +80,15 @@ test("readPulls: every repository together, the newest first", () => {
 });
 
 test("waitingPulls: only what nobody else is going to move", () => {
-  const pull = (number: number, over: Partial<OpenPull> = {}): OpenPull => ({ repo: "acme/app", number, title: "t", url: `u${number}`, draft: false, author: "alice", updatedAt: 0, checks: "ok", conflict: false, head: "a", merge: "merges", ...over });
+  const pull = (number: number, over: Partial<OpenPull> = {}): OpenPull => ({ repo: "acme/app", number, title: "t", url: `u${number}`, draft: false, author: "alice", updatedAt: 0, checks: "ok", conflict: false, head: "a", base: "main", autoDelete: false, merge: "merges", ...over });
   const pulls = [pull(1), pull(2, { checks: "fail" }), pull(3, { conflict: true }), pull(4, { draft: true }), pull(5, { checks: "pending" }), pull(6, { checks: null }), pull(7, { draft: true, checks: "fail" }), pull(8, { checks: "fail" }), pull(9)];
   const at = (number: number, state: string) => ({ state, pr: { number, repo: "acme/app", url: `u${number}` } }) as Session;
   assert.deepEqual(waitingPulls({ pulls, sessions: [at(8, "busy"), at(9, "busy")] }).map((p) => p.number), [1, 2, 3]);
   assert.deepEqual(waitingPulls({ pulls, sessions: [at(8, "idle"), at(9, "idle")] }).map((p) => p.number), [1, 2, 3, 8, 9]);
   assert.deepEqual([...pulls, pull(10, { merge: null })].filter((p) => canMerge(p, { sessions: [at(9, "busy")] })).map((p) => p.number), [1], "green, whole, nobody on it, and allowed");
+});
+
+test("only a merge into the branch that deploys is said to deploy", () => {
+  const at = (repo: string, base: string) => deploysFrom(["Acme/app", "acme/site#release"], { repo, base });
+  assert.deepEqual([at("acme/app", "main"), at("acme/app", "feature"), at("acme/site", "release"), at("acme/site", "main"), at("acme/other", "main")], [true, false, true, false, false]);
 });

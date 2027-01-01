@@ -3,6 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import type { MergeRules, OpenPull, PullRequest, Session } from "../shared/types.ts";
+import { deploysFrom } from "../shared/pulls.ts";
 import { CONFIG } from "./config.ts";
 import { ask, launcherReady } from "./launcher.ts";
 
@@ -86,28 +87,37 @@ interface PullNode extends PrNode {
   updatedAt: string;
   mergeable?: string;
   headRefOid: string;
+  baseRefName: string;
   author?: { login?: string } | null;
 }
 interface OwnRepos {
-  viewer: { repositories: { nodes: { nameWithOwner: string; pullRequests: { nodes: PullNode[] } }[] } };
+  viewer: { repositories: { nodes: { nameWithOwner: string; deleteBranchOnMerge?: boolean; pullRequests: { nodes: PullNode[] } }[] } };
 }
 
 let pulls: Omit<OpenPull, "merge">[] = [];
 let rules: MergeRules = { owners: [], deploys: [] };
-const among = (list: string[], name: string) => list.some((x) => x.toLowerCase() === name.toLowerCase());
-export const openPulls = (): OpenPull[] => pulls.map((p) => ({ ...p, merge: !launcherReady() || !among(rules.owners, p.repo.split("/")[0]) ? null : among(rules.deploys, p.repo) ? "deploys" : "merges" }));
+export const openPulls = (): OpenPull[] => {
+  const on = launcherReady();
+  const mine = (repo: string) => rules.owners.some((o) => repo.toLowerCase().startsWith(`${o.toLowerCase()}/`));
+  return pulls.map((p) => ({ ...p, merge: !on || !mine(p.repo) ? null : deploysFrom(rules.deploys, p) ? "deploys" : "merges" }));
+};
+/** Merged from here, until GitHub's answers stop listing them as open: one may have been asked for before. */
+const merged = new Set<string>();
 /** One that was just merged: no need to wait for the next round to stop showing it. */
-export const dropPull = (url: string) => void (pulls = pulls.filter((p) => p.url !== url));
+export function dropPull(url: string): void {
+  merged.add(url);
+  pulls = pulls.filter((p) => p.url !== url);
+}
 
-const PULLS = `{ viewer { repositories(first: 100, ownerAffiliations: [OWNER], isArchived: false, orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { nameWithOwner
-  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable headRefOid author { login } statusCheckRollup { state } } } } } } }`;
+const PULLS = `{ viewer { repositories(first: 100, ownerAffiliations: [OWNER], isArchived: false, orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { nameWithOwner deleteBranchOnMerge
+  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable headRefOid baseRefName author { login } statusCheckRollup { state } } } } } } }`;
 
 export function readPulls(data: OwnRepos): Omit<OpenPull, "merge">[] {
   return data.viewer.repositories.nodes
     .flatMap((r) =>
       r.pullRequests.nodes.map((n) => {
         const { state, checks } = readPr(n);
-        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING", head: n.headRefOid };
+        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING", head: n.headRefOid, base: n.baseRefName, autoDelete: r.deleteBranchOnMerge === true };
       }),
     )
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -120,7 +130,9 @@ export async function refreshPulls(): Promise<void> {
   // an older launcher, or one that was not told it may merge, has no answer: no button then
   rules = launcherReady() ? await ask("/merge").then((r) => r as unknown as MergeRules, () => ({ owners: [], deploys: [] })) : { owners: [], deploys: [] };
   const data = await graphql<OwnRepos>(token, PULLS);
-  pulls = readPulls(data);
+  const open = readPulls(data);
+  pulls = open.filter((p) => !merged.has(p.url));
+  for (const url of merged) if (!open.some((p) => p.url === url)) merged.delete(url);
 }
 
 // --- the pull request of a branch -------------------------------------------------------

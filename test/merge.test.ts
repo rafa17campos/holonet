@@ -17,9 +17,14 @@ const fs = require("node:fs"), args = process.argv.slice(2), w = JSON.parse(fs.r
 const save = () => fs.writeFileSync(${JSON.stringify(world)}, JSON.stringify(w));
 const fail = (m) => { save(); console.error(m); process.exit(1); };
 if (args[1] === "graphql") {
-  if (args.some((a) => a.includes("baseRefName"))) console.log(JSON.stringify({ data: { repository: { pullRequests: { totalCount: w.stacked } } } }));
-  else {
-    console.log(JSON.stringify({ data: { repository: { pullRequest: w.pr } } }));
+  const given = Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === "-f" || args[i - 1] === "-F" ? [[a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)]] : [])));
+  const asked = given.owner + "/" + given.name + "#" + given.number;
+  if (asked !== "acme/app#7" || !w.pr) fail("gh: Could not resolve to a PullRequest: " + asked);
+  if (given.query.includes("$branch")) {
+    if (given.branch !== w.pr.headRefName) fail("wrong branch: " + given.branch);
+    console.log(JSON.stringify({ data: { repository: { pullRequest: { headRef: w.pr.headRef }, pullRequests: { totalCount: w.stacked } } } }));
+  } else {
+    console.log(JSON.stringify({ data: { repository: { deleteBranchOnMerge: w.auto === true, pullRequest: w.pr } } }));
     if (w.pr?.mergeable === "UNKNOWN") { if (--w.unknown <= 0) w.pr.mergeable = "MERGEABLE"; save(); }
   }
 } else {
@@ -36,12 +41,12 @@ if (args[1] === "graphql") {
 chmodSync(gh, 0o755);
 
 const head = "a".repeat(40);
-const good = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", headRefOid: head, headRefName: "fix/a b", isCrossRepository: false, headRef: { target: { oid: head } }, statusCheckRollup: { state: "SUCCESS" } };
+const good = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", headRefOid: head, headRefName: "fix/a b", baseRefName: "main", isCrossRepository: false, headRef: { target: { oid: head } }, statusCheckRollup: { state: "SUCCESS" } };
 const rules = parseRules("acme", "acme/app");
 const go = (w: { pr?: object | null; [k: string]: unknown } = {}, body: object = {}) => {
   writeFileSync(world, JSON.stringify({ stacked: 0, ...w, pr: w.pr === null ? null : { ...good, ...w.pr } }));
   writeFileSync(log, "");
-  return merge({ repo: "acme/app", number: 7, head, deleteBranch: true, ...body }, rules, { path: gh, cwd: dir, env: { PATH: process.env.PATH! }, waitMs: 1 });
+  return merge({ repo: "acme/app", number: 7, head, base: "main", deleteBranch: true, ...body }, rules, { path: gh, cwd: dir, env: { PATH: process.env.PATH! }, waitMs: 1 });
 };
 const ran = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]) : []);
 const MERGE = ["pr", "merge", "7", "--repo", "acme/app", "--squash", "--match-head-commit", head];
@@ -58,22 +63,28 @@ test("anything else is refused before running anything", async () => {
     await assert.rejects(go(w, body), (err) => err instanceof NotMerged && err.status === status, JSON.stringify([w, body]));
     assert.deepEqual(ran(), []);
   };
-  for (const pr of [{ state: "MERGED" }, { headRefOid: "b".repeat(40) }, { isDraft: true }, { statusCheckRollup: null }, { statusCheckRollup: { state: "PENDING" } }, { mergeable: "CONFLICTING" }]) await no(409, { pr });
+  for (const pr of [{ state: "MERGED" }, { headRefOid: "b".repeat(40) }, { isDraft: true }, { baseRefName: "next" }, { statusCheckRollup: null }, { statusCheckRollup: { state: "PENDING" } }, { mergeable: "CONFLICTING" }]) await no(409, { pr });
   await no(409, { pr: { mergeable: "UNKNOWN" }, unknown: 99 });
-  await no(404, { pr: null });
+  await no(409, { auto: true }, { deleteBranch: false });
+  await assert.rejects(go({ pr: null }), (err) => String((err as { stderr: string }).stderr).includes("Could not resolve"));
+  assert.deepEqual(ran(), []);
   await no(403, {}, { repo: "other/app" });
-  for (const body of [{ repo: "acme" }, { repo: "acme/app/x" }, { number: "7" }, { number: 0 }, { head: "--admin" }, { deleteBranch: undefined }]) await no(400, {}, body);
-  await assert.rejects(merge({ repo: "acme/app", number: 7, head, deleteBranch: true }, parseRules("", ""), { path: gh, cwd: dir, env: {} }), /not allowed/, "off until told otherwise");
+  for (const body of [{ repo: "acme" }, { repo: "acme/app/x" }, { number: "7" }, { number: 0 }, { head: "--admin" }, { deleteBranch: undefined }, { base: undefined }]) await no(400, {}, body);
+  await assert.rejects(merge({ repo: "acme/app", number: 7, head, base: "main", deleteBranch: true }, parseRules("", ""), { path: gh, cwd: dir, env: {} }), /not allowed/, "off until told otherwise");
 });
 
 test("a branch that somebody still needs stays", async () => {
   assert.equal((await go({}, { deleteBranch: false })).branch, "kept");
   assert.deepEqual(ran(), [MERGE]);
   assert.equal((await go({ stacked: 1 })).branch, "stacked");
+  assert.deepEqual(ran(), [MERGE]);
   assert.equal((await go({ pr: { isCrossRepository: true } })).branch, "fork");
+  assert.deepEqual(ran(), [MERGE]);
   assert.equal((await go({ after: { headRef: { target: { oid: "c".repeat(40) } } } })).branch, "moved");
   assert.deepEqual(ran(), [MERGE]);
-  assert.equal((await go({ after: { headRef: null } })).branch, "deleted", "the repository deletes them by itself");
+  assert.equal((await go({ after: { headRef: null } })).branch, "deleted", "somebody was faster");
+  assert.deepEqual(ran(), [MERGE]);
+  assert.equal((await go({ auto: true })).branch, "deleted", "the repository deletes them by itself");
   assert.deepEqual(ran(), [MERGE]);
   assert.equal((await go({ keep: true })).branch, "failed", "merged all the same");
 });
@@ -86,7 +97,8 @@ test("what GitHub says decides: refused, queued, or merged with the answer lost"
 });
 
 test("the rules are names, nothing else", () => {
-  assert.deepEqual(parseRules(" acme, me ", "acme/app"), { owners: ["acme", "me"], deploys: ["acme/app"] });
+  assert.deepEqual(parseRules(" acme, me ", "acme/app, acme/site#a/b"), { owners: ["acme", "me"], deploys: ["acme/app", "acme/site#a/b"] });
+  assert.throws(() => parseRules("acme", "acme/app#"));
   assert.throws(() => parseRules("acme/app", ""));
   assert.throws(() => parseRules("acme", "app"));
 });

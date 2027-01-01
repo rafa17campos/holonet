@@ -11,12 +11,13 @@ interface Target extends Omit<MergeRef, "deleteBranch"> {
   title: string;
   url: string;
   deploys: boolean;
+  autoDelete: boolean;
 }
 
 /** Only on those that can be merged right now, and for who may. */
 export function mergeButton(p: OpenPull, st: HoloState): string {
   if (!canEdit() || !canMerge(p, st)) return "";
-  const target: Target = { repo: p.repo, number: p.number, head: p.head, title: p.title, url: p.url, deploys: p.merge === "deploys" };
+  const target: Target = { repo: p.repo, number: p.number, head: p.head, base: p.base, autoDelete: p.autoDelete, title: p.title, url: p.url, deploys: p.merge === "deploys" };
   return `<button class="btn small" data-merge="${esc(JSON.stringify(target))}">${esc(t("mergeDo"))}</button>`;
 }
 
@@ -82,11 +83,11 @@ export class MergeView {
 
   private async merge(): Promise<void> {
     if (!this.target || this.busy) return;
-    const { repo, number, head } = this.target;
+    const { repo, number, head, base } = this.target;
     this.busy = true;
     this.status = { text: t("mergeDoing"), bad: false };
     this.draw();
-    const result = await mergePull({ repo, number, head, deleteBranch: this.deleteBranch });
+    const result = await mergePull({ repo, number, head, base, deleteBranch: this.deleteBranch });
     this.busy = false;
     if (result.ok) {
       this.done = result.done;
@@ -101,10 +102,10 @@ export class MergeView {
     const main = this.done
       ? `<p>${esc(t("mergeDone"))} ${esc(t(BRANCH[this.done.branch]))}</p>${p.deploys ? `<p class="hint">${esc(t("mergeDeploying"))}</p>` : ""}`
       : `<p>${esc(t("mergeWhat"))}</p>${p.deploys ? `<p class="warn-text">${esc(t("mergeDeploys"))}</p>` : ""}
-        <label class="check"><input type="checkbox" name="branch" ${this.deleteBranch ? "checked" : ""} ${this.busy ? "disabled" : ""}> ${esc(t("mergeBranchToo"))}</label>
+        ${p.autoDelete ? `<p class="hint">${esc(t("mergeBranchAuto"))}</p>` : `<label class="check"><input type="checkbox" name="branch" ${this.deleteBranch ? "checked" : ""} ${this.busy ? "disabled" : ""}> ${esc(t("mergeBranchToo"))}</label>`}
         <div class="f-actions"><button class="btn primary" data-go ${this.busy ? "disabled" : ""}>${esc(t("jobConfirm"))}</button> <button class="btn" data-cancel>${esc(t("vulnCancel"))}</button></div>`;
     this.dlg.innerHTML = `<div class="legend-card"><button class="close" aria-label="${esc(t("close"))}">✕</button><h2>${esc(t("mergeTitle"))}</h2>
-      <p><b>${esc(p.title)}</b><br><a href="${esc(p.url)}" target="_blank" rel="noreferrer">${esc(`${p.repo} #${p.number}`)}</a> · <code>${esc(p.head.slice(0, 7))}</code></p>${main}
+      <p><b>${esc(p.title)}</b><br><a href="${esc(p.url)}" target="_blank" rel="noreferrer">${esc(`${p.repo} #${p.number}`)}</a> · <code>${esc(p.head.slice(0, 7))}</code> → <code>${esc(p.base)}</code></p>${main}
       <p class="f-status${this.status?.bad ? " bad" : ""}" role="status">${esc(this.status?.text ?? "")}</p></div>`;
   }
 }

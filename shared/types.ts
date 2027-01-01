@@ -479,17 +479,21 @@ export interface OpenPull {
   conflict: boolean;
   /** The commit it is at. */
   head: string;
+  /** The branch it goes into: not always the main one. */
+  base: string;
+  /** GitHub deletes the branch by itself once merged: it cannot be kept. */
+  autoDelete: boolean;
   /** What merging it from here does; null when it cannot be done from here. */
   merge: "merges" | "deploys" | null;
 }
 
 /** A pull request as it was when somebody said yes to merging it. */
-export type MergeRef = Pick<OpenPull, "repo" | "number" | "head"> & { deleteBranch: boolean };
+export type MergeRef = Pick<OpenPull, "repo" | "number" | "head" | "base"> & { deleteBranch: boolean };
 
 /** What the launcher may merge: nothing without owners. */
 export interface MergeRules {
   owners: string[];
-  /** Repositories, as owner/name, where a merge goes straight to production. */
+  /** Repositories where a merge goes straight to production, as owner/name (into main) or owner/name#branch. */
   deploys: string[];
 }
 
