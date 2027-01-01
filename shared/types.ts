@@ -186,6 +186,8 @@ export interface HostTrend {
   disk: (number | null)[];
   /** The filesystem that fills up first at the pace of the last two weeks. */
   forecast: { mount: string; days: number; gibPerDay: number } | null;
+  /** When there were last numbers for it; null when there are none: then not filling up is not known either. */
+  forecastAt: number | null;
 }
 
 export interface Trends {

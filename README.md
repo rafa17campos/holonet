@@ -146,7 +146,8 @@ All read-only.
   and from when the last are, for 14 days; after that it is taken for something you no longer
   have. And the last 24 hours of
   every machine with a forecast of when its disk fills up, from the slope of
-  the last 14 days (`server/trends.ts`).
+  the last 14 days (`server/trends.ts`): without new numbers it says from when it is, and
+  after 6 hours that there is no data.
 - **Grafana** alert API: firing and pending alerts. Without a token it is off.
 - **Local session registries** (`~/.claude/sessions`, `~/.claude-rc/sessions`
   of the machine holonet runs on): every live session there, with or without

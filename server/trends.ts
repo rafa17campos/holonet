@@ -10,12 +10,24 @@ const POINTS = 96;
 /** A forecast further away than this is noise. */
 const MAX_DAYS = 180;
 const GIB = 1024 ** 3;
+/** Without new numbers a forecast holds for this long: it comes from the last 14 days. */
+const KEEP_MS = 6 * 3600_000;
 
 /** Where the grid of `current` starts (epoch s). */
 let startedAt = 0;
 let failing: string[] = [];
 /** The queries that got no answer in the last round. */
 export const trendsFailed = (): string[] => failing;
+
+/** Grows with each Prometheus. */
+let generation = 0;
+/** Another Prometheus: nothing of the one before is kept, not even what is still being answered. */
+export function forgetTrends(): void {
+  generation++;
+  current = { at: 0, stepS: STEP_S, hosts: {} };
+  startedAt = 0;
+  failing = [];
+}
 
 let current: Trends = { at: 0, stepS: STEP_S, hosts: {} };
 export const trends = (): Trends => current;
@@ -57,6 +69,7 @@ export async function refreshTrends(): Promise<void> {
   const failed: string[] = [];
   /** null when it fails: the others go on, and what needs it keeps what it had. */
   const told = <T>(name: string, asked: Promise<T>): Promise<T | null> => asked.catch(() => (failed.push(`24 h ${name}`), null));
+  const mine = generation;
   const range = (name: string, expr: string) => told(name, queryRange(expr, start, end, STEP_S));
   const [cpu, winCpu, mem, winMem, disk, diskByMount, winDisk, free, slope, winFree, winSlope] = await Promise.all([
     range("cpu", QUERIES.cpu),
@@ -71,6 +84,8 @@ export async function refreshTrends(): Promise<void> {
     told("winFree", query(`windows_logical_disk_free_bytes{${WIN_FS}}`)),
     told("winSlope", query(`deriv(windows_logical_disk_free_bytes{${WIN_FS}}[14d:1h])`)),
   ]);
+  if (mine !== generation) return;
+  const now = Date.now();
   const steps = (start - startedAt) / STEP_S;
   const hosts: Trends["hosts"] = {};
   for (const h of settings().hosts) {
@@ -92,15 +107,17 @@ export async function refreshTrends(): Promise<void> {
         mount: s.metric[label] ?? "?",
         free: Number(s.value[1]),
         slope: Number(slopes?.find((x) => x.metric.job === job && x.metric[label] === s.metric[label])?.value[1] ?? NaN),
-      }));
+      }))
+      .filter((s) => Number.isFinite(s.free) && Number.isFinite(s.slope));
+    const kept = old && now - (old.forecastAt ?? 0) < KEEP_MS ? old : null;
     hosts[h.id] = {
       cpu: series("cpu", win ? winCpu : cpu),
       mem: series("mem", win ? winMem : mem),
       disk: win ? series("disk", winDisk) : h.diskMount ? series("disk", diskByMount, { mountpoint: h.diskMount }) : series("disk", disk),
-      forecast: left && slopes ? soonestFull(fs) : (old?.forecast ?? null),
+      ...(fs.length ? { forecast: soonestFull(fs), forecastAt: now } : { forecast: kept?.forecast ?? null, forecastAt: kept?.forecastAt ?? null }),
     };
   }
-  current = { at: Date.now(), stepS: STEP_S, hosts };
+  current = { at: now, stepS: STEP_S, hosts };
   startedAt = start;
   failing = failed;
 }

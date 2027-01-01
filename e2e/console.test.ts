@@ -647,6 +647,14 @@ test("nothing is cut off sideways, with the card and without it, down to a small
   assert.deepEqual(wide, []);
 });
 
+test("a disk with no data is not a steady one, and an old forecast says from when it is", async () => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await run("machines");
+  const notes = (id: string) => page.locator(`.cx-list [data-key="h:${id}"]`);
+  await notes("alpha").filter({ hasText: /disk full in ~9 days \(\/\) · data from 3h ago/ }).waitFor();
+  await notes("beta").filter({ hasText: "no data to tell whether it fills up" }).waitFor();
+});
+
 test("a pull request is merged with a passkey for the commit on screen", async () => {
   const asked: { url: string; body: { pull: unknown; for?: string; proof?: unknown } }[] = [];
   let answer: [number, object] = [502, { error: "gh: refusing to allow it without `workflow` scope" }];

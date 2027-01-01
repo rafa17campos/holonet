@@ -15,7 +15,7 @@ import { countPresence, presenceOf, readPresence, writePresence } from "./presen
 import type { PresenceBook } from "./presence.ts";
 import { settings } from "./settings.ts";
 import { collectHealth, forgetHealth, healthFailed, loadHealth } from "./health.ts";
-import { trendsFailed } from "./trends.ts";
+import { forgetTrends, trendsFailed } from "./trends.ts";
 import { githubOn, openPulls, withPrStates } from "./github.ts";
 import { noteImages } from "./images.ts";
 import { dropSpent, snooze, snoozes, withSnoozes } from "./snooze.ts";
@@ -267,10 +267,11 @@ export async function refreshInfra(): Promise<void> {
 export function restoreHealth(): void {
   health = loadHealth();
 }
-/** For another Prometheus. */
-export function restartHealth(): void {
+/** For another Prometheus: the health and the last 24 h of the one before go. */
+export function restartPrometheus(): void {
   health = [];
   forgetHealth();
+  forgetTrends();
 }
 export async function refreshHealth(): Promise<void> {
   health = await collectHealth(health);

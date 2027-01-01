@@ -106,7 +106,7 @@ export const full = (): HoloState => ({
 
 // --- a server that says only that ----------------------------------------------------------
 
-const trends: Trends = { at: now, stepS: 3600, hosts: { alpha: { cpu: [0.1, 0.9, 0.3], mem: [0.2, 0.2, 0.2], disk: [0.3, 0.3, 0.3], forecast: { mount: "/", days: 9, gibPerDay: 2 } } } };
+const trends: Trends = { at: now, stepS: 3600, hosts: { alpha: { cpu: [0.1, 0.9, 0.3], mem: [0.2, 0.2, 0.2], disk: [0.3, 0.3, 0.3], forecast: { mount: "/", days: 9, gibPerDay: 2 }, forecastAt: now - 3 * HOUR }, beta: { cpu: [0.1, 0.1, 0.1], mem: [0.2, 0.2, 0.2], disk: [null, null, null], forecast: null, forecastAt: null } } };
 export const finding = { id: "CVE-2099-0001", pkg: "libacme", installed: "1.0", fixed: "1.1", severity: "CRITICAL", title: "A made-up flaw" };
 const details: VulnDetails = { host: "alpha", container: "web", tag: "1.0", scannedAt: new Date(now - 3 * DAY).toISOString(), findings: [finding], assessed: [], canMark: true };
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp", ".json": "application/json" };

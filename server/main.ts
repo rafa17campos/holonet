@@ -11,7 +11,7 @@ import { makePatch, stableKey } from "./patch.ts";
 import { applyHook, loadHookSessions } from "./sessions.ts";
 import { loadSettings, movesToken, saveSettings, settings, validateSettings } from "./settings.ts";
 import { notify } from "./telegram.ts";
-import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, viaGithub, refreshLan, refreshPlans, refreshRoutes, refreshSessions, restartHealth, restoreHealth, snapshot, snoozeNow } from "./state.ts";
+import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, viaGithub, refreshLan, refreshPlans, refreshRoutes, refreshSessions, restartPrometheus, restoreHealth, snapshot, snoozeNow } from "./state.ts";
 import { refreshPrs, refreshPulls } from "./github.ts";
 import { closeJob, jobs, launch, resumeJobs, settleJobs } from "./jobs.ts";
 import { mergePull, mergeState, resumeMerges, settleMerges } from "./merge.ts";
@@ -284,7 +284,7 @@ async function handleSettings(req: IncomingMessage, res: ServerResponse): Promis
   // refresh what depends on what changed, then tell every open page
   const changed = (k: keyof typeof before) => JSON.stringify(before[k]) !== JSON.stringify(result.settings[k]);
   const jobs: Promise<void>[] = [];
-  if (changed("prometheusUrl")) restartHealth();
+  if (changed("prometheusUrl")) restartPrometheus();
   if (changed("hosts") || changed("prometheusUrl") || changed("grafanaUrl") || changed("extraUnits") || changed("factions")) jobs.push(refreshInfra(), refreshHealth(), refreshTrends());
   if (changed("routes")) jobs.push(refreshRoutes());
   if (changed("localHost")) refreshSessions();

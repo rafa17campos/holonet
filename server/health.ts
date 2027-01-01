@@ -173,8 +173,11 @@ export function loadHealth(): HealthItem[] {
   return rows.map((r) => JSON.parse(r.item) as HealthItem);
 }
 
+/** Grows with each Prometheus: what was asked to the one before is not for this one. */
+let generation = 0;
 /** Another Prometheus: what the one before had is not missing. */
 export function forgetHealth(): void {
+  generation++;
   seen.clear();
   failing = [];
   db().exec("DELETE FROM health");
@@ -187,9 +190,9 @@ const renewed = (i: HealthItem, fresh: HealthItem[]) => i.cert !== undefined && 
 function missing(prev: HealthItem[], fresh: HealthItem[], unwatched: Set<string>, now: number): HealthItem[] {
   const there = new Set(fresh.map((i) => i.id));
   return prev
-    .filter((i) => !there.has(i.id) && !unwatched.has(i.id) && !renewed(i, fresh) && now - (seen.get(i.id) ?? now) < FORGET_MS)
+    .filter((i) => !there.has(i.id) && !unwatched.has(i.id) && !renewed(i, fresh) && now - (seen.get(i.id) ?? -Infinity) < FORGET_MS)
     .map((i) => {
-      const at = seen.get(i.id) ?? now;
+      const at = seen.get(i.id)!;
       return now - at < PATIENCE_MS ? i : { ...i, level: i.level === "ok" ? "warn" : i.level, goneSince: at };
     });
 }
@@ -213,7 +216,10 @@ export async function collectHealth(prev: HealthItem[], now = Date.now()): Promi
     return [];
   }
   const names = Object.keys(QUERIES) as (keyof typeof QUERIES)[];
+  const mine = generation;
   const settled = await Promise.allSettled(names.map((n) => query(QUERIES[n])));
+  // Prometheus changed meanwhile: these answers are of no use, what is known of the new one is
+  if (mine !== generation) return loadHealth();
   const samples: HealthSamples = {};
   const failed = new Set<string>();
   settled.forEach((res, i) => {

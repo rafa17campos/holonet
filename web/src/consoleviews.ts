@@ -8,7 +8,7 @@ import { quotaLevel, quotaPace } from "../../shared/quotas.ts";
 import type { Alert, Container, HoloState, HostState, LanDevice, Quota, QuotaLimit, Session, Snoozed } from "../../shared/types.ts";
 import { esc } from "./editor.ts";
 import { eventGroup, eventKey, eventPick, foldEvents } from "./eventlog.ts";
-import { DISK_SOON_DAYS, fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
+import { DISK_SOON_DAYS, fillingUp, forecastNote, healthKind, healthText, staleText, tunnelText } from "./health.ts";
 import { ago, count, duration, fixShort, fixText, getLang, t, tEvent, tFaction, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind, worstText } from "./i18n.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
@@ -233,7 +233,9 @@ function containerRow(x: Container, down: Set<string>, stale: boolean): Row {
 }
 
 function hostNotes(st: HoloState, x: HostState): string {
-  const forecast = trendOf(x.id)?.forecast;
+  const trend = trendOf(x.id);
+  const forecast = trend?.forecast;
+  const note = trend ? forecastNote(trend) : "";
   const alerts = x.alerts.filter(firing).filter((a) => a.level !== "info");
   const cves = x.containers.filter(fixUrgent).length;
   const ups = x.containers.filter((k) => k.update).length;
@@ -244,7 +246,7 @@ function hostNotes(st: HoloState, x: HostState): string {
     staleText(x) ? tone("warn", staleText(x)!) : "",
     tunnelText(x) ? tone("warn", tunnelText(x)!) : "",
     ...ailing.map((i) => tone(i.level === "bad" ? "bad" : "warn", `${healthKind(i)}: ${healthText(i)}`)),
-    forecast ? tone(forecast.days < DISK_SOON_DAYS ? "warn" : "", `${t("diskSoon").replace("{d}", String(forecast.days))} (${forecast.mount})`) : "",
+    forecast ? tone(forecast.days < DISK_SOON_DAYS ? "warn" : "", `${t("diskSoon").replace("{d}", String(forecast.days))} (${forecast.mount})${note ? ` · ${note}` : ""}`) : trend?.forecastAt === null ? dim(note) : "",
     ups ? tone("upd", `▲ ${ups}`) : "",
     x.gpu ? esc(`GPU ${x.gpu.load === null ? "—" : `${Math.round(x.gpu.load * 100)}%`}${x.gpu.tempC !== null ? ` ${x.gpu.tempC} °C` : ""}`) : "",
     x.tunnelConnections !== null ? tone(x.tunnelConnections ? "" : "bad", `${t("tunnel")} ×${x.tunnelConnections}`) : "",

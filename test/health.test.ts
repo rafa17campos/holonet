@@ -9,10 +9,10 @@ import { test } from "node:test";
 process.env.HOLONET_DATA_DIR = mkdtempSync(join(tmpdir(), "holonet-health-"));
 const { FORGET_MS, collectHealth, healthFailed, loadHealth } = await import("../server/health.ts");
 const { saveSettings, settings } = await import("../server/settings.ts");
-const { refreshHealth, refreshInfra, snapshot } = await import("../server/state.ts");
+const { refreshHealth, refreshInfra, restartPrometheus, snapshot } = await import("../server/state.ts");
 const { refreshTrends, slide, trends, trendsFailed } = await import("../server/trends.ts");
 Object.assign(globalThis, { localStorage: { getItem: () => "en", setItem: () => undefined } });
-const { healthText } = await import("../web/src/health.ts");
+const { forecastNote, healthText } = await import("../web/src/health.ts");
 
 const MIN = 60_000;
 const DAY = 86400_000;
@@ -113,4 +113,60 @@ test("the last 24 hours: one query that fails does not stop the others", async (
   await refreshTrends();
   assert.deepEqual(trendsFailed(), []);
   assert.deepEqual([slide([1, 2, 3], 1), slide([1, 2, 3], 9), slide([1, 2, 3], 0)], [[2, 3, null], [null, null, null], [1, 2, 3]]);
+});
+
+test("without new numbers the last 24 hours move on and the forecast ages until it is no more", async (ctx) => {
+  ctx.mock.method(globalThis, "fetch", answers);
+  const start = Math.ceil(Date.now() / 900_000) * 900_000 + 60_000;
+  ctx.mock.timers.enable({ apis: ["Date"], now: start });
+  restartPrometheus();
+  const { QUERIES } = await import("../server/infra.ts");
+  const gib = 1024 ** 3;
+  const size = (v: number) => [sample({ job: "node", mountpoint: "/" }, v)];
+  world.has = { [QUERIES.cpu]: [{ ...sample({ job: "node" }, 0.1), values: [[Math.floor(start / 900_000) * 900, "0.1"]] }], "deriv(node_filesystem": size(0), node_filesystem_avail_bytes: size(10 * gib) };
+  await refreshTrends();
+  const mine = () => trends().hosts.server1;
+  assert.deepEqual([mine().cpu.at(-1), mine().forecast, forecastNote(mine())], [0.1, null, ""], "steady, and known to be");
+
+  world.broken = [QUERIES.cpu];
+  world.has = {};
+  ctx.mock.timers.tick(30 * 60_000 + 1000);
+  await refreshTrends();
+  assert.deepEqual(mine().cpu.slice(-3), [0.1, null, null], "two steps to the left");
+  assert.match(forecastNote(mine()), /^data from /, "its disk is not in Prometheus any more");
+  ctx.mock.timers.tick(15 * 60_000);
+  await refreshTrends();
+  assert.deepEqual(mine().cpu.slice(-4), [0.1, null, null, null], "one more, not three");
+  ctx.mock.timers.tick(6 * 3600_000);
+  await refreshTrends();
+  assert.deepEqual([mine().forecastAt, forecastNote(mine())], [null, "Disk: no data to tell whether it fills up"]);
+  world.broken = [];
+});
+
+test("what an older Prometheus was still answering is not for the new one", async (ctx) => {
+  const { QUERIES } = await import("../server/infra.ts");
+  world.has = { restic_backup_last_success_timestamp_seconds: [sample({ host: "old" }, Date.now() / 1000)], [QUERIES.cpu]: [{ ...sample({ job: "node" }, 0.9), values: [[Math.floor(Date.now() / 900_000) * 900, "0.9"]] }] };
+  let open!: () => void;
+  const held = new Promise<void>((r) => (open = r));
+  const fetched = ctx.mock.method(globalThis, "fetch", async (url: string | URL) => {
+    const answer = await answers(url);
+    await held;
+    return answer;
+  });
+  restartPrometheus();
+  const rounds = [refreshHealth(), refreshTrends()];
+  await new Promise((r) => setTimeout(r, 10));
+  restartPrometheus();
+  fetched.mock.mockImplementation(answers);
+  world.has = { restic_backup_last_success_timestamp_seconds: [sample({ host: "new" }, Date.now() / 1000)] };
+  await Promise.all([refreshHealth(), refreshTrends()]);
+  const known = () => [snapshot().health.map((i) => i.subject), loadHealth().map((i) => i.subject), trends().hosts.server1.cpu.at(-1)];
+  assert.deepEqual(known(), [["new"], ["new"], null]);
+  open();
+  await Promise.all(rounds);
+  assert.deepEqual(known(), [["new"], ["new"], null]);
+  // and a row nobody has seen is not taken for one seen now
+  world.has = {};
+  const ghost = { id: "backup:ghost", kind: "backup", host: null, subject: "ghost", level: "ok", at: 1 } as const;
+  assert.deepEqual((await collectHealth([ghost])).map((i) => i.subject), []);
 });
