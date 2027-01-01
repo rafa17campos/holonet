@@ -66,6 +66,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      contents: read # where main is
       packages: write
     env:
       IMAGE: ghcr.io/${{ github.repository }}
@@ -75,16 +76,29 @@ jobs:
           name: image
       - run: zstd -dc holonet.tar.zst | docker load
       - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Push it by commit, then move main to it
+      - name: Push it by commit
         run: |
-          for tag in "sha-${GITHUB_SHA::7}" main; do
-            docker tag holonet:ci "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
-          done
+          docker tag holonet:ci "$IMAGE:sha-${GITHUB_SHA::7}"
+          docker push "$IMAGE:sha-${GITHUB_SHA::7}"
       - name: It is one version of the package
-        run: docker manifest inspect "$IMAGE:main" | jq -e 'has("manifests") | not'
+        run: docker manifest inspect "$IMAGE:sha-${GITHUB_SHA::7}" | jq -e 'has("manifests") | not'
+      # running an old commit again must not take the installs back to it
+      - name: Move main to it, if it is still the last commit
+        id: main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main is at $head now: only the image of this commit was published"
+            exit 0
+          fi
+          docker tag holonet:ci "$IMAGE:main"
+          docker push "$IMAGE:main"
+          echo "moved=yes" >> "$GITHUB_OUTPUT"
       # enough to go back a few changes; older ones can be built again from their commit
       - name: Keep the last five
+        if: steps.main.outputs.moved == 'yes'
         uses: actions/delete-package-versions@e5bc658cc4c965c472efe991f8beea3981499c55 # v5.0.0
         with:
           package-name: ${{ github.event.repository.name }}
