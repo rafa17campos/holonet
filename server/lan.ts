@@ -435,11 +435,14 @@ export const clean = (s: string | null | undefined, n = 80) => {
   return t ? t.slice(0, n) : null;
 };
 
+/** Stops at the next "<", so that a page full of unfinished titles takes no longer than any other. */
+export const titleOf = (html: string) => clean(html.match(/<title[^<>]*>([^<]*)<\/title>/i)?.[1]?.replace(/&amp;/g, "&"));
+
 async function webInfo(ip: string, port: number): Promise<LanPort["web"]> {
   const scheme = TLS_PORTS.has(port) ? "https" : "http";
   try {
     const r = await httpGet(`${scheme}://${ip}:${port}/`, 2500);
-    const title = clean(r.body.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.replace(/&amp;/g, "&"));
+    const title = titleOf(r.body);
     const server = clean(String(r.headers.server ?? "")) ;
     const location = clean(String(r.headers.location ?? ""), 120);
     return { status: r.status, title, server, redirect: location, cert: r.cert };
