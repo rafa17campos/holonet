@@ -84,13 +84,15 @@ jobs:
           docker push "$IMAGE:sha-${GITHUB_SHA::7}"
       - name: It is one version of the package
         run: docker manifest inspect "$IMAGE:sha-${GITHUB_SHA::7}" | jq -e 'has("manifests") | not'
-      # Running an old commit again must not take the installs back to it. Compared with what main
-      # was built from, not with the last commit: that one may never publish ([skip ci], a failure).
-      - name: Move main to it, if it is ahead
+      # Running an old commit again must not take the installs back to it. Ahead of what main was
+      # built from, it moves; otherwise (main was taken back, its history was written again, nobody
+      # knows what it was built from) only the last commit of main does.
+      - name: Move main to it
         id: main
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          last=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           built=
           if out=$(docker pull -q "$IMAGE:main" 2>&1); then
             built=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE:main")
@@ -98,16 +100,13 @@ jobs:
             echo "::error::could not read $IMAGE:main: $out"
             exit 1
           fi
-          # the first one, or built from nobody knows what: it moves
-          where=ahead
+          where=unrelated
           if [[ $built =~ ^[0-9a-f]{40}$ ]] && ! where=$(gh api "repos/$GITHUB_REPOSITORY/compare/$built...$GITHUB_SHA" --jq .status 2> why); then
             grep -q 'HTTP 404' why || { cat why >&2; exit 1; }
-            where=ahead
+            where=unrelated
           fi
-          # the history of main was written again: only its last commit
-          if [ "$where" = diverged ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA" ]; then where=ahead; fi
-          if [ "$where" != ahead ] && [ "$where" != identical ]; then
-            said="main was not moved: it is at $built, and this commit is $where. Only sha-${GITHUB_SHA::7} was published."
+          if [ "$where" != ahead ] && [ "$where" != identical ] && [ "$GITHUB_SHA" != "$last" ]; then
+            said="main was not moved: its image was built from ${built:-nobody knows what}, this commit is $where to that, and the last one of main is $last. Only sha-${GITHUB_SHA::7} was published."
             echo "::warning::$said"
             echo "$said" >> "$GITHUB_STEP_SUMMARY"
             exit 0
