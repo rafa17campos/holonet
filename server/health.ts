@@ -1,5 +1,5 @@
 // Things that fail quietly and slowly, read from Prometheus: restic backups,
-// disks (SMART), Tailscale keys and web certificates. Every family is optional:
+// disks (SMART), Tailscale keys, web certificates and pending reboots. Every family is optional:
 // one that is not there (or whose query fails) just has no rows.
 
 import type { HealthItem, HealthKind } from "../shared/types.ts";
@@ -21,6 +21,9 @@ const QUERIES = {
   keys: "tailscale_key_expiry_timestamp_seconds",
   certs: "probe_ssl_earliest_cert_expiry",
   certInfo: "probe_ssl_last_chain_info",
+  reboot: "node_reboot_required",
+  // the last time it was not pending, which dates the one that is
+  rebootClear: "max_over_time(timestamp(node_reboot_required == 0)[30d:10m])",
 } as const;
 export type HealthSamples = Partial<Record<keyof typeof QUERIES, Sample[]>>;
 
@@ -32,6 +35,7 @@ const NEEDS: Record<HealthKind, (keyof typeof QUERIES)[]> = {
   disk: ["smart", "smartAvailable", "smartAttrs"],
   key: ["keys"],
   cert: ["certs", "certInfo"],
+  reboot: ["reboot"], // without rebootClear it only loses its date
 };
 
 const value = (s: Sample) => Number(s.value[1]);
@@ -129,6 +133,14 @@ export function buildHealth(r: HealthSamples, hostOf: (labels: Record<string, st
     if (at <= 0) continue; // expiry disabled
     const subject = s.metric.device ?? "?";
     out.push({ id: `key:${subject}`, kind: "key", host: hostOf({ host: subject.toLowerCase() }), subject, level: byExpiry(at, now, 14 * DAY, 3 * DAY), at });
+  }
+  for (const s of r.reboot ?? []) {
+    const pending = value(s) !== 0;
+    const clear = pending ? find(r.rebootClear, s.metric, ["instance", "job"]) : undefined;
+    const host = hostOf(s.metric);
+    const subject = host ?? s.metric.instance?.replace(/:\d+$/, "") ?? "?";
+    // worth doing, never an outage: amber however long it waits
+    out.push({ id: `reboot:${s.metric.instance ?? subject}`, kind: "reboot", host, subject, level: pending ? "warn" : "ok", at: clear ? value(clear) * 1000 : null });
   }
   out.push(...certItems(r.certs ?? [], r.certInfo ?? [], now));
   return out.sort((a, b) => RANK[a.level] - RANK[b.level] || a.id.localeCompare(b.id));

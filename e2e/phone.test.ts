@@ -182,7 +182,7 @@ test("the search finds what has no card too, and takes to its row", async () => 
     ["app-tidy", "tidy up", "Worktrees", '.pk-row.found[data-key="wt:/work/app-tidy"]'],
     ["alert disk", "Alert disk", "Alerts", '.pk-row.found[data-key="alert:disk"]'],
     ["later", "Alert later", "Alerts", '.pk-row.found[data-key="put:alert:later"]'],
-    ["example.com cert", "*.example.com", "Backups and expiries", '.pk-row.found[data-key="health:c1"]'],
+    ["example.com cert", "*.example.com", "Maintenance", '.pk-row.found[data-key="health:c1"]'],
     ["401", "GitHub", "Sources", '.pk-row.found[data-key="src:github"]'],
     ["codex", "Codex", "Quota used", '.pk-row.found[data-key="q:codex"]'],
     ["gamma", "gamma", "", ".pk-hero"],

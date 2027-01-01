@@ -159,8 +159,8 @@ export interface HoloEvent {
   id?: string;
 }
 
-/** Slow-moving things that fail quietly: backups, disks, expiring keys and certificates. */
-export type HealthKind = "backup" | "backup_check" | "offsite" | "disk" | "key" | "cert";
+/** Slow-moving things that fail quietly: backups, disks, expiring keys and certificates, pending reboots. */
+export type HealthKind = "backup" | "backup_check" | "offsite" | "disk" | "key" | "cert" | "reboot";
 
 export interface HealthItem {
   id: string;
@@ -169,7 +169,7 @@ export interface HealthItem {
   host: HostId | null;
   subject: string;
   level: "ok" | "warn" | "bad";
-  /** Last success (backups) or expiry (keys, certificates), epoch ms. */
+  /** Last success (backups), expiry (keys, certificates) or last time it was not pending (reboots), epoch ms. */
   at: number | null;
   /** What a disk reports, as counts of bad sectors. */
   disk?: { failing: boolean; reallocated: number; pending: number; years: number | null };

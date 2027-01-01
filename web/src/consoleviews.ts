@@ -36,7 +36,7 @@ export const ALIASES: Record<ViewId, string[]> = {
   sites: ["webs", "rutas", "routes"],
   lan: ["red", "network", "devices", "equipos"],
   log: ["registro", "events", "eventos"],
-  health: ["copias", "backups", "discos", "certs", "salud"],
+  health: ["copias", "backups", "discos", "certs", "caducidades", "expiries", "reinicios", "reboots", "salud"],
   pulls: ["prs", "pr"],
   worktrees: ["wt"],
   quotas: ["cuotas", "fuel", "combustible"],
