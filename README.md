@@ -488,7 +488,7 @@ meanwhile. On phones there is no console: they have their own view.
 | Key | |
 | --- | --- |
 | `j` `k`, arrows, `g` `G`, `Space`, `PgUp` `PgDn` | move the cursor |
-| `1`…`0`, `h` `l` | overview, sessions, containers, machines, alerts, CVEs, updates, sites, home network, log; then maintenance (backups, disks, expiries and reboots), pull requests, worktrees, quotas and sources |
+| `1`…`0`, `h` `l` | overview, AI (quotas and sessions), containers, machines, alerts, CVEs, updates, sites, home network, log; then maintenance (backups, disks, expiries and reboots), pull requests, worktrees and sources |
 | `Enter` | open the card (it follows the cursor); again, go into it |
 | `Esc` | one step back: out of the card, close it, clear the filter, previous view |
 | `/` | filter |

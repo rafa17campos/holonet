@@ -99,6 +99,9 @@ const filter = async (text: string) => {
 };
 const inList = () => page.evaluate(() => document.activeElement?.classList.contains("cx-list") ?? false);
 const view = () => page.locator(".cx-nav [aria-current]").getAttribute("data-view");
+/** The entry of the menu a list is in. */
+const entry = (list: string) => (list === "sessions" || list === "quotas" ? "ai" : list);
+const rowsOf = (list: string) => page.locator(`.cx-list [data-list="${list}"] tbody tr`);
 const said = (text: string | RegExp) => page.locator(".cx-msg.flash", { hasText: text }).waitFor();
 
 test("everything in the state has its row in the console", async () => {
@@ -106,8 +109,9 @@ test("everything in the state has its row in the console", async () => {
     for (const { view: id, keys } of places ? places(fake.state) : []) {
       assert.ok(keys.length, `the made-up state has no ${field} for ${id}`);
       await run(id);
-      assert.equal(await view(), id);
-      const shown = await page.locator(".cx-list [data-i]").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.key));
+      assert.equal(await view(), entry(id));
+      const list = entry(id) === id ? "" : `[data-list="${id}"] `; // one of two: in its own
+      const shown = await page.locator(`.cx-list ${list}[data-i]`).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.key));
       for (const key of keys) assert.ok(shown.includes(key), `${field}: ${key} is not in ${id}: ${shown.join(", ")}`);
     }
   }
@@ -149,8 +153,8 @@ test("the overview says what needs doing, one by one", async () => {
 
 test("moving: rows, ends, views by number and by the sides, and back", async () => {
   await press("2");
-  assert.equal(await view(), "sessions");
-  assert.match(await at().innerText(), /task s1/, "who waits goes first");
+  assert.equal(await view(), "ai");
+  assert.match(await at().innerText(), /task s1/, "the quotas are to be seen; who waits is the first of the sessions");
   await press("j", "ArrowDown");
   assert.match(await at().innerText(), /task s3/);
   await press("G");
@@ -158,7 +162,7 @@ test("moving: rows, ends, views by number and by the sides, and back", async () 
   await press("j");
   assert.match(await at().innerText(), /task s5/, "it does not go round");
   await press("g", "k");
-  assert.match(await at().innerText(), /task s1/);
+  assert.match(await at().innerText(), /Claude\s+5 h/, "one cursor for both lists");
   await press("l");
   assert.equal(await view(), "containers");
   await press("ArrowLeft", "h");
@@ -172,7 +176,154 @@ test("moving: rows, ends, views by number and by the sides, and back", async () 
   assert.match(await at().innerText(), /task s5/);
   await page.reload();
   await page.locator(".cx-list tbody tr").first().waitFor();
-  assert.equal(await view(), "sessions");
+  assert.equal(await view(), "ai");
+});
+
+/** The first row of each of the two lists of the AI tools. */
+const firsts = async () => [await rowsOf("quotas").first().innerText(), await rowsOf("sessions").first().innerText()].join("\n");
+const sorted = () => page.locator("th[aria-sort]").evaluateAll((els) => els.map((e) => `${e.closest("table")!.dataset.list} ${(e as HTMLElement).dataset.sort} ${e.getAttribute("aria-sort")}`));
+
+test("the AI tools: quotas over sessions, each list with its name, its count and its place", async () => {
+  await press("2");
+  assert.deepEqual(await page.locator(".cx-part h3").allInnerTexts().then((x) => x.map((s) => s.toLowerCase().replace(/\s+/g, " "))), ["quota used 3", "sessions 1/5"]);
+  assert.match(await page.locator('.cx-nav [data-view="ai"]').innerText(), /AI\s*2$/, "who waits and what runs out");
+  assert.equal(await page.locator('.cx-nav [data-view="ai"] b').getAttribute("class"), "cx-gold");
+  for (const list of ["quotas", "sessions"]) {
+    const names = await page.locator(`[data-list="${list}"] [role=rowgroup]`).evaluateAll((els) => els.map((e) => document.getElementById(e.getAttribute("aria-labelledby")!)?.textContent));
+    assert.deepEqual(names, list === "quotas" ? ["Quota used", "Quota used"] : ["Sessions", "Sessions"]);
+  }
+  await run("quotas");
+  assert.match(await at().innerText(), /Claude\s+5 h/);
+  await press("Enter");
+  for (const what of ["5 h", "92%"]) await card().getByText(what).first().waitFor();
+  await press("Escape", "j", "3", "2");
+  assert.match(await at().innerText(), /Claude\s+week/, "the place is kept");
+  // the entry itself is for the sessions, the first time and the next ones
+  for (let i = 0; i < 2; i++) {
+    await run("ai");
+    assert.match(await at().innerText(), /task s1/);
+  }
+  await run("a");
+  assert.equal(await view(), "alerts", "one letter is still for them");
+  // with two tools to choose from, the list says which
+  push((st) => void (st.quotas[1] = { ...st.quotas[0], tool: "codex", limits: [{ scope: null, hours: 168, left: 0.9, resetsAt: now + 86400_000 }] }));
+  await press("2");
+  await page.locator(".cx-part h3", { hasText: "⛽" }).waitFor();
+  assert.match(await page.locator('[data-part="quotas"] h3').innerText(), /Codex/);
+  // from when each had its own entry
+  await page.evaluate(() => localStorage.setItem("holonet.console", JSON.stringify({ view: "quotas" })));
+  await page.reload();
+  await page.locator('.cx-nav [data-view="ai"][aria-current]').waitFor();
+});
+
+test("the AI tools: each list is sorted on its own", async () => {
+  await press("2");
+  assert.match(await firsts(), /92%[\s\S]*task s1/);
+  await run("sort used");
+  assert.match(await firsts(), /40%[\s\S]*task s1/, "the list that has the column");
+  assert.match(await at().innerText(), /task s1/, "the cursor stays");
+  await press("S");
+  assert.deepEqual(await sorted(), ["quotas used descending"], "the other way round, the last one sorted");
+  await press("S", "s");
+  assert.deepEqual(await sorted(), ["quotas used ascending", "sessions state ascending"]);
+  await press("s", "S");
+  assert.deepEqual(await sorted(), ["quotas used ascending", "sessions name descending"]);
+  assert.match(await firsts(), /40%[\s\S]*task s5/);
+  await page.locator('[data-list="sessions"] th[data-sort=name]').click();
+  assert.match(await firsts(), /40%[\s\S]*task s1/, "back to its own order, and only the one clicked");
+  assert.deepEqual(await sorted(), ["quotas used ascending"]);
+});
+
+test("the AI tools: the filter is for both, and taking it away leaves the cursor on its row", async () => {
+  await press("2", "j", "/");
+  await press("Escape");
+  assert.match(await at().innerText(), /task s2/, "nothing was typed");
+  await filter("s3");
+  await press("Escape");
+  assert.match(await at().innerText(), /task s3/);
+  await filter("s4");
+  await page.locator("[data-clear]").click();
+  assert.match(await at().innerText(), /task s4/);
+  await filter("no such thing");
+  await press("Escape");
+  assert.match(await at().innerText(), /task s1/, "without a row, where it starts");
+  // both have a 5: the list one is in goes first
+  await filter("5");
+  assert.ok(await rowsOf("quotas").count());
+  assert.match(await at().innerText(), /task s2/);
+  // with a card open, it is not changed for that of another row
+  await press("Enter");
+  await card().locator("h2", { hasText: "task s2" }).waitFor();
+  await press("/", "Escape");
+  await page.waitForTimeout(200); // the card follows the cursor a moment later
+  assert.match(await card().locator("h2").first().innerText(), /task s2/);
+  assert.match(await at().innerText(), /task s2/);
+  await press("Escape");
+  // what is asked of a column leaves out the list without it
+  await filter("-state:ended");
+  assert.deepEqual([await rowsOf("quotas").count(), await rowsOf("sessions").count()], [0, 4]);
+  await filter("used>50");
+  assert.deepEqual([await rowsOf("quotas").count(), await rowsOf("sessions").count()], [1, 0]);
+  await press("Escape", "/");
+  const offered = (await page.locator(".cx-suggest li b").allInnerTexts()).map((x) => x.trim());
+  for (const column of ["order:", "read:", "used:"]) assert.ok(offered.includes(column), `${column} is not offered`);
+});
+
+test("the AI tools: a list with nothing says so, and is waited for", async () => {
+  const titles = () => page.locator(".cx-part h3").count();
+  const sessions = fake.state.sessions;
+  push((st) => void (st.sessions = []));
+  await page.locator(".cx-box.b-sessions").waitFor({ state: "detached" });
+  await press("2");
+  await page.locator('[data-part="sessions"] .cx-none').waitFor();
+  assert.match(await at().innerText(), /Claude/);
+  push((st) => void (st.sessions = sessions));
+  await page.locator('.cx-list [aria-selected="true"]', { hasText: "task s1" }).waitFor();
+  // not once the cursor has been moved
+  push((st) => void (st.sessions = []));
+  await page.locator(".cx-none").waitFor();
+  await press("g");
+  push((st) => void (st.sessions = sessions));
+  await rowsOf("sessions").first().waitFor();
+  assert.match(await at().innerText(), /Claude/);
+  // no quotas: said when they are set up, and when they are asked for by their name
+  push((st) => void ((st.quotas = []), (st.sources.quotas.off = false)));
+  await page.locator('[data-part="quotas"] .cx-none').waitFor();
+  push((st) => void (st.sources.quotas.off = true));
+  await page.waitForFunction(() => !document.querySelector(".cx-part"));
+  assert.equal(await titles(), 0);
+  await run("quotas");
+  await said("Quota used: not set up");
+  assert.equal(await view(), "ai");
+});
+
+test("the AI tools: in a small window, the list asked for is in sight with its title", async () => {
+  push((st) => {
+    for (let i = 10; i < 40; i++) st.sessions.push(session(`s${i}`, "idle"));
+  });
+  await page.setViewportSize({ width: 1600, height: 420 });
+  const inSight = (sel: string) => page.locator(sel).first().evaluate((el) => {
+    const [a, b] = [el.getBoundingClientRect(), document.querySelector(".cx-list")!.getBoundingClientRect()];
+    return a.top >= b.top - 1 && a.bottom <= b.bottom + 1;
+  });
+  await run("sessions");
+  assert.ok(await inSight('[data-part="sessions"] h3'));
+  assert.ok(await inSight('[data-list="sessions"] tbody tr:nth-child(3)'), "more than the first one");
+  await press("G");
+  assert.equal(await inSight('[data-part="sessions"] h3'), false);
+  await press("g");
+  assert.ok(await inSight('[data-part="quotas"] h3'));
+  await press("j", "j", "j", "j", "G");
+  for (let i = 0; i < 34; i++) await press("k");
+  assert.match(await at().innerText(), /task s1/);
+  assert.ok(await inSight('[data-part="sessions"] h3'), "also on the way up");
+  // sorting the other list does not go back to the cursor
+  await press("g");
+  await page.locator(".cx-list").evaluate((el) => (el.scrollTop = 200));
+  // not with click(), which may scroll by itself
+  await page.locator('[data-list="sessions"] th[data-sort=name]').dispatchEvent("click");
+  assert.deepEqual(await sorted(), ["sessions name ascending"]);
+  assert.equal(await page.locator(".cx-list").evaluate((el) => el.scrollTop), 200);
 });
 
 test("filtering: words, columns, figures, and Esc to take it away", async () => {
@@ -198,7 +349,7 @@ test("filtering: words, columns, figures, and Esc to take it away", async () => 
   await filter("no such thing");
   await page.locator(".cx-empty", { hasText: "Esc" }).waitFor();
   await press("Escape");
-  assert.equal(await page.locator(".cx-list tbody tr").count(), 5);
+  assert.equal(await rowsOf("sessions").count(), 5);
   // each view has its own
   await filter("s3");
   await press("3");
@@ -453,10 +604,11 @@ test("the header leads to the console, and its dialogs open and close from the k
   };
   await go("1 stopped", "containers");
   await go("with a CVE", "cves");
-  await go("92% used", "quotas");
+  await go("92% used", "ai");
+  assert.match(await at().innerText(), /Claude\s+5 h/);
   await go("5.9 GB", "worktrees");
   await go("GitHub", "sources");
-  await go("needs you: task s1", "sessions");
+  await go("needs you: task s1", "ai");
   await card().locator("h2", { hasText: "task s1" }).waitFor();
   await press("Escape", "?");
   const help = page.locator(".cx-help-card");
@@ -470,7 +622,7 @@ test("the header leads to the console, and its dialogs open and close from the k
   await press("Escape");
   await page.locator(".settings-dlg").waitFor({ state: "hidden" });
   await run("lang");
-  await page.locator(".cx-head h2", { hasText: "Sesiones" }).waitFor();
+  await page.locator(".cx-head h2", { hasText: "IA" }).waitFor();
   await run("contenedores db");
   assert.equal(await view(), "containers");
   await run("mapa");
@@ -485,7 +637,7 @@ test("nothing is cut off sideways, with the card and without it, down to a small
     for (const id of ["home", "sessions", "containers", "machines", "alerts", "cves", "updates", "sites", "lan", "log", "health", "pulls", "worktrees", "quotas", "sources"]) {
       await run(id);
       for (const open of [false, true]) {
-        if (open) await press("G", "Enter");
+        if (open) await press(...(id === "quotas" ? [] : ["G"]), "Enter"); // the last one there is a session
         const over = await page.locator(".cx-list").evaluate((el) => el.scrollWidth - el.clientWidth);
         if (over > 0) wide.push(`${id} at ${width}${open ? " with the card" : ""}: ${over} px`);
         if (open && (await card().isVisible())) await press("Escape", "Escape");

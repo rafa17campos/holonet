@@ -519,6 +519,7 @@ const es = {
   // the console
   cxAlert: "alerta",
   cxHome: "Resumen",
+  cxAi: "IA",
   cxCves: "CVE",
   cxSites: "Webs",
   cxHealth: "Mantenimiento",
@@ -1141,6 +1142,7 @@ const en: Dict = {
   // the console
   cxAlert: "alert",
   cxHome: "Overview",
+  cxAi: "AI",
   cxCves: "CVEs",
   cxSites: "Sites",
   cxHealth: "Maintenance",
