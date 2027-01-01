@@ -135,7 +135,11 @@ function url(v: unknown, where: string, allowEmpty: boolean): string {
 }
 const oneOf = <T extends string>(v: unknown, list: readonly T[], where: string): T => (list.includes(v as T) ? (v as T) : fail(`${where}: "${String(v)}" is not one of ${list.join(", ")}`));
 
-/** The ranges of home networks (RFC 1918) and of Tailscale and the carriers' NAT: nobody else's computers. */
+/**
+ * The ranges of home networks (RFC 1918), and 100.64.0.0/10 (RFC 6598), which
+ * Tailscale uses. Carriers share that one among their customers, so outside a
+ * tailnet it can be somebody else's: what it never is, is the open internet.
+ */
 const HOME_RE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
 export const isHomeNet = (cidr: string): boolean => HOME_RE.test(cidr);
 
