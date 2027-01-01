@@ -6,7 +6,7 @@ import type { Container, HoloState, Job, JobTask, VulnFinding } from "../shared/
 import { audit, confirmed, type Who } from "./auth.ts";
 import { CONFIG } from "./config.ts";
 import { db } from "./db.ts";
-import { JobError, NotKnown, ask, launcherReady } from "./launcher.ts";
+import { JobError, OLDER, ask, honoursDeadlines, launcherReady, mayBeDone } from "./launcher.ts";
 import type { Site } from "./passkeys.ts";
 import { snapshot } from "./state.ts";
 import { readTask, taskKey } from "./tasks.ts";
@@ -49,6 +49,17 @@ type Row = Record<string, string | number | null>;
 const GRACE_MS = 60_000;
 /** Nobody has been able to say for this long how something went: it stays unknown. */
 export const GIVE_UP_MS = 3600_000;
+/** Which ones to look for this time: until their settle_at all of them, after it only once a minute. */
+export function pacer() {
+  let last = 0;
+  return <T extends { settle_at?: unknown }>(rows: T[], now: number): T[] => {
+    const slow = Math.abs(now - last) >= 60_000;
+    const late = (r: T) => Number(r.settle_at) < now;
+    const list = rows.filter((r) => r.settle_at !== null && (slow || !late(r)));
+    if (slow && list.some(late)) last = now;
+    return list;
+  };
+}
 
 function toJob(r: Row, sessions = snapshot().sessions): Job {
   const live = r.status === "open" && r.session ? sessions.find((s) => s.source === "registry" && s.id.startsWith(String(r.session))) : undefined;
@@ -80,37 +91,36 @@ export function resumeJobs(): void {
 }
 
 const label = (r: { id: number; kind: string; subject: string }) => `#${r.id}, ${r.kind} ${r.subject}`.trim();
-function isOpen(user: string, r: Parameters<typeof label>[0], session: string): void {
+function isOpen(user: string, r: Parameters<typeof label>[0], session: string, late = false): void {
   db().prepare("UPDATE jobs SET status = 'open', session = ?, error = NULL, settle_at = NULL WHERE id = ?").run(session, r.id);
+  audit(user, "job_opened", { job: r.id, ...(late ? { late } : {}) });
   notify(`Holonet: ${user} opened a Claude session (${label(r)}).`);
 }
-function isNot(user: string, r: Parameters<typeof label>[0], error: string): void {
+function isNot(user: string, r: Parameters<typeof label>[0], error: string, late = false): void {
   db().prepare("UPDATE jobs SET status = 'failed', error = ?, settle_at = NULL WHERE id = ?").run(error, r.id);
+  audit(user, "job_failed", { job: r.id, error, ...(late ? { late } : {}) });
   notify(`Holonet: ${user} tried to open a Claude session (${label(r)}) and it failed: ${error}`);
 }
 
+const due = pacer();
 /** Finds out about the launches nobody said the end of, from the sessions the launcher has opened. */
-export async function settleJobs(): Promise<void> {
-  const rows = db().prepare("SELECT * FROM jobs WHERE status = 'starting' AND settle_at IS NOT NULL").all() as Row[];
+export async function settleJobs(now = Date.now()): Promise<void> {
+  const rows = due(db().prepare("SELECT * FROM jobs WHERE status = 'starting'").all() as Row[], now);
   if (!rows.length) return;
-  // before asking: what opens while it answers is for the next time
-  const now = Date.now();
   const list = await ask("/sessions").then((r) => r.sessions as { id: string; job: number; at: number | null }[], () => null);
   for (const r of rows) {
     const user = String(r.user);
     const job = { id: Number(r.id), kind: String(r.kind), subject: String(r.subject) };
     // the numbers start again with a new database: an older session is not this one
     const found = list?.find((s) => s.job === job.id && (s.at ?? now) >= Number(r.at) - 5000);
-    if (found) {
-      isOpen(user, job, found.id);
-      audit(user, "job_opened", { job: job.id, late: true });
-    } else if (list && now > Number(r.settle_at)) {
-      isNot(user, job, "it took too long and no session was opened");
-      audit(user, "job_failed", { job: job.id, late: true });
-    } else if (now > Number(r.settle_at) + GIVE_UP_MS) {
-      db().prepare("UPDATE jobs SET status = 'failed', error = 'the launcher did not say' WHERE id = ?").run(job.id);
-      audit(user, "job_unknown", { job: job.id });
-      notify(`Holonet: nobody could say whether the Claude session ${user} asked for (${label(job)}) was opened.`);
+    if (found) isOpen(user, job, found.id, true);
+    else if (list && now > Number(r.settle_at)) isNot(user, job, "it took too long and no session was opened", true);
+    else if (now > Number(r.settle_at) + GIVE_UP_MS) {
+      const error = String(r.error ?? "the launcher did not say");
+      // failed, but with its settle_at: that is how it is told from one that is known to have failed
+      db().prepare("UPDATE jobs SET status = 'failed', error = ? WHERE id = ?").run(error, job.id);
+      audit(user, "job_unknown", { job: job.id, error });
+      notify(`Holonet: nobody could say whether the Claude session ${user} asked for (${label(job)}) was opened: ${error}`);
     }
   }
 }
@@ -120,6 +130,7 @@ export async function launch(who: Who, body: Record<string, unknown>, site: Site
   if (!task) throw new JobError(400, "unknown task");
   if (!confirmed(who, `launch:${taskKey(task)}`, body.proof, site)) throw new JobError(403, "not confirmed");
   if (!launcherReady()) throw new JobError(503, "the launcher is not running");
+  const sure = await honoursDeadlines().catch(() => false);
   const facts = await factsOf(task, snapshot());
   if (!facts) throw new JobError(409, "there is nothing to do about it any more");
   const subject = subjectOf(task);
@@ -130,12 +141,14 @@ export async function launch(who: Who, body: Record<string, unknown>, site: Site
     const { session } = await ask("/launch", { job: id, kind: task.kind, subject: `${task.kind} ${subject}`.trim(), lang: body.lang === "es" ? "es" : "en", facts });
     isOpen(who.user, { id, kind: task.kind, subject }, String(session));
   } catch (err) {
-    const error = (err as Error).message;
-    if (!(err instanceof NotKnown)) {
-      isNot(who.user, { id, kind: task.kind, subject }, error);
+    const said = (err as Error).message;
+    if (!mayBeDone(err, sure)) {
+      isNot(who.user, { id, kind: task.kind, subject }, said);
       throw err;
     }
+    const error = sure ? said : `${said}: ${OLDER}`;
     db().prepare("UPDATE jobs SET error = ?, settle_at = ? WHERE id = ?").run(error, Date.now() + CONFIG.launcherLateMs, id);
+    audit(who.user, "job_checking", { job: id, error });
   }
   return toJob(jobById(id)!);
 }

@@ -15,12 +15,13 @@ process.env.HOLONET_DATA_DIR = dir;
 process.env.HOLONET_GITHUB_TOKEN_FILE = join(dir, "github.token");
 process.env.HOLONET_GRAFANA_TOKEN_FILE = join(dir, "github.token");
 process.env.HOLONET_LAUNCHER_SOCKET = join(dir, "l.sock");
+writeFileSync(join(dir, "telegram"), "TG_BOT_TOKEN=1:t\nTG_CHAT_ID=1\n");
 writeFileSync(join(dir, "github.token"), "x");
 const { CONFIG } = await import("../server/config.ts");
 const { confirmChallenge } = await import("../server/auth.ts");
 const { db } = await import("../server/db.ts");
 const { refreshPulls } = await import("../server/github.ts");
-const { jobs, launch, resumeJobs, settleJobs } = await import("../server/jobs.ts");
+const { jobs, launch, pacer, resumeJobs, settleJobs } = await import("../server/jobs.ts");
 const { mergePull, mergeState, resumeMerges, settleMerges } = await import("../server/merge.ts");
 const { saveSettings, settings } = await import("../server/settings.ts");
 const { refreshInfra, snapshot } = await import("../server/state.ts");
@@ -46,12 +47,14 @@ function confirm(action: Record<string, unknown>) {
 /** null: it never answers. */
 let answer: [number, object] | null = [200, { merged: true, branch: "deleted" }];
 let sessions: object[] | null = [];
+/** One from before it dropped what is asked too late. */
+let older = false;
 const asked: unknown[] = [];
 const launcher = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   if (req.url === "/sessions") return void res.writeHead(sessions ? 200 : 404).end(JSON.stringify(sessions ? { sessions } : { error: "not found" }));
-  const [status, out] = req.method === "GET" ? [200, { owners: ["acme"], deploys: ["acme/app"] }] : (asked.push(JSON.parse(body)), answer ?? []);
+  const [status, out] = req.method === "GET" ? [200, { owners: ["acme"], deploys: ["acme/app"], ...(older ? {} : { deadlines: true }) }] : (asked.push(JSON.parse(body)), answer ?? []);
   if (!status) return;
   res.writeHead(status).end(JSON.stringify(out));
 });
@@ -103,13 +106,21 @@ test("what the launcher says is told and written down, and what is merged does n
 const DEF = { wait: CONFIG.launcherWaitMs, late: CONFIG.launcherLateMs };
 const hurry = (late: number) => Object.assign(CONFIG, { launcherWaitMs: 150, launcherLateMs: late });
 after(() => Object.assign(CONFIG, { launcherWaitMs: DEF.wait, launcherLateMs: DEF.late }));
+/** What GitHub and Telegram are, and what is told to the second. */
+const told: string[] = [];
+const world = { now: {} as object | null, down: false };
+const answers = (number: number) => async (url: string | URL, o: { body: string }) => {
+  if (String(url).includes("telegram")) return told.push(JSON.parse(o.body).text), Response.json({});
+  if (!o.body.includes(`pullRequest(number: ${number})`)) return github([node(number)]);
+  return world.down ? new Response("", { status: 502 }) : Response.json({ data: { repository: { pullRequest: { isInMergeQueue: false, autoMergeRequest: null, ...world.now } } } });
+};
+const HOUR = 3600_000;
 const actions = () => (db().prepare("SELECT action FROM audit ORDER BY id").all() as { action: string }[]).map((r) => r.action);
 
 test("a merge nobody said the end of is looked up on GitHub, and only then written down", async (ctx) => {
-  let now: object = { state: "OPEN", headRefOid: head };
-  let down = false;
-  ctx.mock.method(globalThis, "fetch", async (_: unknown, o: { body: string }) =>
-    !o.body.includes("pullRequest(number: 12)") ? github([node(12)]) : down ? new Response("", { status: 502 }) : Response.json({ data: { repository: { pullRequest: now } } }));
+  Object.assign(world, { now: { state: "OPEN", headRefOid: head }, down: false });
+  ctx.mock.method(globalThis, "fetch", answers(12));
+  CONFIG.telegramFile = join(dir, "telegram");
   const ref = { ...pull, number: 12 };
   const ask = async () => {
     await refreshPulls();
@@ -122,51 +133,96 @@ test("a merge nobody said the end of is looked up on GitHub, and only then writt
   hurry(60_000);
   answer = null;
   const id = await ask();
-  assert.deepEqual(since(), ["merge_unknown"]);
+  assert.deepEqual(since(), ["merge_checking"]);
   await settleMerges();
   assert.equal(mergeState(id)!.state, "checking", "still open, and there is time left");
   await assert.rejects(merge(ref), /not known yet/, "not twice");
-  down = true;
+  world.down = true;
   await settleMerges();
   assert.equal(mergeState(id)!.state, "checking", "GitHub not answering says nothing");
-  down = false;
-  now = { state: "MERGED", headRefOid: head };
+  world.down = false;
+  world.now = { state: "MERGED", headRefOid: head };
   await settleMerges();
   assert.deepEqual(mergeState(id), { state: "merged", branch: "unknown", error: null });
-  assert.deepEqual(since(), ["merge_unknown", "pull_merged"]);
+  assert.deepEqual(since(), ["merge_checking", "pull_merged"]);
+  // whoever asked need not be who did it
+  const { user, detail } = db().prepare("SELECT user, detail FROM audit ORDER BY id DESC LIMIT 1").get() as { user: string | null; detail: string };
+  assert.deepEqual([user, JSON.parse(detail).asked], [null, "alice"]);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(told.at(-1), "Holonet: acme/app #12, which alice asked to merge, is merged into main: Tidy");
   assert.ok(!snapshot().pulls.some((p) => p.number === 12), "off the list");
   await settleMerges();
   assert.equal(since().length, 2, "once");
 });
 
-test("a merge that did not happen in time has failed, and one nobody can say stays unknown", async (ctx) => {
-  let seen = true;
-  ctx.mock.method(globalThis, "fetch", async (_: unknown, o: { body: string }) =>
-    !o.body.includes("pullRequest(number: 13)") ? github([node(13)]) : Response.json({ data: { repository: seen ? { pullRequest: { state: "OPEN", headRefOid: head } } : null } }));
+test("how a merge nobody said the end of ends", async (ctx) => {
+  ctx.mock.method(globalThis, "fetch", answers(14));
   await refreshPulls();
-  const ref = { ...pull, number: 13 };
-  hurry(0);
-  // the launcher itself can say so too
+  const ref = { ...pull, number: 14 };
+  hurry(1000);
   answer = [504, { error: "it may have been merged" }];
-  const one = await merge(ref);
-  assert.ok("checking" in one);
-  await new Promise((r) => setTimeout(r, 5));
-  await settleMerges();
-  assert.equal(mergeState(one.checking)!.state, "failed");
+  const open = { state: "OPEN", headRefOid: head };
+  let at = Date.now();
+  /** Asks for it and looks at it that much later; what became of it, and the last thing written down. */
+  const after = async (now: object | null, ...waits: number[]) => {
+    Object.assign(world, { now, down: now === null });
+    const got = await merge(ref);
+    assert.ok("checking" in got);
+    // as if asked for at `at`, which only goes forward
+    db().prepare("UPDATE merges SET settle_at = ? WHERE id = ?").run(at + 1000, got.checking);
+    for (const ms of waits) await settleMerges(at + ms);
+    at += Math.max(...waits) + 61_000;
+    const { state, error } = mergeState(got.checking)!;
+    if (state === "checking") db().exec("DELETE FROM merges");
+    return [state, error, log().action];
+  };
+  assert.deepEqual(await after({ state: "MERGED", headRefOid: "b".repeat(40) }, 0), ["failed", "it was merged at another commit", "merge_failed"]);
+  assert.deepEqual(await after({ state: "CLOSED", headRefOid: head }, 0), ["failed", "it was closed without merging", "merge_failed"]);
+  assert.deepEqual(await after(open, 2000), ["failed", "it took too long and was not merged", "merge_failed"]);
+  assert.equal((await after(null, 2000))[0], "checking", "GitHub silent just after");
+  assert.deepEqual(await after(null, 2 * HOUR), ["unknown", "GitHub did not say", "merge_unknown"]);
+  // in a queue it is merged when its turn comes, or its checks are done
+  assert.equal((await after({ ...open, isInMergeQueue: true }, 50 * 60_000))[0], "checking");
+  assert.equal((await after({ ...open, autoMergeRequest: {} }, 50 * 60_000))[0], "checking");
+  assert.deepEqual(await after({ ...open, isInMergeQueue: true }, 2 * HOUR), ["unknown", "it is still waiting for its turn on GitHub", "merge_unknown"]);
+  assert.match(told.at(-1)!, /nobody could say whether acme\/app #14, which alice asked to merge, was merged: it is still waiting/);
+
+  // an older launcher may do it at any time, and calls failed what it does not know
+  older = true;
+  answer = [502, { error: "gh was killed" }];
+  assert.deepEqual(await after(open, 0), ["checking", "gh was killed: the launcher is older than holonet: restart it", "merge_checking"]);
+  assert.deepEqual(await after(open, 2000), ["unknown", "gh was killed: the launcher is older than holonet: restart it", "merge_unknown"]);
+  answer = [409, { error: "it has conflicts" }];
+  await assert.rejects(merge(ref), /it has conflicts/, "what it refuses is not done");
   assert.equal(log().action, "merge_failed");
-  seen = false;
-  const two = await merge(ref);
-  assert.ok("checking" in two);
-  db().prepare("UPDATE merges SET settle_at = settle_at - 7200000 WHERE id = ?").run(two.checking);
-  await settleMerges();
-  assert.equal(mergeState(two.checking)!.state, "unknown");
-  assert.equal(log().action, "merge_unknown");
-  assert.equal(mergeState(999), null);
+  older = false;
+  answer = [502, { error: "it went wrong before merging" }];
+  await assert.rejects(merge(ref), /went wrong/);
+  assert.equal(log().action, "merge_failed");
+});
+
+test("a launcher nobody listens at has done nothing", async (ctx) => {
+  ctx.mock.method(globalThis, "fetch", answers(15));
+  await refreshPulls();
+  const path = CONFIG.launcherSocket;
+  CONFIG.launcherSocket = join(dir, "dead.sock");
+  ctx.after(() => (CONFIG.launcherSocket = path));
+  writeFileSync(CONFIG.launcherSocket, "");
+  await assert.rejects(merge({ ...pull, number: 15 }), (err) => (err as { status: number }).status === 502 && /did not answer/.test((err as Error).message));
+  assert.equal(log().action, "merge_failed");
+});
+
+test("after its time it is looked for once a minute", () => {
+  const due = pacer();
+  const rows = [{ settle_at: 1000_000 }, { settle_at: 2000_000 }, { settle_at: null }];
+  const at = (now: number) => due(rows, now).map((r) => r.settle_at);
+  assert.deepEqual([at(900_000), at(905_000)], [[1000_000, 2000_000], [1000_000, 2000_000]]);
+  assert.deepEqual([at(1001_000), at(1006_000), at(1062_000)], [[1000_000, 2000_000], [2000_000], [1000_000, 2000_000]]);
 });
 
 test("a restart in the middle of a merge or a launch leaves it to be looked into", () => {
   const ref = JSON.stringify(pull);
-  const id = Number(db().prepare("INSERT INTO merges (at, user, ref, title, url, status) VALUES (?, 'alice', ?, 't', 'u', 'asked')").run(Date.now(), ref).lastInsertRowid);
+  const id = Number(db().prepare("INSERT INTO merges (at, user, ref, title, url, status, sure) VALUES (?, 'alice', ?, 't', 'u', 'asked', 1)").run(Date.now(), ref).lastInsertRowid);
   const job = Number(db().prepare("INSERT INTO jobs (at, user, kind, subject, facts, status) VALUES (?, 'alice', 'updates', '', '{}', 'starting')").run(Date.now()).lastInsertRowid);
   resumeMerges();
   resumeJobs();
@@ -187,6 +243,7 @@ test("a launch nobody said the end of is looked up among the sessions of the lau
   answer = null;
   const job = await start();
   assert.equal(job.status, "checking");
+  assert.equal(log().action, "job_checking");
   await assert.rejects(start(), /already a session/);
   const status = () => jobs().find((j) => j.id === job.id)!.status;
   sessions = null; // an older launcher does not know that question
@@ -203,9 +260,31 @@ test("a launch nobody said the end of is looked up among the sessions of the lau
 
   db().exec("UPDATE jobs SET status = 'closed'");
   sessions = [];
-  hurry(0);
-  const two = await start();
-  await new Promise((r) => setTimeout(r, 5));
-  await settleJobs();
-  assert.equal(jobs().find((j) => j.id === two.id)!.status, "failed");
+  hurry(1000);
+  let at = Date.now();
+  const then = async (ms: number) => {
+    const { id } = await start();
+    at += 61_000 + ms;
+    db().prepare("UPDATE jobs SET settle_at = ? WHERE id = ?").run(at - ms - 1000, id);
+    await settleJobs(at);
+    const { status, error } = jobs().find((j) => j.id === id)!;
+    db().exec("UPDATE jobs SET status = 'closed'");
+    return [status, error, log().action];
+  };
+  assert.deepEqual(await then(0), ["failed", "it took too long and no session was opened", "job_failed"]);
+  sessions = null;
+  assert.equal((await then(0))[0], "checking", "one that cannot be asked says nothing, however late");
+  assert.deepEqual(await then(2 * HOUR), ["unknown", "the launcher did not answer (timeout)", "job_unknown"]);
+  answer = [504, { error: "it may be open" }];
+  assert.deepEqual(await then(2 * HOUR), ["unknown", "it may be open", "job_unknown"]);
+
+  // nothing was opened, and it is said at once
+  answer = [503, { error: "it waited too long for its turn: nothing was done" }];
+  await assert.rejects(start(), /waited too long/);
+  assert.deepEqual([jobs()[0].status, log().action], ["failed", "job_failed"]);
+  answer = [502, { error: "claude did not open the session" }];
+  await assert.rejects(start(), /did not open/);
+  older = true;
+  assert.deepEqual(await then(2 * HOUR), ["unknown", "claude did not open the session: the launcher is older than holonet: restart it", "job_unknown"]);
+  older = false;
 });

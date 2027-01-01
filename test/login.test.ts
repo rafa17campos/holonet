@@ -20,6 +20,11 @@ const env = { PATH: process.env.PATH, HOME: dir, HOLONET_DATA_DIR: dir, HOLONET_
 writeFileSync(env.HOLONET_GRAFANA_TOKEN_FILE, "a token\n");
 writeFileSync(join(dir, "index.html"), "<!doctype html>");
 const cli = (args: string[], input = "") => execFileSync(process.execPath, ["server/auth.ts", ...args], { input, env, encoding: "utf8" });
+cli(["set-password", "alice"], "correct horse battery\n");
+// a merge and a launch that the last stop cut in the middle
+const cut = new DatabaseSync(join(dir, "holonet.db"));
+cut.prepare("INSERT INTO merges (at, user, ref, title, url, status, sure) VALUES (?, 'alice', ?, 't', 'u', 'asked', 1)").run(Date.now(), JSON.stringify({ repo: "acme/app", number: 7, head: "a".repeat(40), base: "main", deleteBranch: true }));
+cut.prepare("INSERT INTO jobs (at, user, kind, subject, facts, status) VALUES (?, 'alice', 'updates', '', '{}', 'starting')").run(Date.now());
 const server = spawn(process.execPath, ["server/main.ts"], { env, stdio: "ignore" });
 
 const call = (method: string, path: string, o: { cookie?: string; body?: unknown; at?: string; origin?: string } = {}) =>
@@ -33,7 +38,6 @@ const cookieOf = (res: Response) => res.headers.get("set-cookie")!.split(";")[0]
 let owner = "";
 let agent = "";
 before(async () => {
-  cli(["set-password", "alice"], "correct horse battery\n");
   cli(["set-password", "bot"], "a password for the bot\n");
   for (let i = 0; ; i++) {
     if (await fetch(`${base}/healthz`).then((r) => r.ok, () => false)) break;
@@ -46,7 +50,7 @@ before(async () => {
 after(() => server.kill());
 
 test("nothing can be read or changed without a login", async () => {
-  for (const path of ["/api/state", "/api/stream", "/api/trends", "/api/digest?since=1", "/api/settings", "/api/vulns?host=a&container=b", "/api/account", "/api/jobs", "/api/whatever"]) {
+  for (const path of ["/api/state", "/api/stream", "/api/trends", "/api/digest?since=1", "/api/settings", "/api/vulns?host=a&container=b", "/api/account", "/api/jobs", "/api/merge?id=1", "/api/whatever"]) {
     assert.equal((await call("GET", path)).status, 401, path);
     assert.equal((await call("GET", path, { cookie: "holonet_session=forged" })).status, 401, path);
   }
@@ -62,6 +66,17 @@ test("an agent looks but does not touch the settings; an owner does", async () =
   assert.equal((await call("PUT", "/api/settings", { cookie: agent, body: settings })).status, 403);
   assert.equal((await call("PUT", "/api/settings", { cookie: owner, body: settings })).status, 200);
   assert.equal((await call("PUT", "/api/settings", { cookie: owner, body: settings, origin: "https://evil.example" })).status, 403);
+});
+
+test("what was being done when it stopped is followed, and only an owner sees how it goes", async () => {
+  const merge = (id: string, cookie: string) => call("GET", `/api/merge?id=${id}`, { cookie });
+  assert.equal((await merge("1", agent)).status, 403);
+  assert.equal((await merge("2", owner)).status, 404);
+  assert.equal((await merge("", owner)).status, 404);
+  assert.deepEqual(await (await merge("1", owner)).json(), { state: "checking", branch: null, error: null });
+  for (const table of ["merges", "jobs"]) assert.ok((cut.prepare(`SELECT settle_at FROM ${table}`).get() as { settle_at: number | null }).settle_at, `${table}: resumed when it starts`);
+  cut.exec("DELETE FROM merges; DELETE FROM jobs");
+  cut.close();
 });
 
 // --- a software authenticator -------------------------------------------------------

@@ -321,7 +321,7 @@ What keeps it in bounds:
   sessions at once and 10 launches an hour, and only closes sessions it opened;
 - every launch goes to the audit log and, if configured, to Telegram. One that takes too
   long is *not known yet* until holonet finds its session in the launcher's list, or
-  sees that there is none.
+  sees that there is none. After an hour without an answer it stays unknown.
 
 The templates are in `launcher/templates` (`alert`, `container` and `updates`,
 in `es` and `en`). To change them, copy the ones you want to a folder of yours,
@@ -353,7 +353,9 @@ another branch), and the button says so first, next to the branch it goes into.
   would close that one), when it got newer commits, or when it is in a fork;
 - things wait their turn in the launcher, and nothing is started once holonet has stopped
   waiting (100 s). When it is not known how a merge that had started went, the page says
-  so and holonet asks GitHub until it knows; the audit log and Telegram get it then;
+  so and holonet asks GitHub until it knows; the audit log and Telegram get it then. It
+  stays unknown when GitHub does not say, or has it in a merge queue, for an hour, and when
+  the launcher is older than holonet and may still do it;
 - what GitHub refuses is shown in its own words. A login of `gh` without the
   `workflow` scope, for instance, may not merge changes to workflows;
 - every merge goes to the audit log and, if configured, to Telegram.

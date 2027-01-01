@@ -16,6 +16,20 @@ export class JobError extends Error {
 
 /** It was asked and did not say how it went: it may have been done, or still be. */
 export class NotKnown extends JobError {}
+/** It tried and it went wrong. */
+class Broke extends JobError {}
+export const OLDER = "the launcher is older than holonet: restart it";
+/** Older ones start things however late it is, and call failed what they do not know. Throws when it does not answer. */
+export async function honoursDeadlines(): Promise<boolean> {
+  try {
+    return (await ask("/merge")).deadlines === true;
+  } catch (err) {
+    if ((err as Error).message === "not found") return false;
+    throw err;
+  }
+}
+/** Is this error not the end of it? `sure`: the launcher honours deadlines. */
+export const mayBeDone = (err: unknown, sure: boolean) => err instanceof NotKnown || (!sure && err instanceof Broke);
 /** Errors of a socket nobody was listening at: nothing was asked. */
 const UNHEARD = ["ENOENT", "ECONNREFUSED", "EACCES", "ENOTDIR"];
 
@@ -40,6 +54,7 @@ export function ask(path: string, body?: Record<string, unknown>): Promise<Recor
         }
         if (res.statusCode === 200) resolve(out);
         else if (res.statusCode === 504) reject(new NotKnown(504, String(out.error ?? "the launcher does not know")));
+        else if (res.statusCode === 502) reject(new Broke(502, String(out.error ?? "launcher: HTTP 502")));
         else reject(new JobError(res.statusCode === 429 ? 429 : 502, String(out.error ?? `launcher: HTTP ${res.statusCode}`)));
       });
       res.on("error", (err) => reject(new NotKnown(504, `the launcher did not finish its answer (${err.message})`)));
