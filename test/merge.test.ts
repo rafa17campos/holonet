@@ -3,13 +3,14 @@
 
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { merge, NotMerged, parseRules } from "../launcher/merge.ts";
+import { promisify } from "node:util";
+import { merge, NotMerged, parseRules, said } from "../launcher/merge.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "holonet-merge-"));
 const gh = join(dir, "gh");
@@ -131,6 +132,18 @@ test("what GitHub says decides: refused, queued, or merged with the answer lost"
   assert.deepEqual(ran(), [MERGE]);
   assert.deepEqual(await go({ lost: true }), { merged: true, branch: "deleted" });
   await assert.rejects(go({ lost: true, dark: true }), (err) => err instanceof NotMerged && err.status === 504, "the launcher does not know either");
+});
+
+test("a program that says nothing is told by how it ended, never by its command line", async () => {
+  const run = promisify(execFile);
+  const how = (script: string, timeout = 0) => run(process.execPath, ["-e", script, "--", "a secret prompt"], { timeout }).then(() => "", said);
+  assert.equal(await how("setTimeout(() => {}, 9000)", 100), "it was stopped (SIGTERM) and said nothing");
+  assert.equal(await how("process.kill(process.pid, 'SIGKILL')"), "it was stopped (SIGKILL) and said nothing");
+  assert.equal(await how("process.exit(3)"), "it ended with code 3 and said nothing");
+  assert.equal(await how("console.error('  no login\\nmore'); process.exit(1)"), "no login");
+  assert.equal(await run(join(dir, "missing"), ["a secret prompt"]).then(() => "", said), "it could not be run (ENOENT)");
+  assert.equal(said(new Error("not json")), "not json");
+  await assert.rejects(go({ hang: true }), (err) => (err as Error).message === "it may have been merged: it was stopped (SIGTERM) and said nothing");
 });
 
 test("the rules are names, nothing else", () => {

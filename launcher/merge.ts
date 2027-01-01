@@ -156,5 +156,13 @@ export async function merge(body: Record<string, unknown>, rules: MergeRules, gh
   }
 }
 
-/** What a program said, without the command line execFile puts in its message. */
-export const said = (err: unknown) => String((err as { stderr?: string }).stderr || (err as Error).message).trim().split("\n")[0].slice(0, 400);
+/** What a program said, or how it ended if it said nothing. Never its command line, which execFile puts in the message. */
+export function said(err: unknown): string {
+  const { cmd, code, signal, killed, stderr, message } = err as Error & { cmd?: string; code?: number | string; signal?: string | null; killed?: boolean; stderr?: string };
+  const silent =
+    cmd === undefined ? message
+    : killed || signal ? `it was stopped${signal ? ` (${signal})` : ""} and said nothing`
+    : typeof code === "number" ? `it ended with code ${code} and said nothing`
+    : `it could not be run (${code})`;
+  return (stderr?.trim() || silent).split("\n")[0].slice(0, 400);
+}
