@@ -456,6 +456,11 @@ export class Panel {
 
   // --- the card, for the console -----------------------------------------------------
 
+  /** The page is about to load again: the summary of what happened is not lost if nobody read it. */
+  keepDigest(): void {
+    this.digest.keep();
+  }
+
   get cardKey(): string | null {
     if (!this.textMode) return null;
     return this.plain ? `plain:${this.plain.key}` : this.selected ? `pick:${pickKey(this.selected)}` : null;

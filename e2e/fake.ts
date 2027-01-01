@@ -111,8 +111,10 @@ const details: VulnDetails = { host: "alpha", container: "web", tag: "1.0", scan
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp", ".json": "application/json" };
 
 /** What the page is told, and what it asked to change. */
-export const fake = { state: full(), written: [] as { method: string; url: string; body: unknown }[] };
+export const fake = { state: full(), written: [] as { method: string; url: string; body: unknown }[], digest: null as ((since: number) => unknown) | null };
 const streams = new Set<ServerResponse>();
+/** In front of the name of the files of the page: another one is another version. */
+let release = "";
 
 const server = createServer(async (req, res) => {
   const { pathname } = new URL(req.url!, "http://x");
@@ -132,9 +134,10 @@ const server = createServer(async (req, res) => {
     streams.add(res);
     return res.on("close", () => streams.delete(res));
   }
-  const file = join("web/dist", pathname === "/" ? "index.html" : pathname);
+  if (pathname === "/api/digest" && fake.digest) return json(fake.digest(Number(new URL(req.url!, "http://x").searchParams.get("since"))));
+  const file = join("web/dist", pathname === "/" ? "index.html" : release ? pathname.replace(`/assets/${release}`, "/assets/") : pathname);
   if (pathname.startsWith("/api/") || !existsSync(file)) return res.writeHead(404).end("{}");
-  res.writeHead(200, { "Content-Type": TYPES[extname(file)] ?? "application/octet-stream" }).end(readFileSync(file));
+  res.writeHead(200, { "Content-Type": TYPES[extname(file)] ?? "application/octet-stream" }).end(pathname === "/" ? readFileSync(file, "utf8").replaceAll("./assets/", `./assets/${release}`) : readFileSync(file));
 });
 
 /** New data for the open page. */
@@ -143,10 +146,18 @@ export function push(change: (st: HoloState) => void): void {
   for (const s of streams) s.write(`data: ${JSON.stringify(fake.state)}\n\n`);
 }
 
+/** A new version is deployed: the server goes away and comes back with other files. */
+export function deploy(name: string): void {
+  release = name;
+  for (const s of streams) s.end();
+}
+
 /** Everything as it was before the last test. */
 export function reset(): void {
   fake.state = full();
   fake.written = [];
+  fake.digest = null;
+  release = "";
 }
 
 /** Starts it, and says where it is. */
