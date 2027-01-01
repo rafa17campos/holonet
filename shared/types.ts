@@ -169,7 +169,7 @@ export interface HealthItem {
   host: HostId | null;
   subject: string;
   level: "ok" | "warn" | "bad";
-  /** Last success (backups), expiry (keys, certificates) or since when (reboots), epoch ms. */
+  /** Last success (backups), expiry (keys, certificates) or last time it was not pending (reboots), epoch ms. */
   at: number | null;
   /** What a disk reports, as counts of bad sectors. */
   disk?: { failing: boolean; reallocated: number; pending: number; years: number | null };

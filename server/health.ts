@@ -35,7 +35,7 @@ const NEEDS: Record<HealthKind, (keyof typeof QUERIES)[]> = {
   disk: ["smart", "smartAvailable", "smartAttrs"],
   key: ["keys"],
   cert: ["certs", "certInfo"],
-  reboot: ["reboot", "rebootClear"],
+  reboot: ["reboot"], // without rebootClear it only loses its date
 };
 
 const value = (s: Sample) => Number(s.value[1]);

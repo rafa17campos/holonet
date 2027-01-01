@@ -464,7 +464,7 @@ meanwhile. On phones there is no console: they have their own view.
 | Key | |
 | --- | --- |
 | `j` `k`, arrows, `g` `G`, `Space`, `PgUp` `PgDn` | move the cursor |
-| `1`…`0`, `h` `l` | overview, sessions, containers, machines, alerts, CVEs, updates, sites, home network, log; then backups and expiries, pull requests, worktrees, quotas and sources |
+| `1`…`0`, `h` `l` | overview, sessions, containers, machines, alerts, CVEs, updates, sites, home network, log; then maintenance (backups, disks, expiries and reboots), pull requests, worktrees, quotas and sources |
 | `Enter` | open the card (it follows the cursor); again, go into it |
 | `Esc` | one step back: out of the card, close it, clear the filter, previous view |
 | `/` | filter |
@@ -495,7 +495,7 @@ instead of the map with a panel, in four tabs:
 - **Sessions**: title, state, last order, pull request and a button that opens
   the session on claude.ai, or copies the resume command without Remote
   Control.
-- **Alerts**: outages, alerts, stopped containers, backups and expiries,
+- **Alerts**: outages, alerts, stopped containers, backups, expiries and reboots,
   critical CVEs (to deal with, and waiting for an image) and updates.
 - **Map**: the galaxy, stacked in one column.
 
