@@ -1664,7 +1664,7 @@ export class Scene {
     this.hit({ x, y, w, h }, { type: "session", session: s });
   }
 
-  /** "campos-hub · free 16 min": where, what state, how long. */
+  /** "my-app · free 16 min": where, what state, how long. */
   private pilotNote(s: Session): string {
     // in a place of its own the machine is obvious; next to the pod or in the hangar it is not
     const own = ["bridge", "planet1", "planet2"].includes(this.placeOf(s.host) ?? "");
