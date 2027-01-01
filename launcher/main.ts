@@ -11,7 +11,7 @@
 // - holonet asks for a passkey before each launch; the limits here are for
 //   when something goes wrong there.
 //
-// It can also merge pull requests and delete their branch, only in the
+// It can also merge pull requests and, if asked, delete their branch, only in the
 // repositories of the owners set here and only what GitHub calls ready
 // (merge.ts), with the GitHub CLI and its login.
 //

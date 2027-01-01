@@ -323,7 +323,7 @@ With the launcher running and `LAUNCHER_MERGE=your-github-user` in
 `~/.config/holonet/launcher.env`, the open pull requests that are green, without
 conflicts, not a draft and with no session at work on them get a **Merge**
 button, on the map, in the console (`M`) and on phones. It squashes the pull
-request into one commit and deletes its branch. List in `LAUNCHER_DEPLOYS` the
+request into one commit and, unless you untick it, deletes its branch. List in `LAUNCHER_DEPLOYS` the
 repositories where a merge goes to production, and the button says so first.
 
 - only an **owner** can merge, and every merge is confirmed with a **passkey**
@@ -331,7 +331,7 @@ repositories where a merge goes to production, and the button says so first.
 - the GitHub token of holonet stays read-only. The launcher merges, with the
   `gh` of your user and its login, only in the repositories of the owners you
   listed, and asks GitHub again whether it is ready before doing it;
-- the branch stays when another open pull request builds on it (deleting it
+- even when ticked, the branch stays when another open pull request builds on it (deleting it
   would close that one), when it got newer commits, or when it is in a fork;
 - what GitHub refuses is shown in its own words. A login of `gh` without the
   `workflow` scope, for instance, may not merge changes to workflows;

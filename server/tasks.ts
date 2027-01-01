@@ -17,7 +17,7 @@ export const taskKey = (task: JobTask) => JSON.stringify(task);
 export function readMerge(v: unknown): MergeRef | null {
   const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
   if (typeof o.repo !== "string" || !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(o.repo)) return null;
-  if (!Number.isSafeInteger(o.number) || typeof o.head !== "string" || !/^[0-9a-f]{40,64}$/.test(o.head)) return null;
-  return { repo: o.repo, number: o.number as number, head: o.head };
+  if (!Number.isSafeInteger(o.number) || typeof o.head !== "string" || !/^[0-9a-f]{40,64}$/.test(o.head) || typeof o.deleteBranch !== "boolean") return null;
+  return { repo: o.repo, number: o.number as number, head: o.head, deleteBranch: o.deleteBranch };
 }
 export const mergeKey = (ref: MergeRef) => JSON.stringify(ref);

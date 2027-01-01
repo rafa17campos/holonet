@@ -484,7 +484,7 @@ export interface OpenPull {
 }
 
 /** A pull request as it was when somebody said yes to merging it. */
-export type MergeRef = Pick<OpenPull, "repo" | "number" | "head">;
+export type MergeRef = Pick<OpenPull, "repo" | "number" | "head"> & { deleteBranch: boolean };
 
 /** What the launcher may merge: nothing without owners. */
 export interface MergeRules {
@@ -495,8 +495,8 @@ export interface MergeRules {
 
 export interface Merged {
   merged: true;
-  /** Why the branch is still there, if it is: others build on it, it has newer commits, it is in a fork. */
-  branch: "deleted" | "stacked" | "moved" | "fork" | "failed";
+  /** Why the branch is still there, if it is: asked to keep it, others build on it, it has newer commits, it is in a fork. */
+  branch: "deleted" | "kept" | "stacked" | "moved" | "fork" | "failed";
 }
 
 /** A git worktree left on the machine holonet runs on. */

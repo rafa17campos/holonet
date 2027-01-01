@@ -1,5 +1,5 @@
 // Merges one pull request with the GitHub CLI of this machine, and deletes its
-// branch. Here and not in holonet: merging takes a token that can write code,
+// branch if asked to. Here and not in holonet: merging takes a token that can write code,
 // and the one in the container only reads.
 //
 // Everything is asked to GitHub again: what the page showed may be old.
@@ -51,8 +51,8 @@ const PR = `query($owner: String!, $name: String!, $number: Int!) { repository(o
 const STACKED = `query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, baseRefName: $branch) { totalCount } } }`;
 
 export async function merge(body: Record<string, unknown>, rules: MergeRules, gh: Gh): Promise<Merged> {
-  const { repo, number, head } = body;
-  if (typeof repo !== "string" || !REPO_RE.test(repo) || !Number.isSafeInteger(number) || Number(number) < 1 || typeof head !== "string" || !/^[0-9a-f]{40,64}$/.test(head)) throw new NotMerged(400, "bad pull request");
+  const { repo, number, head, deleteBranch } = body;
+  if (typeof repo !== "string" || !REPO_RE.test(repo) || !Number.isSafeInteger(number) || Number(number) < 1 || typeof head !== "string" || !/^[0-9a-f]{40,64}$/.test(head) || typeof deleteBranch !== "boolean") throw new NotMerged(400, "bad pull request");
   const [owner, name] = repo.split("/");
   if (!rules.owners.some((o) => o.toLowerCase() === owner.toLowerCase())) throw new NotMerged(403, `merging in ${owner}'s repositories is not allowed here`);
 
@@ -98,6 +98,7 @@ export async function merge(body: Record<string, unknown>, rules: MergeRules, gh
   return { merged: true, branch: await dropBranch().catch((err) => (console.error(`branch of ${repo} #${number} not deleted: ${said(err)}`), "failed" as const)) };
 
   async function dropBranch(): Promise<Merged["branch"]> {
+    if (!deleteBranch) return "kept";
     if (pr.isCrossRepository) return "fork";
     const now = after ?? (await look());
     // the repository deletes them by itself

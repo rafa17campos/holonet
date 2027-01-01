@@ -7,7 +7,7 @@ import { canEdit, mergePull } from "./auth.ts";
 import { esc } from "./editor.ts";
 import { t } from "./i18n.ts";
 
-interface Target extends MergeRef {
+interface Target extends Omit<MergeRef, "deleteBranch"> {
   title: string;
   url: string;
   deploys: boolean;
@@ -20,12 +20,13 @@ export function mergeButton(p: OpenPull, st: HoloState): string {
   return `<button class="btn small" data-merge="${esc(JSON.stringify(target))}">${esc(t("mergeDo"))}</button>`;
 }
 
-const BRANCH = { deleted: "mergeBranchDeleted", stacked: "mergeBranchStacked", moved: "mergeBranchMoved", fork: "mergeBranchFork", failed: "mergeBranchFailed" } as const;
+const BRANCH = { kept: "mergeBranchKept", deleted: "mergeBranchDeleted", stacked: "mergeBranchStacked", moved: "mergeBranchMoved", fork: "mergeBranchFork", failed: "mergeBranchFailed" } as const;
 
 export class MergeView {
   private dlg: HTMLElement;
   private target: Target | null = null;
   private from: HTMLElement | null = null;
+  private deleteBranch = true;
   private busy = false;
   private done: Merged | null = null;
   private status: { text: string; bad: boolean } | null = null;
@@ -46,6 +47,10 @@ export class MergeView {
       if (el === this.dlg || el.closest(".close, [data-cancel]")) return this.close();
       if (el.closest("[data-go]")) void this.merge();
     });
+    this.dlg.addEventListener("change", (e) => {
+      const box = e.target as HTMLInputElement;
+      if (box.name === "branch") this.deleteBranch = box.checked;
+    });
     // before the panel's own Escape, which would close what is underneath
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || this.dlg.hidden) return;
@@ -59,6 +64,7 @@ export class MergeView {
     // one still on its way keeps the dialog: its answer belongs there
     if (!this.busy) {
       this.target = target;
+      this.deleteBranch = true;
       this.done = null;
       this.status = null;
     }
@@ -80,7 +86,7 @@ export class MergeView {
     this.busy = true;
     this.status = { text: t("mergeDoing"), bad: false };
     this.draw();
-    const result = await mergePull({ repo, number, head });
+    const result = await mergePull({ repo, number, head, deleteBranch: this.deleteBranch });
     this.busy = false;
     if (result.ok) {
       this.done = result.done;
@@ -95,6 +101,7 @@ export class MergeView {
     const main = this.done
       ? `<p>${esc(t("mergeDone"))} ${esc(t(BRANCH[this.done.branch]))}</p>${p.deploys ? `<p class="hint">${esc(t("mergeDeploying"))}</p>` : ""}`
       : `<p>${esc(t("mergeWhat"))}</p>${p.deploys ? `<p class="warn-text">${esc(t("mergeDeploys"))}</p>` : ""}
+        <label class="check"><input type="checkbox" name="branch" ${this.deleteBranch ? "checked" : ""} ${this.busy ? "disabled" : ""}> ${esc(t("mergeBranchToo"))}</label>
         <div class="f-actions"><button class="btn primary" data-go ${this.busy ? "disabled" : ""}>${esc(t("jobConfirm"))}</button> <button class="btn" data-cancel>${esc(t("vulnCancel"))}</button></div>`;
     this.dlg.innerHTML = `<div class="legend-card"><button class="close" aria-label="${esc(t("close"))}">✕</button><h2>${esc(t("mergeTitle"))}</h2>
       <p><b>${esc(p.title)}</b><br><a href="${esc(p.url)}" target="_blank" rel="noreferrer">${esc(`${p.repo} #${p.number}`)}</a> · <code>${esc(p.head.slice(0, 7))}</code></p>${main}

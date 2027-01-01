@@ -41,7 +41,7 @@ const rules = parseRules("acme", "acme/app");
 const go = (w: { pr?: object | null; [k: string]: unknown } = {}, body: object = {}) => {
   writeFileSync(world, JSON.stringify({ stacked: 0, ...w, pr: w.pr === null ? null : { ...good, ...w.pr } }));
   writeFileSync(log, "");
-  return merge({ repo: "acme/app", number: 7, head, ...body }, rules, { path: gh, cwd: dir, env: { PATH: process.env.PATH! }, waitMs: 1 });
+  return merge({ repo: "acme/app", number: 7, head, deleteBranch: true, ...body }, rules, { path: gh, cwd: dir, env: { PATH: process.env.PATH! }, waitMs: 1 });
 };
 const ran = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]) : []);
 const MERGE = ["pr", "merge", "7", "--repo", "acme/app", "--squash", "--match-head-commit", head];
@@ -62,11 +62,13 @@ test("anything else is refused before running anything", async () => {
   await no(409, { pr: { mergeable: "UNKNOWN" }, unknown: 99 });
   await no(404, { pr: null });
   await no(403, {}, { repo: "other/app" });
-  for (const body of [{ repo: "acme" }, { repo: "acme/app/x" }, { number: "7" }, { number: 0 }, { head: "--admin" }]) await no(400, {}, body);
-  await assert.rejects(merge({ repo: "acme/app", number: 7, head }, parseRules("", ""), { path: gh, cwd: dir, env: {} }), /not allowed/, "off until told otherwise");
+  for (const body of [{ repo: "acme" }, { repo: "acme/app/x" }, { number: "7" }, { number: 0 }, { head: "--admin" }, { deleteBranch: undefined }]) await no(400, {}, body);
+  await assert.rejects(merge({ repo: "acme/app", number: 7, head, deleteBranch: true }, parseRules("", ""), { path: gh, cwd: dir, env: {} }), /not allowed/, "off until told otherwise");
 });
 
 test("a branch that somebody still needs stays", async () => {
+  assert.equal((await go({}, { deleteBranch: false })).branch, "kept");
+  assert.deepEqual(ran(), [MERGE]);
   assert.equal((await go({ stacked: 1 })).branch, "stacked");
   assert.equal((await go({ pr: { isCrossRepository: true } })).branch, "fork");
   assert.equal((await go({ after: { headRef: { target: { oid: "c".repeat(40) } } } })).branch, "moved");
