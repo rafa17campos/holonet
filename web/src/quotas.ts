@@ -83,10 +83,15 @@ export function refills(known: Map<string, Fuel[]>, list: Quota[]): Refill[] {
   );
 }
 
-/** "on an even pace, 40% used", to compare with what is. */
-export function quotaPaceText(l: QuotaLimit): string {
-  const pace = quotaPace(l, Date.now());
-  return pace === null ? "" : t("quotaPace").replace("{n}", `${Math.round((1 - pace) * 100)}%`);
+/** Closer than this to an even pace, in points, is going at it. */
+const ON_PACE = 3;
+
+/** What the mark on the bar means for what is spent: "12 points over an even pace". */
+export function quotaPaceText(l: QuotaLimit, now = Date.now()): string {
+  const pace = quotaPace(l, now);
+  if (pace === null || l.left === null) return "";
+  const over = Math.round((pace - l.left) * 100);
+  return t(Math.abs(over) < ON_PACE ? "quotaOnPace" : over > 0 ? "quotaOverPace" : "quotaUnderPace").replace("{n}", String(Math.abs(over)));
 }
 
 /** The mark on the bar is where an even pace would have it: past the mark, it is going too fast. */
