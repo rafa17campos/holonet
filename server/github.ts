@@ -135,6 +135,17 @@ export async function refreshPulls(): Promise<void> {
   for (const url of merged) if (!open.some((p) => p.url === url)) merged.delete(url);
 }
 
+/** How one pull request is right now; throws when GitHub does not say. */
+export async function pullNow(repo: string, number: number): Promise<{ state: "OPEN" | "CLOSED" | "MERGED"; head: string }> {
+  const token = tokenNow();
+  const [owner, name] = repo.split("/");
+  if (!token || !NAME_RE.test(owner) || !NAME_RE.test(name)) throw new Error("no GitHub token");
+  const data = await graphql<{ repository: { pullRequest: { state: "OPEN" | "CLOSED" | "MERGED"; headRefOid: string } | null } | null }>(token, `{ repository(owner: "${owner}", name: "${name}") { pullRequest(number: ${number}) { state headRefOid } } }`);
+  const pr = data.repository?.pullRequest;
+  if (!pr) throw new Error(`github: ${repo} #${number} cannot be seen`);
+  return { state: pr.state, head: pr.headRefOid };
+}
+
 // --- the pull request of a branch -------------------------------------------------------
 
 export interface BranchPr {

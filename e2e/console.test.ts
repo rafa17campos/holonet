@@ -680,6 +680,18 @@ test("a pull request is merged with a passkey for the commit on screen", async (
   await dialog.getByText("Merged.").waitFor();
   assert.deepEqual(asked.map((a) => a.body.pull), [{ ...pull, deleteBranch: true }, { ...pull, deleteBranch: true }]);
   await press("Escape");
+  // nobody could say how it went: it says so, and follows it until somebody can
+  let state: object = { state: "checking", branch: null, error: null };
+  await page.route("**/api/merge?id=5", (r) => r.fulfill({ json: state }));
+  answer = [202, { checking: 5 }];
+  await press("M");
+  await dialog.locator("[data-go]").click();
+  await dialog.getByText("Not known yet whether it was merged").waitFor();
+  assert.ok(await dialog.locator("[data-go]").isDisabled());
+  assert.equal(await dialog.locator(".f-status.bad").count(), 0, "not known is not failed");
+  state = { state: "merged", branch: "unknown", error: null };
+  await dialog.getByText("It is not known whether the branch was deleted").waitFor();
+  await press("Escape");
   push((st) => void Object.assign(st.pulls[0], { autoDelete: true, merge: "merges", base: "next" }));
   await page.waitForFunction(() => document.querySelector(".cx-list [data-merge]")?.getAttribute("data-merge")?.includes('"next"'));
   await press("M");
@@ -688,5 +700,18 @@ test("a pull request is merged with a passkey for the commit on screen", async (
   await press("Escape");
   push((st) => void (st.pulls[0].merge = null));
   await page.waitForFunction(() => !document.querySelector(".cx-list [data-merge]"));
+  await page.unrouteAll();
+});
+
+test("a task nobody could say the end of is told apart from one that failed", async () => {
+  const job = { id: 4, at: now, user: "alice", kind: "alert", subject: "alpha", status: "checking", state: null, url: null, error: "timeout" };
+  await page.route("**/api/jobs", (r) => r.fulfill({ json: { jobs: [job], passkey: { address: "localhost", usable: true, elsewhere: [] }, ready: true } }));
+  const dialog = page.locator(".legend.jobs-dlg:not([hidden])");
+  await run("alerts disk");
+  await press("t");
+  await dialog.getByText("not known yet, checking").waitFor();
+  assert.equal(await dialog.locator(".bad-text, [data-launch]").count(), 0, "neither failed nor to be asked for again");
+  job.status = "unknown";
+  await dialog.locator(".bad-text", { hasText: "nobody could say whether it opened" }).waitFor({ timeout: 8000 });
   await page.unrouteAll();
 });

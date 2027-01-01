@@ -3,7 +3,7 @@
 
 import { canMerge } from "../../shared/pulls.ts";
 import type { HoloState, MergeRef, Merged, OpenPull } from "../../shared/types.ts";
-import { canEdit, mergePull } from "./auth.ts";
+import { canEdit, mergePull, mergeState } from "./auth.ts";
 import { esc } from "./editor.ts";
 import { t } from "./i18n.ts";
 
@@ -21,7 +21,7 @@ export function mergeButton(p: OpenPull, st: HoloState): string {
   return `<button class="btn small" data-merge="${esc(JSON.stringify(target))}">${esc(t("mergeDo"))}</button>`;
 }
 
-const BRANCH = { kept: "mergeBranchKept", deleted: "mergeBranchDeleted", stacked: "mergeBranchStacked", moved: "mergeBranchMoved", fork: "mergeBranchFork", failed: "mergeBranchFailed" } as const;
+const BRANCH = { kept: "mergeBranchKept", deleted: "mergeBranchDeleted", stacked: "mergeBranchStacked", moved: "mergeBranchMoved", fork: "mergeBranchFork", failed: "mergeBranchFailed", unknown: "mergeBranchUnknown" } as const;
 
 export class MergeView {
   private dlg: HTMLElement;
@@ -88,13 +88,31 @@ export class MergeView {
     this.status = { text: t("mergeDoing"), bad: false };
     this.draw();
     const result = await mergePull({ repo, number, head, base, deleteBranch: this.deleteBranch });
+    if (result.ok && "checking" in result.done) {
+      // it goes on by itself: this only follows it
+      this.status = { text: t("mergeChecking"), bad: false };
+      this.draw();
+      return void this.follow(result.done.checking);
+    }
     this.busy = false;
     if (result.ok) {
-      this.done = result.done;
+      this.done = result.done as Merged;
       this.status = null;
     } else this.status = { text: result.why === "unconfirmed" ? t("accNotConfirmed") : result.why === "noPasskey" ? t("accNoPasskeyHere") : `${t("mergeFailed")}: ${result.why}`, bad: true };
     this.draw();
     if (!this.dlg.hidden) this.dlg.querySelector<HTMLElement>("[data-go], .close")?.focus();
+  }
+
+  /** Until somebody can say how it went. */
+  private async follow(id: number): Promise<void> {
+    const now = await mergeState(id);
+    if (!now || now.state === "checking") return void window.setTimeout(() => void this.follow(id), 3000);
+    this.busy = false;
+    if (now.state === "merged") {
+      this.done = { merged: true, branch: now.branch ?? "unknown" };
+      this.status = null;
+    } else this.status = { text: now.state === "unknown" ? t("mergeUnknown") : `${t("mergeFailed")}: ${now.error ?? ""}`, bad: true };
+    this.draw();
   }
 
   private draw(): void {

@@ -19,12 +19,19 @@ export class NotMerged extends Error {
   }
 }
 
+/** holonet waits for an answer until then (epoch ms): past it nothing new is started. One that does not say waits for ever. */
+export const tooLate = (body: Record<string, unknown>) => typeof body.deadline === "number" && Date.now() > body.deadline;
+/** The status of "it may have been done": holonet finds out by itself. */
+export const NOT_KNOWN = 504;
+
 export interface Gh {
   path: string;
   cwd: string;
   env: Record<string, string>;
   /** Between two looks at what GitHub is still working out. */
   waitMs?: number;
+  /** Right before merging: throws when it must not be done any more. */
+  start?: () => void;
 }
 
 /** LAUNCHER_MERGE (owners) and LAUNCHER_DEPLOYS (owner/name or owner/name#branch), separated by ",". */
@@ -90,12 +97,15 @@ export async function merge(body: Record<string, unknown>, rules: MergeRules, gh
     : null;
   if (why) throw new NotMerged(409, why);
 
+  if (tooLate(body)) throw new NotMerged(503, "GitHub took too long to answer: nothing was merged");
+  gh.start?.();
   try {
     await call(["pr", "merge", String(number), "--repo", repo, "--squash", "--match-head-commit", head]);
   } catch (err) {
     // an answer that got lost is not a merge that failed
     const now = await look().catch(() => null);
-    if (now?.state !== "MERGED" || now.headRefOid !== head) throw err;
+    if (!now) throw new NotMerged(NOT_KNOWN, `it may have been merged: ${said(err)}`);
+    if (now.state !== "MERGED" || now.headRefOid !== head) throw err;
   }
   const after = await look().catch(() => null);
   if (after && after.state !== "MERGED") throw new NotMerged(502, "GitHub took it but has not merged it yet (a merge queue?)");

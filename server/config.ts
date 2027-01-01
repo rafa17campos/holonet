@@ -26,6 +26,11 @@ export const CONFIG = {
   telegramFile: env.HOLONET_TELEGRAM_FILE ?? "",
   /** Socket of the launcher (launcher/main.ts), which opens Claude sessions; without it there is no button. */
   launcherSocket: env.HOLONET_LAUNCHER_SOCKET ?? "",
+  /** How long to wait for the launcher to do something... */
+  launcherWaitMs: 100_000,
+  /** ...and for how long after that what it had already started may still happen: longer than any program it runs is given. */
+  launcherLateMs: 90_000,
+  settleMs: 5_000,
   /** Bearer token the hooks on other machines send. */
   // "change-me" was in the example file: anybody can read it there, so it opens nothing
   hookToken: env.HOLONET_HOOK_TOKEN?.startsWith("change-me") ? "" : (env.HOLONET_HOOK_TOKEN ?? ""),

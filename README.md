@@ -312,7 +312,9 @@ What keeps it in bounds:
   those few;
 - the launcher listens on a Unix socket only you can open, with at most 3
   sessions at once and 10 launches an hour, and only closes sessions it opened;
-- every launch goes to the audit log and, if configured, to Telegram.
+- every launch goes to the audit log and, if configured, to Telegram. One that takes too
+  long is *not known yet* until holonet finds its session in the launcher's list, or
+  sees that there is none.
 
 The templates are in `launcher/templates` (`alert`, `container` and `updates`,
 in `es` and `en`). To change them, copy the ones you want to a folder of yours,
@@ -337,6 +339,9 @@ another branch), and the button says so first, next to the branch it goes into.
   listed, and asks GitHub again whether it is ready before doing it;
 - even when ticked, the branch stays when another open pull request builds on it (deleting it
   would close that one), when it got newer commits, or when it is in a fork;
+- things wait their turn in the launcher, and nothing is started once holonet has stopped
+  waiting (100 s). When it is not known how a merge that had started went, the page says
+  so and holonet asks GitHub until it knows; the audit log and Telegram get it then;
 - what GitHub refuses is shown in its own words. A login of `gh` without the
   `workflow` scope, for instance, may not merge changes to workflows;
 - every merge goes to the audit log and, if configured, to Telegram.
@@ -465,7 +470,8 @@ API:
   applicable"), `POST /api/passkey/add/options`, `/api/passkey/add`,
   `/api/passkey/confirm/options`, `/api/passkey/invite`, `/api/passkey/remove`
   and `/api/account/forget`; owners only, `PUT /api/settings`, `POST`/`DELETE /api/snooze` (put off / bring back), `GET`/`POST
-  /api/jobs` and `POST /api/jobs/close` (tasks for Claude);
+  /api/jobs` and `POST /api/jobs/close` (tasks for Claude), `POST /api/merge`
+  (merge a pull request) and `GET /api/merge?id=` (how one not known yet is going);
 - `POST /api/hook` with the hooks' Bearer token.
 
 The stream sends the whole state once, then a `patch` event with only what
@@ -576,8 +582,8 @@ State on disk (`HOLONET_DATA_DIR`) is append-only JSON lines: `events.jsonl`
 `hook-sessions.jsonl` (each change of a remote session, last line per key
 wins, tombstones for forgotten ones; compacted at 1 MB) and `lan.jsonl`. The
 settings are `settings.json`, rewritten only when you save. Accounts,
-passkeys, open sessions, the audit log (every login, failure, save, mark and
-task), the tasks for Claude, what was put off and the image each container last
+passkeys, open sessions, the audit log (every login, failure, save, mark,
+task and merge), the tasks for Claude, the merges asked for, what was put off and the image each container last
 ran (an update is a change of image id, so rebuilds of the same tag and updates
 made while holonet was off are logged too) are in `holonet.db` (SQLite, mode 600);
 `users.json`, `sessions.json` and `audit.jsonl` of older versions are taken in

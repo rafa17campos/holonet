@@ -17,6 +17,7 @@ const fs = require("node:fs"), args = process.argv.slice(2), w = JSON.parse(fs.r
 const save = () => fs.writeFileSync(${JSON.stringify(world)}, JSON.stringify(w));
 const fail = (m) => { save(); console.error(m); process.exit(1); };
 if (args[1] === "graphql") {
+  if (w.dark && w.pr.state === "MERGED") fail("connection reset");
   const given = Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === "-f" || args[i - 1] === "-F" ? [[a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)]] : [])));
   const asked = given.owner + "/" + given.name + "#" + given.number;
   if (asked !== "acme/app#7" || !w.pr) fail("gh: Could not resolve to a PullRequest: " + asked);
@@ -73,6 +74,12 @@ test("anything else is refused before running anything", async () => {
   await assert.rejects(merge({ repo: "acme/app", number: 7, head, base: "main", deleteBranch: true }, parseRules("", ""), { path: gh, cwd: dir, env: {} }), /not allowed/, "off until told otherwise");
 });
 
+test("nothing is merged once nobody is waiting, however far it got", async () => {
+  await assert.rejects(go({ pr: { mergeable: "UNKNOWN" }, unknown: 2 }, { deadline: Date.now() + 20 }), (err) => err instanceof NotMerged && err.status === 503);
+  assert.deepEqual(ran(), []);
+  assert.equal((await go({}, { deadline: Date.now() + 60_000 })).merged, true);
+});
+
 test("a branch that somebody still needs stays", async () => {
   assert.equal((await go({}, { deleteBranch: false })).branch, "kept");
   assert.deepEqual(ran(), [MERGE]);
@@ -94,6 +101,7 @@ test("what GitHub says decides: refused, queued, or merged with the answer lost"
   await assert.rejects(go({ queue: true }), /queue/);
   assert.deepEqual(ran(), [MERGE]);
   assert.deepEqual(await go({ lost: true }), { merged: true, branch: "deleted" });
+  await assert.rejects(go({ lost: true, dark: true }), (err) => err instanceof NotMerged && err.status === 504, "the launcher does not know either");
 });
 
 test("the rules are names, nothing else", () => {

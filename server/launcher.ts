@@ -13,12 +13,18 @@ export class JobError extends Error {
   }
 }
 
+/** It was asked and did not say how it went: it may have been done, or still be. */
+export class NotKnown extends JobError {}
+/** Errors of a socket nobody was listening at: nothing was asked. */
+const UNHEARD = ["ENOENT", "ECONNREFUSED", "EACCES", "ENOTDIR"];
+
 export const launcherReady = () => CONFIG.launcherSocket !== "" && existsSync(CONFIG.launcherSocket);
 
-/** A POST with a body, a GET without it. */
-export function ask(path: string, body?: unknown): Promise<Record<string, unknown>> {
+/** A POST with a body, a GET without it. A POST says until when it is waited for: the launcher starts nothing later than that. */
+export function ask(path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const timeout = CONFIG.launcherWaitMs;
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath: CONFIG.launcherSocket, path, method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json" }, timeout: 100_000 }, (res) => {
+    const req = request({ socketPath: CONFIG.launcherSocket, path, method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json" }, timeout }, (res) => {
       let text = "";
       res.setEncoding("utf8");
       res.on("data", (d) => (text += d));
@@ -30,12 +36,17 @@ export function ask(path: string, body?: unknown): Promise<Record<string, unknow
           // below
         }
         if (res.statusCode === 200) resolve(out);
+        else if (res.statusCode === 504) reject(new NotKnown(504, String(out.error ?? "the launcher does not know")));
         else reject(new JobError(res.statusCode === 429 ? 429 : 502, String(out.error ?? `launcher: HTTP ${res.statusCode}`)));
       });
-      res.on("error", reject);
+      res.on("error", (err) => reject(new NotKnown(504, `the launcher did not finish its answer (${err.message})`)));
     });
     req.on("timeout", () => req.destroy(new Error("timeout")));
-    req.on("error", (err) => reject(new JobError(502, `the launcher did not answer (${(err as NodeJS.ErrnoException).code ?? err.message})`)));
-    req.end(body === undefined ? undefined : JSON.stringify(body));
+    req.on("error", (err) => {
+      const code = (err as NodeJS.ErrnoException).code ?? err.message;
+      const said = `the launcher did not answer (${code})`;
+      reject(UNHEARD.includes(code) ? new JobError(502, said) : new NotKnown(504, said));
+    });
+    req.end(body === undefined ? undefined : JSON.stringify({ ...body, deadline: Date.now() + timeout }));
   });
 }

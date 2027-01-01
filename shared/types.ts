@@ -458,7 +458,8 @@ export interface Job {
   kind: JobTask["kind"];
   /** "server1/webapp", "server1", or empty for all the updates. */
   subject: string;
-  status: "starting" | "open" | "failed" | "closed" | "ended";
+  /** checking: the launcher did not say whether it opened, and it is being looked into; unknown: nobody could say. */
+  status: "starting" | "checking" | "open" | "failed" | "unknown" | "closed" | "ended";
   state: SessionState | null;
   /** The session on claude.ai. */
   url: string | null;
@@ -500,7 +501,15 @@ export interface MergeRules {
 export interface Merged {
   merged: true;
   /** Why the branch is still there, if it is: asked to keep it, others build on it, it has newer commits, it is in a fork. */
-  branch: "deleted" | "kept" | "stacked" | "moved" | "fork" | "failed";
+  branch: "deleted" | "kept" | "stacked" | "moved" | "fork" | "failed" | "unknown";
+}
+
+/** What asking for a merge gets: done, or not known yet and to be followed by that number. */
+export type MergeAnswer = Merged | { checking: number };
+export interface MergeState {
+  state: "checking" | "merged" | "failed" | "unknown";
+  branch: Merged["branch"] | null;
+  error: string | null;
 }
 
 /** A git worktree left on the machine holonet runs on. */
