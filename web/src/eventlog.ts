@@ -39,6 +39,9 @@ export function foldEvents(events: HoloEvent[]): Folded[] {
   return folded;
 }
 
+/** What its row goes by, in the log of the panel and in that of the console. */
+export const eventKey = (e: HoloEvent) => `e:${e.at}:${e.kind}:${e.host}:${e.subject}`;
+
 /** The pick an event is about, if it still exists. */
 export function eventPick(e: HoloEvent, st: HoloState): string | null {
   if (e.kind.startsWith("session_")) {

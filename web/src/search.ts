@@ -1,10 +1,10 @@
 // Jump to anything by name: "/" or Ctrl+K opens it, arrows and Enter choose.
 
-import { fixAction } from "../../shared/fix.ts";
-import type { HoloState } from "../../shared/types.ts";
-import { searchable, viewOf, viewTitle, type ViewId } from "./consoleviews.ts";
+import { hasCves } from "../../shared/fix.ts";
+import type { HoloState, SourceKey } from "../../shared/types.ts";
+import { searchable, viewOf, viewPage, viewTitle, type ViewId } from "./consoleviews.ts";
 import { esc } from "./editor.ts";
-import { t, tFaction, tHostRole, tSessionState, tWhat, worstText } from "./i18n.ts";
+import { getLang, t, tFaction, tHostRole, tSessionState, tWhat, worstText } from "./i18n.ts";
 import { lanName } from "./landevices.ts";
 import { plain, rank } from "./query.ts";
 import { pickKey } from "./scene.ts";
@@ -24,30 +24,51 @@ const MAX = 12;
 /** In the dialog, which can be scrolled. */
 const MANY = 50;
 
-/** What has no card of its own, by the list that has it. */
-const LISTED: Partial<Record<ViewId, string>> = { alerts: "⚠", pulls: "⎇", worktrees: "⑂", health: "✚", quotas: "⛽", sources: "◌", log: "≡" };
+/** The mark of what has no card of its own, by the list that has it; null = those of the list are found by their card. */
+const LISTED: Record<ViewId, string | null> = {
+  home: null, sessions: null, containers: null, machines: null, cves: null, updates: null, sites: null, lan: null,
+  alerts: "⚠", pulls: "⎇", worktrees: "⑂", health: "✚", quotas: "⛽", sources: "◌", log: "≡",
+};
+
+/** The console asks for them at every key: they are the same until there is new data. */
+const made = new WeakMap<HoloState, { lang: string; entries: Entry[] }>();
 
 export function searchEntries(st: HoloState): Entry[] {
+  const lang = getLang();
+  const kept = made.get(st);
+  if (kept?.lang === lang) return kept.entries;
+  const entries = makeEntries(st);
+  made.set(st, { lang, entries });
+  return entries;
+}
+
+function makeEntries(st: HoloState): Entry[] {
   const out: Entry[] = [];
   const add = (icon: string, pick: string, name: string, sub: string, extra = "") => out.push({ icon, pick, name, sub, text: plain(`${name} ${sub} ${extra}`) });
   for (const h of st.hosts) add("◉", pickKey({ type: "host", id: h.id }), h.id, tHostRole(h.id));
   for (const s of st.sessions) add("✦", pickKey({ type: "session", session: s }), s.name, `${s.project} · ${s.host} · ${tSessionState(s.state)}`, `${s.mission ?? ""} ${s.lastPrompt ?? ""} ${s.pr ? `#${s.pr.number}` : ""}`);
   for (const c of st.hosts.flatMap((h) => h.containers)) {
-    const cve = c.vulns && (c.vulns.critical || c.vulns.high || fixAction(c)) ? `cve ${c.vulns.exploited ? "kev" : ""} ${worstText(c)}` : "";
+    const cve = hasCves(c) ? `cve ${c.vulns?.exploited ? "kev" : ""} ${worstText(c)}` : "";
     add("▣", pickKey({ type: "container", container: c }), c.name, `${c.host} · ${c.image}${c.tag ? `:${c.tag}` : ""}`, `${tFaction(c.faction)} ${c.stack ?? ""} ${cve}`);
   }
   for (const r of st.routes) add("⌁", pickKey({ type: "route", route: r }), r.url.replace(/^https?:\/\//, ""), r.host);
   for (const d of st.lan) add("⌂", pickKey({ type: "lan", device: d }), lanName(d), `${tWhat(d.what, d.brand)} · ${d.ip}`, `${d.mac} ${d.maker ?? ""} ${d.names.join(" ")} ${d.note ?? ""}`);
-  for (const [id, icon] of Object.entries(LISTED) as [ViewId, string][]) {
+  for (const [id, icon] of Object.entries(LISTED) as [ViewId, string | null][]) {
+    if (!icon) continue;
     const past = id === "log";
     const seen = new Set<string>();
-    for (const r of viewOf(id, st).rows) {
+    const { columns, rows } = viewOf(id, st);
+    for (const r of rows) {
       const name = (r.cells.name ?? r.cells.event).text;
       // the same thing happening again: the last time will do
-      if (past && seen.has(name)) continue;
-      seen.add(name);
-      const sub = Object.entries(r.cells).filter(([k, x]) => k !== "name" && k !== "event" && x.text.trim()).map(([, x]) => x.text).join(" · ");
-      out.push({ icon, pick: `view:${id}#${r.key}`, name, sub, text: plain(`${viewTitle(id)} ${searchable(r).text}`), past });
+      const what = r.key.replace(/^e:\d+:/, "");
+      if (past && seen.has(what)) continue;
+      seen.add(what);
+      // a column without a name is a mark for the eyes
+      const sub = columns.filter((k) => k.label && !k.hidden && k.id !== "name" && k.id !== "event").map((k) => r.cells[k.id]?.text.trim()).filter(Boolean).join(" · ");
+      // there is nothing to see of a source that is not set up
+      if (id === "sources" && st.sources[r.key.slice(4) as SourceKey].off) continue;
+      out.push({ icon, pick: viewPage(id, r.key), name, sub, text: plain(`${viewTitle(id)} ${searchable(r).text}`), past });
     }
   }
   return out;

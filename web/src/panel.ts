@@ -10,7 +10,7 @@ import { legendHtml } from "./legend.ts";
 import { factionColor, pickKey, statusKey, type Pick } from "./scene.ts";
 import { DigestView } from "./digestview.ts";
 import { consoleHelpHtml } from "./console.ts";
-import { eventGroup, eventPick, foldEvents, type LogGroup } from "./eventlog.ts";
+import { eventGroup, eventKey, eventPick, foldEvents, type LogGroup } from "./eventlog.ts";
 import { containerIssues, hostIssues } from "./issues.ts";
 import { isPocket, type Move, type Nav, type Page } from "./nav.ts";
 import { heroUrl, spriteUrl } from "./portraits.ts";
@@ -26,10 +26,10 @@ import { alertTask, containerTask, updatesTask } from "./tasks.ts";
 import { VulnView } from "./vulnview.ts";
 import { AccountView } from "./accountview.ts";
 import { canEdit, canLaunch } from "./auth.ts";
-import { SnoozeView, snoozeAlert, snoozeUpdate, snoozedHtml, snoozedUpdate } from "./snoozeview.ts";
+import { SnoozeView, snoozeAlert, snoozeUpdate, snoozedHtml, snoozedUpdate, unfoldSnoozed } from "./snoozeview.ts";
 import { JobsView } from "./jobsview.ts";
-import { PocketList, parseView } from "./pocketlist.ts";
-import { viewTitle } from "./consoleviews.ts";
+import { PocketList } from "./pocketlist.ts";
+import { parseView, viewPage, viewTitle, type ViewId } from "./consoleviews.ts";
 
 export type Tab = "fleet" | "systems" | "threats" | "routes" | "lan" | "log";
 /** A list inside a tab that a chip can lead to; the console has a view for each. */
@@ -39,6 +39,13 @@ type LogFilter = "all" | LogGroup;
 const TABS: Tab[] = ["fleet", "systems", "threats", "routes", "lan", "log"];
 /** Where the strip leads for each source: the tab that shows its data. */
 const SOURCE_TAB: Record<SourceKey, Tab> = { prometheus: "systems", grafana: "threats", sessions: "fleet", routes: "routes", lan: "lan", github: "fleet", quotas: "fleet" };
+/** The tab of the panel that has what each list of the console does. */
+const VIEW_TAB: Record<ViewId, Tab> = {
+  home: "fleet", sessions: "fleet", containers: "systems", machines: "systems", alerts: "threats", cves: "threats", updates: "systems", sites: "routes",
+  lan: "lan", log: "log", health: "systems", pulls: "fleet", worktrees: "systems", quotas: "fleet", sources: "systems",
+};
+/** Lights it up for a moment: without it, one already in view looks like a dead click. */
+const flash = (el: HTMLElement | null) => void el?.animate([{ background: "rgba(127, 227, 255, 0.45)" }, { background: "transparent" }], 1200);
 /** Pages that lie over whatever was open instead of taking its place. */
 const DIALOGS = ["settings", "search", "legend", "digest"];
 
@@ -278,7 +285,7 @@ export class Panel {
       else this.choose(this.resolve(to));
     });
     this.els.sources.addEventListener("click", (e) => {
-      if (isPocket()) return nav.open("view:sources");
+      if (isPocket()) return nav.open(viewPage("sources"));
       const b = (e.target as HTMLElement).closest<HTMLElement>("[data-src]");
       if (!b) return;
       if (this.textMode) return this.cb.onTextGo("systems", "#sources");
@@ -403,21 +410,33 @@ export class Panel {
 
   /** The same for what has no card: its row, in the list that has it. */
   private jumpToRow(page: string): void {
-    if (isPocket()) return this.nav.page === "search" ? this.nav.replace(page) : this.nav.open(page);
+    if (isPocket()) {
+      if (this.nav.page === "search") return this.nav.replace(page);
+      if (this.nav.page !== page) return this.nav.open(page);
+      // already there, but perhaps filtered out or out of sight
+      this.lists.show(page, true);
+      this.lists.render();
+      return void this.lists.reveal();
+    }
     const to = parseView(page);
     if (!to || !this.leaveForm(null)) return;
     if (this.textMode) return this.cb.onTextPick(page);
-    const source = to.id === "sources" ? (to.key?.replace(/^src:/, "") as SourceKey) : null;
-    const section = ({ pulls: "pulls", worktrees: "worktrees", health: "health", quotas: "quotas", sources: "sources" } as Partial<Record<typeof to.id, ListSection>>)[to.id];
+    // what is folded or filtered out would not be seen
     if (to.id === "worktrees") unfoldWorktrees();
+    if (to.id === "health") this.healthOpen = true;
+    if (to.key?.startsWith("put:")) unfoldSnoozed();
     if (to.id === "log") this.logFilter = "all";
+    const source = to.id === "sources" ? (to.key?.replace(/^src:/, "") as SourceKey | undefined) : undefined;
     if (source) this.source = source;
     this.selected = null;
     this.cb.onSelect(null);
     document.body.classList.remove("panel-hidden");
-    this.setTab(source ? SOURCE_TAB[source] : to.id === "log" ? "log" : to.id === "pulls" || to.id === "quotas" ? "fleet" : to.id === "alerts" || to.id === "updates" ? "threats" : "systems", false);
+    this.setTab(source ? SOURCE_TAB[source] : VIEW_TAB[to.id], false);
     this.render();
-    if (section) this.scrollToSection(section);
+    const row = [...this.els.body.querySelectorAll<HTMLElement>("[data-key]")].find((el) => el.dataset.key === to.key);
+    if (!row) return this.scrollToSection(to.id);
+    row.scrollIntoView({ block: "center" });
+    flash(row);
   }
 
   /** A row was chosen in the panel. */
@@ -506,7 +525,6 @@ export class Panel {
     row?.scrollIntoView({ block: "nearest" });
   }
 
-  /** A list further down a tab: without the flash, one already in view looks like a dead click. */
   /** The quotas have no card of their own next to the list that has them all: take the person there. */
   private showQuotas(): void {
     document.body.classList.remove("panel-hidden");
@@ -517,12 +535,13 @@ export class Panel {
     this.scrollToSection("quotas");
   }
 
-  private scrollToSection(section: ListSection): void {
+  /** A list further down a tab. */
+  private scrollToSection(section: ListSection | ViewId): void {
     const title = this.els.body.querySelector<HTMLElement>(`[data-section="${section}"]`);
     // the notice of a source that fails is at the top of its tab
     if (!title) this.els.body.scrollTop = 0;
     title?.scrollIntoView({ block: "start" });
-    title?.animate([{ background: "rgba(127, 227, 255, 0.45)" }, { background: "transparent" }], 1200);
+    flash(title);
   }
 
   private tickerGo(): void {
@@ -1031,8 +1050,9 @@ export class Panel {
   // --- lists -------------------------------------------------------------------
 
   /** A focusable row that selects `pick`. */
-  private row(pick: string, inner: string, cls = ""): string {
-    return `<li class="row ${cls}" data-pick="${esc(pick)}" tabindex="0" role="button">${inner}</li>`;
+  /** `key`: the one its row has in the console, when it is not its pick. */
+  private row(pick: string, inner: string, cls = "", key = ""): string {
+    return `<li class="row ${cls}"${key ? ` data-key="${esc(key)}"` : ""} data-pick="${esc(pick)}" tabindex="0" role="button">${inner}</li>`;
   }
 
   private rcTag(s: Session): string {
@@ -1079,7 +1099,7 @@ export class Panel {
 
   private healthRow(i: HealthItem): string {
     const inner = `<i class="state ${i.level === "ok" ? "ok" : i.level === "bad" ? "crit" : "high"}"></i><div class="grow"><strong>${esc(i.subject)}</strong><small>${esc(healthKind(i))} · ${esc(healthText(i))}</small></div>`;
-    return i.host ? this.row(`h:${i.host}`, inner) : `<li class="row plain">${inner}</li>`;
+    return i.host ? this.row(`h:${i.host}`, inner, "", `health:${i.id}`) : `<li class="row plain" data-key="${esc(`health:${i.id}`)}">${inner}</li>`;
   }
 
   /** What is wrong in sight, the rest folded. */
@@ -1164,7 +1184,7 @@ export class Panel {
     const inner = `<i class="state ${dot}${firing(a) ? "" : " pending"}"></i>
       <div class="grow"><strong>${esc(a.name)}</strong><small>${[a.host, firing(a) ? null : t("pending"), a.summary, a.since ? ago(Date.parse(a.since)) : null].filter(Boolean).map((x) => esc(x!)).join(" · ")}</small></div>
       <span class="lvl lvl-${a.level}">${esc(tLevel(a.level))}</span>${snoozeAlert(a)}`;
-    return this.row(`a:${a.host ?? ""}`, inner);
+    return this.row(`a:${a.host ?? ""}`, inner, "", `alert:${a.id}`);
   }
 
   private vulnRow(c: Container): string {
@@ -1258,7 +1278,8 @@ export class Panel {
           const pick = eventPick(e, st);
           const tone = e.kind === "alert_firing" ? (e.level === "critical" ? "bad-text" : e.level === "info" ? "" : "warn-text") : "";
           const text = `<em>${esc(fmt(e.at))}</em> <span class="${tone}">${esc(tEvent(e.kind, e.subject, e.host, e.detail, e.level))}</span>${also.length ? ` <span class="times" title="${esc([...new Set(also)].join(", "))}">+${also.length}</span><small class="phone-only">${esc([...new Set(also)].join(", "))}</small>` : n > 1 ? ` <span class="times">×${n} · ${esc(duration((e.at - from) / 1000))}</span>` : ""}`;
-          return pick ? `<li data-pick="${esc(pick)}" tabindex="0" role="button" class="link">${text}</li>` : `<li>${text}</li>`;
+          const key = `data-key="${esc(eventKey(e))}"`;
+          return pick ? `<li ${key} data-pick="${esc(pick)}" tabindex="0" role="button" class="link">${text}</li>` : `<li ${key}>${text}</li>`;
         })
         .join("")}</ul>`;
   }

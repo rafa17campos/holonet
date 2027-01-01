@@ -498,7 +498,7 @@ instead of the map with a panel, in four tabs:
 
 The lists of containers, CVEs, worktrees and sources are those of the console,
 with a field to filter them the same way (`web/src/pocketlist.ts`).
-`e2e/phone.test.ts` checks that a phone can reach everything in the state.
+`e2e/phone.test.ts` checks that a phone can reach every part of the state.
 
 Whatever you tap opens full screen, and the phone's back button or gesture
 closes it (`web/src/nav.ts`). Swipe a machine's page sideways for the next one.

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import type { Container, HoloState } from "../shared/types.ts";
-import { close, fake, listen, now, push, reset } from "./fake.ts";
+import { close, container, fake, listen, now, push, reset } from "./fake.ts";
 
 /**
  * Where a phone has each part of the state: what to tap, one after another, and
@@ -23,6 +23,7 @@ const PLACES: { [K in keyof HoloState]: ((st: HoloState) => Told) | null } = {
     const names = (list: Container[]) => list.map((c) => `${c.name}\n${c.host} ·`);
     return [
       { tap: [HOME], says: [...st.hosts.map((h) => h.id), "CPU 62%", "RAM 20%", "Disk 30%"] },
+      { tap: [HOME, '.pk-host[data-pick="h:beta"]'], says: ["GPU 51 °C", "uptime 3 d"] },
       { tap: more("view:containers"), says: [...names(all), "stopped", "2.0", "acme/db:1.0"] },
       { tap: more("view:cves"), says: [...names(all.filter((c) => c.vulns)), "high only"] },
       { tap: ['[data-pk="alerts"]'], says: [...st.hosts.flatMap((h) => h.alerts).map((a) => a.name), "1.0 → 2.0"] },
@@ -40,7 +41,7 @@ const PLACES: { [K in keyof HoloState]: ((st: HoloState) => Told) | null } = {
     { tap: ['[data-pk="sessions"]', '[data-wt="spare"] summary', '[data-wt="rest"] summary'], says: st.worktrees.map((w) => w.path) },
     { tap: [HOME, '.pk-card[data-page="view:worktrees"]'], says: st.worktrees.map((w) => w.path) },
   ],
-  quotas: () => [{ tap: [HOME], says: ["Claude", "92%", "even pace", "Codex", "please log in"] }],
+  quotas: () => [{ tap: [HOME], says: ["Claude", "92%", "40%", "even pace", "Codex", "please log in"] }],
   sources: () => [{ tap: more("view:sources"), says: ["Prometheus", "Grafana", "Sessions", "Public sites", "LAN", "GitHub", "HTTP 401", "answering", "not set up"] }],
 };
 
@@ -75,6 +76,13 @@ beforeEach(async () => {
 
 /** What can be read on the page that is open, or on the tab when there is none. */
 const text = async () => (await page.locator("body.pk-page .panel, body:not(.pk-page) .pocket").innerText()).replace(/[ \t]+/g, " ");
+/** Back on the tab: it is there under a page too, so seeing it is not enough. */
+const onTab = () => page.locator("body:not(.pk-page) .pocket").waitFor();
+const title = () => page.locator(".pk-bar strong").innerText();
+const inSight = async (sel: string) => {
+  const box = (await page.locator(sel).boundingBox())!;
+  return box.y >= 0 && box.y + box.height <= page.viewportSize()!.height;
+};
 const rows = () => page.locator(".pk-view .pk-row");
 const tap = async (...sels: string[]) => {
   for (const s of sels) await page.locator(s).first().tap();
@@ -117,9 +125,41 @@ test("a list: filtering it, a card from it, and back to where it was", async () 
   await field.fill("no such thing");
   await page.locator(".pk-view .empty").waitFor();
   await page.goBack();
-  assert.equal(await page.locator(".pocket .pk-host").first().isVisible(), true);
+  await onTab();
   await tap('.pk-more[data-page="view:containers"]');
   assert.equal(await rows().count(), 5, "come to anew, it is whole");
+
+  // one longer than the screen is left where it was
+  push((st) => {
+    for (let i = 10; i < 60; i++) st.hosts[1].containers.push(container("beta", `many${i}`));
+  });
+  await rows().filter({ hasText: "many59" }).waitFor();
+  const list = page.locator(".pk-view");
+  await rows().filter({ hasText: "many40" }).evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const was = await list.evaluate((el) => el.scrollTop);
+  assert.ok(was > 500);
+  await rows().filter({ hasText: "many40" }).tap();
+  await page.locator(".detail h2", { hasText: "many40" }).waitFor();
+  await page.goBack();
+  await list.waitFor();
+  assert.equal(await list.evaluate((el) => el.scrollTop), was);
+});
+
+test("stopped containers of a machine that is down are its problem, not theirs", async () => {
+  const line = page.locator('.pk-more[data-page="view:containers"]');
+  assert.match(await line.innerText(), /5 · 1 stopped/);
+  push((st) => st.hosts[2].containers.push(container("gamma", "asleep", { status: "exited" })));
+  await line.filter({ hasText: "6 · 1 stopped" }).waitFor();
+});
+
+test("what was put off is brought back from its list, which stays open", async () => {
+  await search("later");
+  await page.locator(".search [role=option]", { hasText: "Alert later" }).tap();
+  await tap('.pk-row.found [data-wake]');
+  await page.waitForFunction(() => document.querySelector<HTMLButtonElement>(".pk-row.found [data-wake]")?.disabled);
+  assert.deepEqual(fake.written.map((w) => [w.method, w.url, (w.body as { key: string }).key]), [["DELETE", "/api/snooze", "alert:later"]]);
+  assert.equal(await title(), "Alerts");
+  assert.ok(await page.locator(".pk-view").isVisible());
 });
 
 test("what fails or runs out leads somewhere", async () => {
@@ -136,50 +176,93 @@ test("what fails or runs out leads somewhere", async () => {
 });
 
 test("the search finds what has no card too, and takes to its row", async () => {
-  for (const [words, name, there] of [
-    ["tidy up", "Tidy up", ".pk-row.found"],
-    ["app-tidy", "tidy up", ".pk-row.found"],
-    ["alert disk", "Alert disk", ".pk-row.found"],
-    ["later", "Alert later", ".pk-row.found"],
-    ["example.com cert", "*.example.com", ".pk-row.found"],
-    ["401", "GitHub", ".pk-row.found"],
-    ["codex", "Codex", ".pk-row.found"],
-    ["gamma", "gamma", ".pk-hero"],
-    ["cve db", "db", ".detail h2"],
+  // the row it must land on, by its key, or the card where there is one
+  for (const [words, name, list, there] of [
+    ["#7", "Tidy up", "Open pull requests", '.pk-row.found[data-key^="pr:"]'],
+    ["app-tidy", "tidy up", "Worktrees", '.pk-row.found[data-key="wt:/work/app-tidy"]'],
+    ["alert disk", "Alert disk", "Alerts", '.pk-row.found[data-key="alert:disk"]'],
+    ["later", "Alert later", "Alerts", '.pk-row.found[data-key="put:alert:later"]'],
+    ["example.com cert", "*.example.com", "Backups and expiries", '.pk-row.found[data-key="health:c1"]'],
+    ["401", "GitHub", "Sources", '.pk-row.found[data-key="src:github"]'],
+    ["codex", "Codex", "Quota used", '.pk-row.found[data-key="q:codex"]'],
+    ["gamma", "gamma", "", ".pk-hero"],
+    ["cve db", "db", "alpha", ".detail h2"],
   ]) {
     await search(words);
     await page.locator(".search [role=option]", { hasText: name }).first().tap();
     await page.locator(there, { hasText: name }).waitFor();
+    assert.equal(await title(), list, words);
     // one step back is where the search was opened from
     await page.goBack();
-    await page.locator(".pocket .pk-host").first().waitFor();
+    await onTab();
   }
-  // the log goes last, and there can be more than fit
+  await search("cert");
+  assert.doesNotMatch(await page.locator(".search li", { hasText: "*.example.com" }).innerText(), /\bok\b/, "the mark of a row is for the eyes");
+  await page.goBack();
+  await onTab();
+});
+
+test("the search in a long log: what there is goes first, the rest is counted, and the row comes into sight", async () => {
   push((st) => {
+    st.hosts[0].cpu = 0.77;
+    st.events.unshift(...["flappy", "flappy", "other", "flappy"].map((subject, i) => ({ at: now - i * 1000, kind: "container_down" as const, host: "beta", subject, detail: "exited" })));
     for (let i = 0; i < 80; i++) st.events.push({ at: now - i * 1000, kind: "container_down", host: "beta", subject: `web${i}`, detail: "exited" });
   });
-  await page.waitForTimeout(100);
-  await search("web");
+  await page.locator(".pk-figs", { hasText: "77%" }).waitFor();
+  // the log starts with these very words; the containers only have them somewhere
+  await search("droid web");
   const found = await page.locator(".search [role=option] strong").allInnerTexts();
   assert.deepEqual(found.slice(0, 2), ["web", "web"]);
   assert.equal(found.length, 50);
   await page.locator(".search .none", { hasText: "more" }).waitFor();
+  // twice in a row, something else, and once more before: the last time will do
+  await page.locator(".search input").fill("flappy");
+  assert.equal(await page.locator(".search [role=option]").count(), 1);
+  await page.locator(".search input").fill("web71");
+  await page.locator(".search [role=option]").first().tap();
+  await page.locator(".pk-row.found", { hasText: "web71" }).waitFor();
+  assert.ok(await inSight(".pk-row.found"));
+  // asked for again from a keyboard, with the row filtered out
+  await page.locator(".pk-filter input").fill("nothing like it");
+  await page.locator(".pk-view .empty").waitFor();
+  await page.keyboard.press("Control+k");
+  await page.locator(".search input").fill("web71");
+  await page.keyboard.press("Enter");
+  await page.locator(".pk-row.found", { hasText: "web71" }).waitFor();
+  assert.ok(await inSight(".pk-row.found"));
 });
 
-test("nothing is cut off sideways on the phone, not even on a narrow one", async () => {
+test("nothing is cut off sideways on the phone, not even on a narrow one with long names", async () => {
+  const long = "a-name-without-a-single-gap-that-goes-on-for-more-than-sixty-letters";
+  push((st) => {
+    st.hosts[0].containers.push(container("alpha", long, { image: `registry.example.com/${long}`, vulns: { critical: 1, high: 1, medium: 0, low: 0, fixableCritical: 0, fixableHigh: 0 } }));
+    st.routes[0].url = `https://${long}.example.com`;
+    st.lan[0].names = [long];
+    st.worktrees[0].path = `/work/${long}`;
+    st.pulls[0].title = long;
+    st.events.unshift({ at: now, kind: "container_down", host: "alpha", subject: long, detail: "exited" });
+    st.sources.github.error = long;
+  });
+  await page.locator(".pocket", { hasText: long }).waitFor();
   const wide: string[] = [];
+  const check = async (sel: string, what: string) => {
+    const over = await page.locator(sel).evaluate((el) => el.scrollWidth - el.clientWidth);
+    if (over > 0) wide.push(`${what}: ${over} px`);
+  };
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 700 });
-    for (const id of ["containers", "cves", "sources"]) {
-      await tap(...more(`view:${id}`));
-      const over = await page.locator(".pk-view").evaluate((el) => el.scrollWidth - el.clientWidth);
-      if (over > 0) wide.push(`${id} at ${width}: ${over} px`);
+    await tap(HOME);
+    const pages = await page.locator(".pk-more").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.page!));
+    assert.equal(pages.length, 6);
+    for (const id of [...pages, "view:worktrees"]) {
+      await tap(`.pocket [data-page="${id}"]`);
+      await check(id.startsWith("view:") ? ".pk-view" : ".panel .body", `${id} at ${width}`);
       await page.goBack();
+      await onTab();
     }
     for (const tab of ["home", "sessions", "alerts"]) {
       await tap(`[data-pk="${tab}"]`);
-      const over = await page.locator(".pocket").evaluate((el) => el.scrollWidth - el.clientWidth);
-      if (over > 0) wide.push(`${tab} at ${width}: ${over} px`);
+      await check(".pocket", `${tab} at ${width}`);
     }
   }
   assert.deepEqual(wide, []);

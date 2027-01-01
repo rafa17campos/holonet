@@ -3,21 +3,11 @@
 // Their page is "view:<list>", or "view:<list>#<row>" to land on one of them.
 
 import type { HoloState } from "../../shared/types.ts";
-import { VIEWS, columnOf, searchable, viewOf, viewTitle, type Column, type Row, type View, type ViewId } from "./consoleviews.ts";
+import { columnOf, parseView, searchable, viewOf, viewTitle, type Column, type Row, type View, type ViewId } from "./consoleviews.ts";
 import { esc } from "./editor.ts";
 import { fill } from "./fill.ts";
 import { t } from "./i18n.ts";
 import { matches, parseQuery } from "./query.ts";
-
-/** What means nothing without the name of its column. */
-const NAMED = new Set(["critical", "patched", "high", "cve", "stack", "cpu", "ram", "disk", "containers", "uptime", "http", "checked", "since", "seen", "resets", "read", "from", "to", "branch", "path", "author", "updated", "presence"]);
-
-export function parseView(page: string | null): { id: ViewId; key: string | null } | null {
-  if (!page?.startsWith("view:")) return null;
-  const cut = page.indexOf("#");
-  const id = page.slice(5, cut < 0 ? undefined : cut);
-  return (VIEWS as readonly string[]).includes(id) ? { id: id as ViewId, key: cut < 0 ? null : page.slice(cut + 1) } : null;
-}
 
 export class PocketList {
   readonly el: HTMLElement;
@@ -51,7 +41,7 @@ export class PocketList {
     });
   }
 
-  /** `fresh`: come to anew, not back from one of its cards, which keeps what was typed. */
+  /** What the next render shows. `fresh`: come to anew, not back from one of its cards, which keeps what was typed. */
   show(page: string | null, fresh: boolean): void {
     const to = parseView(page);
     this.id = to?.id ?? null;
@@ -59,7 +49,6 @@ export class PocketList {
     if (!to) return;
     if (fresh) this.filters.delete(to.id);
     this.input.value = this.filters.get(to.id) ?? "";
-    this.render();
   }
 
   /** Brings the row the page is about into view; false when the page is about the whole list. */
@@ -87,8 +76,8 @@ export class PocketList {
       const cell = r.cells[c.id];
       if (!cell || c.id === "name" || c.id === "event") return "";
       // a dash, or a count of nothing, is a gap to fill in a table and noise here
-      if (!cell.text.trim() || cell.text === "—" || (NAMED.has(c.id) && cell.text === "0")) return "";
-      return NAMED.has(c.id) ? `<span><i>${esc(c.label)}</i> ${cell.html}</span>` : `<span class="c-${c.id}">${cell.html}</span>`;
+      if (!cell.text.trim() || cell.text === "—" || (c.named && cell.text === "0")) return "";
+      return c.named ? `<span><i>${esc(c.label)}</i> ${cell.html}</span>` : `<span class="c-${c.id}">${cell.html}</span>`;
     };
     const name = (r.cells.name ?? r.cells.event)?.html ?? "";
     // a card says it all when there is one; without it, what it leads to is a link

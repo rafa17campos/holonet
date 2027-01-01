@@ -2,12 +2,12 @@
 // each with its columns and rows. Everything the map or its panel shows has a
 // row here (e2e/console.test.ts checks it against the server's state).
 
-import { fixAction, fixUrgent } from "../../shared/fix.ts";
+import { fixAction, fixUrgent, hasCves } from "../../shared/fix.ts";
 import { isReady, waitingPulls } from "../../shared/pulls.ts";
 import { quotaLevel, quotaPace } from "../../shared/quotas.ts";
 import type { Alert, Container, HoloState, HostState, LanDevice, Quota, QuotaLimit, Session, Snoozed } from "../../shared/types.ts";
 import { esc } from "./editor.ts";
-import { eventGroup, eventPick, foldEvents } from "./eventlog.ts";
+import { eventGroup, eventKey, eventPick, foldEvents } from "./eventlog.ts";
 import { DISK_SOON_DAYS, fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
 import { ago, count, duration, fixShort, fixText, getLang, t, tEvent, tFaction, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind, worstText } from "./i18n.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
@@ -45,6 +45,16 @@ export const ALIASES: Record<ViewId, string[]> = {
 export const viewTitle = (v: ViewId): string =>
   t(({ home: "cxHome", sessions: "sessions", containers: "containers", machines: "textMachines", alerts: "alerts", cves: "cxCves", updates: "updates", sites: "cxSites", lan: "textLan", log: "tabLog", health: "cxHealth", pulls: "pullsTitle", worktrees: "wtTitle", quotas: "quotaTitle", sources: "cxSources" } as const)[v]);
 
+/** A list as a page or as something to jump to: "view:<list>", or "view:<list>#<row>" for one of its rows. */
+export const viewPage = (id: ViewId, key?: string): string => `view:${id}${key === undefined ? "" : `#${key}`}`;
+
+export function parseView(page: string | null): { id: ViewId; key: string | null } | null {
+  if (!page?.startsWith("view:")) return null;
+  const cut = page.indexOf("#");
+  const id = page.slice(5, cut < 0 ? undefined : cut);
+  return (VIEWS as readonly string[]).includes(id) ? { id: id as ViewId, key: cut < 0 ? null : page.slice(cut + 1) } : null;
+}
+
 export type Tone = "bad" | "warn" | "gold" | "upd" | "ok" | "off" | "";
 
 export interface Cell {
@@ -64,6 +74,8 @@ export interface Column {
   drop?: 1 | 2 | 3;
   /** Not shown, but "id:…" finds it. */
   hidden?: boolean;
+  /** What it says means nothing without its name: a phone, which has no header, writes it before. */
+  named?: boolean;
 }
 
 export interface Row {
@@ -186,7 +198,7 @@ function cveCell(x: Container): Cell {
   const v = x.vulns;
   if (!v) return h(dim("—"), null);
   const cls = fixUrgent(x) ? "bad" : fixAction(x) ? "warn" : "dim";
-  return { ...h(v.critical || v.high || fixAction(x) ? `<span class="cx-${cls}" title="${esc(worstText(x))}">${v.critical}<span class="cx-dim">/</span>${v.high}${v.exploited ? " KEV" : ""}</span>` : dim("0"), v.critical * 1000 + v.high), num: v.critical + v.high };
+  return { ...h(hasCves(x) ? `<span class="cx-${cls}" title="${esc(worstText(x))}">${v.critical}<span class="cx-dim">/</span>${v.high}${v.exploited ? " KEV" : ""}</span>` : dim("0"), v.critical * 1000 + v.high), num: v.critical + v.high };
 }
 
 function containerRow(x: Container, down: Set<string>, stale: boolean): Row {
@@ -393,19 +405,26 @@ function lanRow(d: LanDevice, fresh: boolean): Row {
   };
 }
 
-const stamp = (at: number) => new Date(at).toLocaleString(getLang(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+/** One for each language: making them is slow, and the log needs hundreds of dates. */
+const stamps = new Map<string, Intl.DateTimeFormat>();
+function stamp(at: number): string {
+  const lang = getLang();
+  if (!stamps.has(lang)) stamps.set(lang, new Intl.DateTimeFormat(lang, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
+  return stamps.get(lang)!.format(at);
+}
 
 function logRows(st: HoloState): Row[] {
   return foldEvents(st.events).map(({ e, n, from, also }) => {
     const cls: Tone = e.kind === "alert_firing" ? (e.level === "critical" ? "bad" : e.level === "info" ? "" : "warn") : /^(container|host|route|tunnel)_down$|blockade_start/.test(e.kind) ? "bad" : e.kind === "session_waiting" ? "gold" : "";
     const times = also.length ? ` +${also.length}: ${[...new Set(also)].join(", ")}` : n > 1 ? ` ×${n} · ${duration((e.at - from) / 1000)}` : "";
+    const time = stamp(e.at);
     const group = t(({ sessions: "logSessions", droids: "logDroids", web: "logWeb" } as const)[eventGroup(e)]);
     return {
-      key: `e:${e.at}:${e.kind}:${e.host}:${e.subject}`,
+      key: eventKey(e),
       pick: eventPick(e, st) ?? undefined,
       tone: cls,
       cells: {
-        time: { html: dim(stamp(e.at)), text: stamp(e.at), sort: -e.at, num: (Date.now() - e.at) / 1000 },
+        time: { html: dim(time), text: time, sort: -e.at, num: (Date.now() - e.at) / 1000 },
         type: h(dim(group)),
         host: c(e.host),
         event: h(`${tone(cls, tEvent(e.kind, e.subject, e.host, e.detail, e.level))}${dim(times)}`),
@@ -509,7 +528,7 @@ export function viewOf(id: ViewId, st: HoloState): View {
     }
     case "sessions":
       return {
-        columns: [{ id: "state", label: t("colState"), w: 15 }, name(34), { id: "since", label: t("cxSince"), w: 13 }, host(2), { id: "project", label: t("project"), w: 18, drop: 2 }, { id: "rc", label: "RC", w: 4 }, { id: "pr", label: "PR", w: 24, drop: 1 }, { id: "order", label: t("lastOrder"), drop: 1 }],
+        columns: [{ id: "state", label: t("colState"), w: 15 }, name(34), { id: "since", label: t("cxSince"), w: 13, named: true }, host(2), { id: "project", label: t("project"), w: 18, drop: 2 }, { id: "rc", label: "RC", w: 4 }, { id: "pr", label: "PR", w: 24, drop: 1 }, { id: "order", label: t("lastOrder"), drop: 1 }],
         rows: [...st.sessions].sort((a, b) => SESSION_ORDER[a.state] - SESSION_ORDER[b.state] || (b.stateSince ?? 0) - (a.stateSince ?? 0)).map(sessionRow),
         empty: t("noSessions"),
       };
@@ -518,7 +537,7 @@ export function viewOf(id: ViewId, st: HoloState): View {
       const stale = new Set(st.hosts.filter((x) => x.containersStale !== null).map((x) => x.id));
       const rank = (x: Container) => (stopped(x) && !down.has(x.host) ? 0 : fixUrgent(x) ? 1 : fixAction(x) ? 2 : x.update ? 3 : 4);
       return {
-        columns: [name(26), host(), { id: "state", label: t("colState"), w: 14 }, { id: "update", label: t("update"), w: 20, drop: 2 }, { id: "cve", label: t("cxCve"), w: 11 }, { id: "type", label: t("cxType"), w: 22, drop: 1 }, { id: "image", label: t("image"), drop: 1 }, { id: "stack", label: "Stack", w: 16, drop: 1 }],
+        columns: [name(26), host(), { id: "state", label: t("colState"), w: 14 }, { id: "update", label: t("update"), w: 20, drop: 2 }, { id: "cve", label: t("cxCve"), w: 11, named: true }, { id: "type", label: t("cxType"), w: 22, drop: 1 }, { id: "image", label: t("image"), drop: 1 }, { id: "stack", label: "Stack", w: 16, drop: 1, named: true }],
         rows: allContainers(st).sort((a, b) => rank(a) - rank(b) || a.host.localeCompare(b.host) || a.name.localeCompare(b.name)).map((x) => containerRow(x, down, stale.has(x.host))),
         note: st.hosts.filter((x) => staleText(x)).map((x) => tone("warn", `${x.id}: ${staleText(x)}`)).join(" · ") || undefined,
         empty: t("cxEmpty"),
@@ -526,30 +545,30 @@ export function viewOf(id: ViewId, st: HoloState): View {
     }
     case "machines":
       return {
-        columns: [name(14), { id: "state", label: t("colState"), w: 14, drop: 3 }, { id: "cpu", label: t("cpu"), w: 17 }, { id: "ram", label: t("ram"), w: 17 }, { id: "disk", label: t("disk"), w: 17 }, { id: "trend", label: t("cxCpu24"), w: 16, drop: 1 }, { id: "containers", label: t("cxCont"), w: 8, drop: 3 }, { id: "uptime", label: t("uptime"), w: 11, drop: 2 }, { id: "notes", label: t("colNotes"), drop: 2 }, { id: "role", label: t("cxRole"), w: 28, drop: 1 }],
+        columns: [name(14), { id: "state", label: t("colState"), w: 14, drop: 3 }, { id: "cpu", label: t("cpu"), w: 17, named: true }, { id: "ram", label: t("ram"), w: 17, named: true }, { id: "disk", label: t("disk"), w: 17, named: true }, { id: "trend", label: t("cxCpu24"), w: 16, drop: 1 }, { id: "containers", label: t("cxCont"), w: 8, drop: 3, named: true }, { id: "uptime", label: t("uptime"), w: 11, drop: 2, named: true }, { id: "notes", label: t("colNotes"), drop: 2 }, { id: "role", label: t("cxRole"), w: 28, drop: 1 }],
         rows: st.hosts.map((x) => hostRow(st, x)),
         empty: t("noHostsYet"),
       };
     case "alerts": {
       const list = [...st.hosts.flatMap((x) => x.alerts), ...st.strayAlerts].sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level] || Number(firing(b)) - Number(firing(a)));
       return {
-        columns: [{ id: "level", label: t("cxLevel"), w: 13 }, name(34), host(), { id: "state", label: t("colState"), w: 11, drop: 2 }, { id: "since", label: t("cxSince"), w: 13 }, { id: "summary", label: t("cxSummary"), drop: 2 }],
+        columns: [{ id: "level", label: t("cxLevel"), w: 13 }, name(34), host(), { id: "state", label: t("colState"), w: 11, drop: 2 }, { id: "since", label: t("cxSince"), w: 13, named: true }, { id: "summary", label: t("cxSummary"), drop: 2 }],
         rows: [...list.map(alertRow), ...st.snoozed.filter((s) => s.kind === "alert").map(putOffAlertRow)],
         empty: t("cxNoAlerts"),
       };
     }
     case "cves":
       return {
-        columns: [name(26), host(), { id: "critical", label: t("cxCrit"), w: 9 }, { id: "patched", label: t("cxPatched"), w: 11 }, { id: "high", label: t("cxHigh"), w: 7 }, { id: "kev", label: "KEV", w: 7, drop: 2 }, { id: "todo", label: t("cxTodo"), drop: 2 }, { id: "image", label: t("image"), w: 34, drop: 1 }],
+        columns: [name(26), host(), { id: "critical", label: t("cxCrit"), w: 9, named: true }, { id: "patched", label: t("cxPatched"), w: 11, named: true }, { id: "high", label: t("cxHigh"), w: 7, named: true }, { id: "kev", label: "KEV", w: 7, drop: 2 }, { id: "todo", label: t("cxTodo"), drop: 2 }, { id: "image", label: t("image"), w: 34, drop: 1 }],
         rows: allContainers(st)
-          .filter((x) => x.vulns && (x.vulns.critical || x.vulns.high || fixAction(x)))
+          .filter(hasCves)
           .sort((a, b) => Number(fixUrgent(b)) - Number(fixUrgent(a)) || Number(fixAction(b) !== null) - Number(fixAction(a) !== null) || b.vulns!.fixableCritical - a.vulns!.fixableCritical || b.vulns!.critical - a.vulns!.critical || b.vulns!.high - a.vulns!.high)
           .map(cveRow),
         empty: t("cxNoCves"),
       };
     case "updates":
       return {
-        columns: [name(26), host(), { id: "kind", label: t("cxKind"), w: 14 }, { id: "from", label: t("colFrom"), w: 20, drop: 2 }, { id: "to", label: t("colTo"), w: 20 }, { id: "notes", label: t("colNotes"), drop: 2 }, { id: "image", label: t("image"), w: 34, drop: 1 }],
+        columns: [name(26), host(), { id: "kind", label: t("cxKind"), w: 14 }, { id: "from", label: t("colFrom"), w: 20, drop: 2, named: true }, { id: "to", label: t("colTo"), w: 20, named: true }, { id: "notes", label: t("colNotes"), drop: 2 }, { id: "image", label: t("image"), w: 34, drop: 1 }],
         rows: [
           ...allContainers(st)
             .filter((x): x is Container & { update: NonNullable<Container["update"]> } => !!x.update)
@@ -561,7 +580,7 @@ export function viewOf(id: ViewId, st: HoloState): View {
       };
     case "sites":
       return {
-        columns: [name(), { id: "state", label: t("colState"), w: 17 }, { id: "http", label: "HTTP", w: 22 }, { id: "ms", label: "ms", w: 9 }, host(2), { id: "checked", label: t("cxChecked"), w: 14, drop: 1 }],
+        columns: [name(), { id: "state", label: t("colState"), w: 17 }, { id: "http", label: "HTTP", w: 22, named: true }, { id: "ms", label: "ms", w: 9 }, host(2), { id: "checked", label: t("cxChecked"), w: 14, drop: 1, named: true }],
         rows: st.routes.map(siteRow).sort((a, b) => Number(a.cells.state.sort) - Number(b.cells.state.sort)),
         note: st.routes.some((r) => r.blocked) ? `${tone("warn", `⛔ ${t("blockade")}`)} ${dim(t("blockadeHint"))}` : undefined,
         empty: t("cxEmpty"),
@@ -569,7 +588,7 @@ export function viewOf(id: ViewId, st: HoloState): View {
     case "lan": {
       const fresh = new Set(newLanDevices(st.lan, 7 * 86400_000).map((d) => d.mac));
       return {
-        columns: [name(30), { id: "what", label: t("colWhat"), w: 26 }, { id: "ip", label: t("colIp"), w: 15 }, { id: "seen", label: t("colSeen"), w: 14, drop: 3 }, { id: "presence", label: t("lanPresence"), w: 17, drop: 1 }, { id: "model", label: t("lanModel"), w: 26, drop: 2 }, { id: "serves", label: t("lanServices"), drop: 1 }, { id: "kind", label: t("cxType"), hidden: true }, { id: "mac", label: "MAC", hidden: true }],
+        columns: [name(30), { id: "what", label: t("colWhat"), w: 26 }, { id: "ip", label: t("colIp"), w: 15 }, { id: "seen", label: t("colSeen"), w: 14, drop: 3, named: true }, { id: "presence", label: t("lanPresence"), w: 17, drop: 1, named: true }, { id: "model", label: t("lanModel"), w: 26, drop: 2 }, { id: "serves", label: t("lanServices"), drop: 1 }, { id: "kind", label: t("cxType"), hidden: true }, { id: "mac", label: "MAC", hidden: true }],
         rows: st.lan.map((d) => lanRow(d, fresh.has(d.mac))),
         note: st.lan.length ? dim(`${st.lan.filter((d) => d.online).length} ${t("lanSummary")}${st.sources.lan.at ? ` · ${t("lanScanned").toLowerCase()} ${ago(st.sources.lan.at)}` : ""}`) : undefined,
         empty: t(st.sources.lan.off ? "lanOff" : "lanNoDevices"),
@@ -597,21 +616,21 @@ export function viewOf(id: ViewId, st: HoloState): View {
       };
     case "pulls":
       return {
-        columns: [{ id: "name", label: t("cxTitle") }, { id: "repo", label: "Repo", w: 24 }, { id: "number", label: "#", w: 6 }, { id: "state", label: t("colState"), w: 38, drop: 2 }, { id: "author", label: t("cxAuthor"), w: 18, drop: 1 }, { id: "updated", label: t("cxUpdated"), w: 13 }],
+        columns: [{ id: "name", label: t("cxTitle") }, { id: "repo", label: "Repo", w: 24 }, { id: "number", label: "#", w: 6 }, { id: "state", label: t("colState"), w: 38, drop: 2 }, { id: "author", label: t("cxAuthor"), w: 18, drop: 1, named: true }, { id: "updated", label: t("cxUpdated"), w: 13, named: true }],
         rows: st.pulls.map((p) => ({
           key: `pr:${p.url}`,
           tone: p.checks === "fail" || p.conflict ? "bad" : isReady(p) ? "warn" : p.draft ? "off" : "",
           cells: { name: h(`<b>${esc(p.title)}</b>`), repo: c(p.repo.split("/")[1] ?? p.repo), number: c(String(p.number), p.number), state: h(pullNotes(p).join(" · ")), author: c(p.author), updated: when(p.updatedAt) },
           url: p.url,
           copy: p.url,
-          more: p.repo,
+          more: `${p.repo} #${p.number}`,
         })),
         empty: t("cxNoPulls"),
       };
     case "worktrees": {
       const spare = spareMb(st.worktrees);
       return {
-        columns: [name(38), { id: "repo", label: "Repo", w: 18, drop: 2 }, { id: "size", label: t("cxSize"), w: 9 }, { id: "state", label: t("colState") }, { id: "branch", label: t("cxBranch"), w: 26, drop: 1 }, { id: "path", label: t("cxPath"), hidden: true }],
+        columns: [name(38), { id: "repo", label: "Repo", w: 18, drop: 2 }, { id: "size", label: t("cxSize"), w: 9 }, { id: "state", label: t("colState") }, { id: "branch", label: t("cxBranch"), w: 26, drop: 1, named: true }, { id: "path", label: t("cxPath"), hidden: true, named: true }],
         rows: st.worktrees.map((w) => ({
           key: `wt:${w.path}`,
           pick: w.session ? `s:${w.session}` : undefined,
@@ -627,7 +646,7 @@ export function viewOf(id: ViewId, st: HoloState): View {
     case "quotas": {
       const tip = nextJobText(st);
       return {
-        columns: [name(28), { id: "window", label: t("cxWindow"), w: 9 }, { id: "used", label: t("quotaTitle"), w: 26 }, { id: "resets", label: t("cxResets"), w: 14, drop: 3 }, { id: "notes", label: t("colNotes"), drop: 2 }, { id: "read", label: t("cxAnswered"), hidden: true }],
+        columns: [name(28), { id: "window", label: t("cxWindow"), w: 9 }, { id: "used", label: t("quotaTitle"), w: 26 }, { id: "resets", label: t("cxResets"), w: 14, drop: 3, named: true }, { id: "notes", label: t("colNotes"), drop: 2 }, { id: "read", label: t("cxAnswered"), hidden: true, named: true }],
         rows: quotaRows(st),
         note: tip ? `<span class="cx-ok">⛽ <b>${esc(tip.title)}</b></span> ${dim(tip.note)}` : undefined,
         empty: t("cxEmpty"),
@@ -635,7 +654,7 @@ export function viewOf(id: ViewId, st: HoloState): View {
     }
     case "sources":
       return {
-        columns: [name(24), { id: "state", label: t("colState"), w: 16 }, { id: "seen", label: t("cxAnswered"), w: 18, drop: 2 }, { id: "error", label: t("colNotes") }],
+        columns: [name(24), { id: "state", label: t("colState"), w: 16 }, { id: "seen", label: t("cxAnswered"), w: 18, drop: 2, named: true }, { id: "error", label: t("colNotes") }],
         rows: (Object.keys(st.sources) as (keyof HoloState["sources"])[]).map((k) => {
           const s = st.sources[k];
           const bad = sourceStale(st, k);
@@ -693,10 +712,8 @@ export function placeOf(pick: string): { view: ViewId; key: string } | null {
     case "g": return { view: "sites", key: "" };
     case "q": return { view: "quotas", key: "" };
     case "v": {
-      // a row by its list, for what has no card on the map ("view:pulls#pr:…")
-      const cut = pick.indexOf("#");
-      const view = pick.slice(5, cut);
-      return cut > 0 && (VIEWS as readonly string[]).includes(view) ? { view: view as ViewId, key: pick.slice(cut + 1) } : null;
+      const to = parseView(pick);
+      return to && { view: to.id, key: to.key ?? "" };
     }
   }
   return null;

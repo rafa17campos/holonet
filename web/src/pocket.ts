@@ -3,14 +3,14 @@
 // panel's own cards and lists, see Panel.showPage).
 
 import { waitingPulls } from "../../shared/pulls.ts";
-import { fixAction, fixUrgent, fixWaiting } from "../../shared/fix.ts";
+import { fixAction, fixUrgent, fixWaiting, hasCves } from "../../shared/fix.ts";
 import type { Alert, HoloState, HostState, Session } from "../../shared/types.ts";
 import type { Digest } from "../../shared/digest.ts";
 import { esc } from "./editor.ts";
 import { fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
 import { ago, count, fixCount, fixText, t, tHostRole, tSessionState, updateKind } from "./i18n.ts";
 import { hostIssues } from "./issues.ts";
-import { viewTitle } from "./consoleviews.ts";
+import { viewPage, viewTitle } from "./consoleviews.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { lowQuotaTexts, nextJobText, quotasHtml } from "./quotas.ts";
 import { pullLink, pullNotes, pullsHtml, size, spareMb, worktreesChip, worktreesHtml } from "./repos.ts";
@@ -141,8 +141,8 @@ export class PocketView {
       ...waitingPulls(st).map((p) => `<article class="pk-card warn"><strong>${pullLink(p, `${p.repo.split("/")[1]} #${p.number}`)}</strong><p>${esc(p.title)} · ${pullNotes(p).join(" · ")}</p></article>`),
       ...lowQuotaTexts(st).map((q) => card("warn", "q", q.title, q.note)),
       ...u.fresh.map((d) => card("warn", `l:${d.mac}`, t("lanNewChip").replace(/^./, (c) => c.toUpperCase()), `${d.names[0] ?? d.brand ?? ""} ${d.ip}`.trim())),
-      ...(worktreesChip(st) ? [leads("warn", "view:worktrees", `${size(spareMb(st.worktrees))} ${t("wtChip")}`, t("wtSpare"))] : []),
-      ...u.failing.map((k) => leads("warn", `view:sources#src:${k}`, `${sourceName(k)}: ${t("stale")}`, st.sources[k].error ?? "")),
+      ...(worktreesChip(st) ? [leads("warn", viewPage("worktrees"), `${size(spareMb(st.worktrees))} ${t("wtChip")}`, t("wtSpare"))] : []),
+      ...u.failing.map((k) => leads("warn", viewPage("sources", `src:${k}`), `${sourceName(k)}: ${t("stale")}`, st.sources[k].error ?? "")),
     ];
     const digest = this.panel.digestData;
     const tip = nextJobText(st);
@@ -162,8 +162,8 @@ export class PocketView {
         <i class="pk-go" aria-hidden="true">›</i></li>`;
     });
     const all = st.hosts.flatMap((h) => h.containers);
-    const stopped = all.filter((c) => c.status !== "running").length;
-    const cves = all.filter((c) => c.vulns && (c.vulns.critical || c.vulns.high || fixAction(c))).length;
+    const stopped = u.stopped.length;
+    const cves = all.filter(hasCves).length;
     const on = sourcesOn(st);
     const up = st.routes.filter((r) => r.ok).length;
     const more = (page: string, title: string, sub: string) => `<li class="pk-more" data-page="${page}" tabindex="0" role="button"><strong>${esc(title)}</strong><small>${esc(sub)}</small><i class="pk-go" aria-hidden="true">›</i></li>`;
@@ -175,12 +175,12 @@ export class PocketView {
       ${quotasHtml(st)}
       <h3>${esc(t("pkMore"))}</h3>
       <ul class="pk-list">
-        ${all.length ? more("view:containers", t("containers"), `${all.length}${stopped ? ` · ${stopped} ${t(stopped === 1 ? statusKey("exited") : "stoppedShort")}` : ""}`) : ""}
-        ${all.length ? more("view:cves", viewTitle("cves"), count(cves, "pkImage", "pkImages")) : ""}
+        ${all.length ? more(viewPage("containers"), t("containers"), `${all.length}${stopped ? ` · ${stopped} ${t(stopped === 1 ? statusKey("exited") : "stoppedShort")}` : ""}`) : ""}
+        ${all.length ? more(viewPage("cves"), viewTitle("cves"), count(cves, "pkImage", "pkImages")) : ""}
         ${st.routes.length ? more("list:routes", t("textSites"), `${up}/${st.routes.length} ${t("routeUp")}`) : ""}
         ${more("list:lan", t("textLan"), `${st.lan.filter((d) => d.online).length} ${t("lanSummary")}`)}
         ${more("list:log", t("textLog"), st.events[0] ? ago(st.events[0].at) : "")}
-        ${on.length ? more("view:sources", viewTitle("sources"), `${on.length - u.failing.length}/${on.length} ${t("pkAnswer")}`) : ""}
+        ${on.length ? more(viewPage("sources"), viewTitle("sources"), `${on.length - u.failing.length}/${on.length} ${t("pkAnswer")}`) : ""}
       </ul>`;
   }
 
@@ -229,7 +229,7 @@ export class PocketView {
     return `${p.digestData ? digestCard(p.digestData) : ""}
       ${calm ? `<p class="pk-calm">✓ ${esc(t("allClear"))}</p>` : ""}
       ${section(t("dgOutages"), "bad-text", [...u.down.map((h) => row(`h:${h.id}`, "crit", h.id, t("down"))), ...u.sites.map((r) => row(`r:${r.url}`, "crit", shortUrl(r.url), t("routeDown"))), ...u.tunnels.map((h) => row(`h:${h.id}`, "crit", h.id, `${t("tunnel")} ×0`))])}
-      ${section(t("stale"), "warn-text", [...u.quiet.map((h) => row(`h:${h.id}`, "high", h.id, tunnelText(h)!)), ...u.silent.map((h) => row(`h:${h.id}`, "high", h.id, staleText(h)!)), ...u.failing.map((k) => `<li class="row" data-page="view:sources#src:${k}" tabindex="0" role="button"><i class="state high"></i><div class="grow"><strong>${esc(sourceName(k))}</strong><small>${esc(st.sources[k].error ?? "")}</small></div></li>`)])}
+      ${section(t("stale"), "warn-text", [...u.quiet.map((h) => row(`h:${h.id}`, "high", h.id, tunnelText(h)!)), ...u.silent.map((h) => row(`h:${h.id}`, "high", h.id, staleText(h)!)), ...u.failing.map((k) => `<li class="row" data-page="${esc(viewPage("sources", `src:${k}`))}" tabindex="0" role="button"><i class="state high"></i><div class="grow"><strong>${esc(sourceName(k))}</strong><small>${esc(st.sources[k].error ?? "")}</small></div></li>`)])}
       ${section(t("critAlertsTitle"), "bad-text", u.critical.filter((a) => a.host).map((a) => p.alertRow(a)))}
       ${section(t("warnAlertsTitle"), "warn-text", u.warnings.filter((a) => a.host).map((a) => p.alertRow(a)))}
       ${section(t("infoAlertsTitle"), "", pending.map((a) => p.alertRow(a)))}
@@ -240,7 +240,7 @@ export class PocketView {
       ${p.healthHtml(st.health)}
       ${section(t("textVulns"), "bad-text", fixable.map((c) => row(`c:${c.host}/${c.name}`, "crit", c.name, `${c.host} · ${fixCount([c])} · ${fixText(c)}`)))}
       ${section(t("fixWaitTitle"), "warn-text", u.fixLater.map((c) => row(`c:${c.host}/${c.name}`, "high", c.name, `${c.host} · ${fixCount([c])} · ${fixText(c)}`)))}
-      ${unfixable ? `<p class="pk-rest" data-page="view:cves" tabindex="0" role="button">${esc(t("pkUnfixable").replace("{n}", String(unfixable)))} ›</p>` : ""}
+      ${unfixable ? `<p class="pk-rest" data-page="${viewPage("cves")}" tabindex="0" role="button">${esc(t("pkUnfixable").replace("{n}", String(unfixable)))} ›</p>` : ""}
       ${updates.length ? `<h3 class="upd">▲ ${esc(t("updates"))} · ${updates.length}</h3>${p.taskButton(updatesTask(updates), { kind: "updates" })}<ul class="list">${updates.map((c) => row(`c:${c.host}/${c.name}`, "upd", c.name, `${c.host} · ${c.tag} → ${c.update!.tag} · ${updateKind(c.update!.kind)}`)).join("")}</ul>` : ""}`;
   }
 }

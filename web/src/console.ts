@@ -189,7 +189,7 @@ export class Console {
       const at = this.rows.findIndex((r) => r.pick === pick);
       if (at >= 0) this.move(at);
     }
-    if (pick[0] === "g" || pick[0] === "q") return this.focusList();
+    if (pick[0] === "g" || pick[0] === "q" || (pick[0] === "v" && !to.key)) return this.focusList();
     this.openRow();
     this.focusList();
   }

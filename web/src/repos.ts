@@ -42,7 +42,7 @@ export function worktreeNotes(w: Worktree): string[] {
   ].filter(Boolean);
 }
 
-const pullRow = (p: OpenPull) => `<li class="row plain"><i class="state ${p.checks === "fail" || p.conflict ? "crit" : p.checks === "pending" || isReady(p) ? "high" : p.checks === "ok" ? "ok" : "idle"}"></i>
+const pullRow = (p: OpenPull) => `<li class="row plain" data-key="${esc(`pr:${p.url}`)}"><i class="state ${p.checks === "fail" || p.conflict ? "crit" : p.checks === "pending" || isReady(p) ? "high" : p.checks === "ok" ? "ok" : "idle"}"></i>
   <div class="grow"><strong>${pullLink(p, p.title)}</strong><small>${[esc(`${p.repo.split("/")[1]} #${p.number}`), ...pullNotes(p), esc(ago(p.updatedAt))].join(" · ")}</small></div></li>`;
 
 export const pullsHtml = (st: HoloState): string => (st.pulls.length ? `<h3 data-section="pulls">${esc(t("pullsTitle"))} · ${st.pulls.length}</h3><ul class="list compact">${st.pulls.map(pullRow).join("")}</ul>` : "");
@@ -50,7 +50,8 @@ export const pullsHtml = (st: HoloState): string => (st.pulls.length ? `<h3 data
 const worktreeRow = (w: Worktree) => {
   const inner = `<i class="state ${w.spare ? "high" : "ok"}"></i>
     <div class="grow"><strong>${esc(worktreeName(w))}</strong><small title="${esc(w.path)}">${[esc(w.repo), ...(w.title ? [esc(w.branch ?? t("wtNoBranch"))] : []), ...worktreeNotes(w)].join(" · ")}</small><small class="phone-only">${esc(w.path)}</small></div><span class="wt-size">${esc(size(w.mb))}</span>`;
-  return w.session ? `<li class="row" data-pick="${esc(`s:${w.session}`)}" tabindex="0" role="button">${inner}</li>` : `<li class="row plain">${inner}</li>`;
+  const key = `data-key="${esc(`wt:${w.path}`)}"`;
+  return w.session ? `<li class="row" ${key} data-pick="${esc(`s:${w.session}`)}" tabindex="0" role="button">${inner}</li>` : `<li class="row plain" ${key}>${inner}</li>`;
 };
 
 const open = new Set<string>();

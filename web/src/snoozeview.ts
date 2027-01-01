@@ -29,12 +29,14 @@ export const wakeButton = (s: Snoozed) => (canEdit() ? `<button class="btn small
 
 function row(s: Snoozed): string {
   const what = s.kind === "alert" ? s.subject : `${s.subject} ▲ ${s.detail === "digest" ? t("digest") : s.detail}`;
-  return `<li class="row"><i class="state pending"></i><div class="grow"><strong>${esc(what)}</strong>
+  return `<li class="row" data-key="${esc(`put:${s.key}`)}"><i class="state pending"></i><div class="grow"><strong>${esc(what)}</strong>
     <small>${esc([s.host, putOffUntil(s), s.reason, `${s.user}, ${ago(s.at)}`].filter(Boolean).join(" · "))}</small></div>
     ${wakeButton(s)}</li>`;
 }
 
 let listOpen = false;
+/** Somebody is looking for one of them. */
+export const unfoldSnoozed = () => void (listOpen = true);
 
 /** Everything put off, folded: out of the way, but never out of reach. */
 export const snoozedHtml = (list: Snoozed[]) =>

@@ -245,15 +245,40 @@ test("the prompt: anything by its name, a view with a filter, what was typed bef
   assert.deepEqual(await page.evaluate(() => [document.body.dataset.cxTheme, document.body.classList.contains("cx-crt")]), ["amber", false], "remembered");
 });
 
-test("the search of the map leads to what has no card: its list, in its tab", async () => {
+test("the search of the map leads to what has no card: its row, in its tab", async () => {
   await press("m");
-  for (const [words, name, there] of [["tidy up", "Tidy up", '[data-section="pulls"]'], ["app-tidy", "tidy up", ".wt[open]"], ["401", "GitHub", ".notice.bad"], ["nightly", "nightly", '[data-section="health"]'], ["log task s3", "task s3", ".log"]]) {
+  const find = async (words: string) => {
     await page.keyboard.press("Control+k");
     await page.locator(".search input").fill(words);
-    await page.locator(".search [role=option]", { hasText: name }).first().click();
-    await page.locator(`.panel .body ${there}`).first().waitFor();
-    assert.equal(await page.locator(".search").isVisible(), false);
+  };
+  await page.setViewportSize({ width: 1600, height: 420 }); // the lists do not fit
+  // the tab, and the row that must be in sight: folded, filtered out or further down
+  for (const [words, tab, key] of [
+    ["app-tidy", "systems", "wt:/work/app-tidy"],
+    ["#7", "fleet", "pr:https://github.com/acme/app/pull/7"],
+    ["nightly", "systems", "health:b1"],
+    ["example.com cert", "systems", "health:c1"],
+    ["alert soon", "threats", "alert:soon"],
+    ["alert stray", "threats", "alert:stray"],
+    ["alert later", "threats", "put:alert:later"],
+    ["log task s3", "log", `e:${fake.state.events[0].at}:session_done:alpha:task s3`],
+  ]) {
+    await find(words);
+    await page.locator(".search [role=option]").first().click();
+    await page.locator(`.tabs [data-tab="${tab}"][aria-selected="true"]`).waitFor();
+    const row = page.locator(`.panel .body [data-key="${key}"]`);
+    await row.waitFor();
+    const [box, list] = [(await row.boundingBox())!, (await page.locator(".panel .body").boundingBox())!];
+    assert.ok(box.y >= list.y - 1 && box.y + box.height <= list.y + list.height + 1, `${words}: out of sight`);
+    assert.equal(await row.evaluate((el) => el.getAnimations().length), 1, `${words}: not lit up`);
   }
+  await find("401");
+  await page.locator(".search [role=option]", { hasText: "GitHub" }).click();
+  await page.locator(".panel .body .notice.bad", { hasText: "HTTP 401" }).waitFor();
+  // one that is not set up has nothing to show
+  await find("not set up");
+  await page.locator(".search .none").waitFor();
+  await press("Escape");
   // and the console has them after ":"
   await page.click(".btn.view");
   await run("nightly");
