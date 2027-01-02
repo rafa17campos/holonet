@@ -269,10 +269,11 @@ test("asking for login challenges does not void anybody's", async () => {
   assert.equal((await passkeyLogin(used(key, first))).status, 401, "even signed again");
 });
 
-test("the page cannot be framed, and runs only its own files", async () => {
+test("the page cannot be framed, and runs only its own files and Cloudflare's visit counter", async () => {
   const csp = (await call("GET", "/")).headers.get("content-security-policy")!;
   assert.match(csp, /frame-ancestors 'none'/);
-  assert.doesNotMatch(csp, /script-src|unsafe-eval/, "scripts fall back to 'self'");
+  assert.match(csp, /(^|; )script-src 'self' https:\/\/static\.cloudflareinsights\.com;/);
+  assert.doesNotMatch(csp, /unsafe-eval/);
 });
 
 test("each passkey is for one address, and only those for this one can confirm", async () => {
