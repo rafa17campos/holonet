@@ -382,8 +382,9 @@ async function handleSnooze(req: IncomingMessage, res: ServerResponse): Promise<
 }
 
 // Only our own files, never inside another page's frame. The page sets style
-// attributes (bar widths, colours), hence the exception for styles.
-const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+// attributes (bar widths, colours), hence the exception for styles. The one for scripts is the visit counter
+// that Cloudflare adds to a site behind it (Web Analytics); it reports to this same address.
+const CSP = "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 function serveStatic(req: IncomingMessage, res: ServerResponse): void {
   let path: string;
