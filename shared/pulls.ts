@@ -12,8 +12,8 @@ const atWork = (p: OpenPull, st: Pick<HoloState, "sessions">) => st.sessions.som
 export function waitingPulls(st: Pick<HoloState, "pulls" | "sessions">): OpenPull[] {
   return st.pulls.filter((p) => !p.draft && !atWork(p, st) && (p.checks === "fail" || p.conflict || isReady(p)));
 }
-/** Green: only the merge is missing. */
-export const isReady = (p: OpenPull) => !p.draft && !p.conflict && p.checks === "ok";
+/** Green: only the merge is missing, and nobody has asked for it. */
+export const isReady = (p: OpenPull) => !p.merging && !p.draft && !p.conflict && p.checks === "ok";
 /** Does merging into this branch go to production? `deploys` as in MergeRules. */
 export const deploysFrom = (deploys: string[], p: Pick<OpenPull, "repo" | "base">) =>
   deploys.some((d) => {

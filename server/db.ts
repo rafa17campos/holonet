@@ -1,6 +1,6 @@
 // holonet.db (SQLite, built into Node): accounts, passkeys, sessions, the
-// audit log, the tasks given to Claude, the image each container last ran and
-// what was put off. What must not be lost half-written
+// audit log, the tasks given to Claude, the merges asked for, the image each
+// container last ran and what was put off. What must not be lost half-written
 // and is worth asking about lives here; metrics stay in Prometheus and the
 // settings in settings.json, which is meant to be read and edited by hand.
 //
@@ -45,6 +45,16 @@ const MIGRATIONS = [
   `ALTER TABLE passkeys ADD COLUMN rp_id TEXT;`,
   // the passkey that opened each session: without it, its sessions go too
   `ALTER TABLE sessions ADD COLUMN passkey TEXT;`,
+  // merges asked of the launcher. settle_at, in both: the launcher did not say how it went, and by
+  // then it will have happened or not; what is known for sure has none. sure: that can be relied on
+  `CREATE TABLE merges (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, user TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
+     status TEXT NOT NULL CHECK (status IN ('asked', 'merged', 'failed', 'unknown')),
+     branch TEXT, error TEXT, settle_at INTEGER, sure INTEGER NOT NULL
+   ) STRICT;
+   ALTER TABLE jobs ADD COLUMN settle_at INTEGER;`,
+  // the backups, disks, keys… last seen in Prometheus (health.ts): one that goes missing is missed after a restart too
+  `CREATE TABLE health (id TEXT PRIMARY KEY, item TEXT NOT NULL, seen_at INTEGER NOT NULL) STRICT;`,
 ];
 
 let open: { path: string; db: DatabaseSync } | null = null;

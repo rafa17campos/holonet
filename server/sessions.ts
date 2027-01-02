@@ -308,7 +308,7 @@ const hookSessions = new Map<string, HookSession>();
 /**
  * Hook sessions on disk: every change appends the session as one line, a
  * forgotten one appends a tombstone. Loading keeps the last line per key; the
- * file is compacted to the live sessions when it outgrows 1 MB.
+ * file is compacted to the live sessions past 1 MB, once it has doubled.
  */
 type HookLine = HookSession | { key: string; gone: true };
 let journal: Journal<HookLine> | null = null;
@@ -421,15 +421,31 @@ export function notificationState(type: string | null, message: string | null): 
   return "waiting";
 }
 
-/** Whoever has the hook token could make up sessions without end: the oldest of a machine makes room. */
+/**
+ * Whoever has the hook token could make up sessions without end: the oldest of
+ * a machine makes room, and so does the machine quiet for longest, unless it is
+ * one of the settings (40 at most).
+ */
 const MAX_PER_HOST = 200;
+const MAX_HOSTS = 50;
 function makeRoom(host: string): void {
-  const own = [...hookSessions.values()].filter((s) => s.host === host).sort((a, b) => a.lastEventAt - b.lastEventAt);
-  for (const s of own.slice(0, Math.max(0, own.length - MAX_PER_HOST + 1))) {
+  const all = [...hookSessions.values()].sort((a, b) => a.lastEventAt - b.lastEventAt);
+  const own = all.filter((s) => s.host === host);
+  const drop = own.slice(0, Math.max(0, own.length - MAX_PER_HOST + 1));
+  if (!own.length) {
+    // from the last heard to the quietest
+    const hosts = [...new Set(all.toReversed().map((s) => s.host))];
+    const spare = hosts.filter((h) => !settings().hosts.some((x) => x.id === h)).toReversed().slice(0, Math.max(0, hosts.length - MAX_HOSTS + 1));
+    drop.push(...all.filter((s) => spare.includes(s.host)));
+  }
+  for (const s of drop) {
     hookSessions.delete(s.key);
     persist({ key: s.key, gone: true });
   }
 }
+
+/** A date this far ahead of our clock, when the next one is this far behind it, was a mistake: it must not silence the session until it comes. */
+const AHEAD_MS = 5 * 60_000;
 
 /** Applies one hook report. Returns an error string for bad input. */
 export function applyHook(raw: unknown, now = Date.now()): string | null {
@@ -439,7 +455,11 @@ export function applyHook(raw: unknown, now = Date.now()): string | null {
   const key = `${host}/${ev.session_id}`;
   const prev = hookSessions.get(key);
   // Hooks post in the background, so a report can overtake an older one.
-  if (prev?.lastSentAt && report.sentAt && report.sentAt < prev.lastSentAt) return null;
+  // By the clock of the machine, which may be a while ahead of ours and still tell which came first.
+  if (prev?.lastSentAt && report.sentAt && report.sentAt < prev.lastSentAt) {
+    if (prev.lastSentAt <= now + AHEAD_MS || report.sentAt >= prev.lastSentAt - AHEAD_MS) return null;
+    prev.lastSentAt = 0;
+  }
   if (!prev) makeRoom(host);
   const s: HookSession = prev ?? {
     key,

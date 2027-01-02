@@ -14,7 +14,7 @@ import { eventGroup, eventKey, eventPick, foldEvents, type LogGroup } from "./ev
 import { containerIssues, hostIssues } from "./issues.ts";
 import { isPocket, type Move, type Nav, type Page } from "./nav.ts";
 import { heroUrl, spriteUrl } from "./portraits.ts";
-import { fillingUp, healthKind, healthText, staleText } from "./health.ts";
+import { fillingUp, forecastNote, healthKind, healthText, staleText } from "./health.ts";
 import { fill, swap } from "./fill.ts";
 import { allAsked, failingSources, sourceName, sourceNote, sourceShort, sourceStale, sourcesOn, unasked } from "./sources.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
@@ -39,7 +39,7 @@ type LogFilter = "all" | LogGroup;
 
 const TABS: Tab[] = ["fleet", "systems", "threats", "routes", "lan", "log"];
 /** Where the strip leads for each source: the tab that shows its data. */
-const SOURCE_TAB: Record<SourceKey, Tab> = { prometheus: "systems", grafana: "threats", sessions: "fleet", routes: "routes", lan: "lan", github: "fleet", quotas: "fleet" };
+const SOURCE_TAB: Record<SourceKey, Tab> = { prometheus: "systems", grafana: "threats", sessions: "fleet", routes: "routes", lan: "lan", github: "fleet", quotas: "fleet", launcher: "fleet" };
 /** The tab of the panel that has what each list of the console does. */
 const VIEW_TAB: Record<ViewId, Tab> = {
   home: "fleet", sessions: "fleet", containers: "systems", machines: "systems", alerts: "threats", cves: "threats", updates: "systems", sites: "routes",
@@ -1109,8 +1109,12 @@ export class Panel {
 
   /** "full in ~49 days · 0.35 GiB a day", when the disk is filling up. */
   private forecast(id: string): string {
-    const f = trendOf(id)?.forecast;
-    return f ? `<small class="${f.days < 30 ? "warn-text" : ""}">◔ ${esc(t("diskSoon").replace("{d}", String(f.days)))} · ${esc(f.mount)} · ${esc(t("diskPace").replace("{g}", String(f.gibPerDay)))}</small>` : "";
+    const tr = trendOf(id);
+    if (!tr) return "";
+    const f = tr.forecast;
+    const note = forecastNote(tr);
+    if (!f) return tr.forecastAt === null ? `<small>◔ ${esc(note)}</small>` : "";
+    return `<small class="${f.days < 30 ? "warn-text" : ""}">◔ ${esc(t("diskSoon").replace("{d}", String(f.days)))} · ${esc(f.mount)} · ${esc(t("diskPace").replace("{g}", String(f.gibPerDay)))}${note ? ` · ${esc(note)}` : ""}</small>`;
   }
 
   private charts(id: string): string {

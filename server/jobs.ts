@@ -4,9 +4,11 @@
 
 import type { Container, HoloState, Job, JobTask, VulnFinding } from "../shared/types.ts";
 import { audit, confirmed, type Who } from "./auth.ts";
+import { CONFIG } from "./config.ts";
 import { db } from "./db.ts";
-import { JobError, ask, launcherReady } from "./launcher.ts";
+import { JobError, OLDER, ask, TooOld, honoursDeadlines, launcherReady, mayBeDone } from "./launcher.ts";
 import type { Site } from "./passkeys.ts";
+import { GIVE_UP_MS, pacer } from "./settle.ts";
 import { snapshot } from "./state.ts";
 import { readTask, taskKey } from "./tasks.ts";
 import { notify } from "./telegram.ts";
@@ -49,6 +51,7 @@ const GRACE_MS = 60_000;
 
 function toJob(r: Row, sessions = snapshot().sessions): Job {
   const live = r.status === "open" && r.session ? sessions.find((s) => s.source === "registry" && s.id.startsWith(String(r.session))) : undefined;
+  const settling = r.settle_at !== null;
   const status = r.status as "starting" | "open" | "failed" | "closed";
   return {
     id: Number(r.id),
@@ -57,7 +60,7 @@ function toJob(r: Row, sessions = snapshot().sessions): Job {
     kind: r.kind as Job["kind"],
     subject: String(r.subject),
     // open for us, but gone from the machine: it ended by itself, or by hand
-    status: status === "open" && !live && Date.now() - Number(r.at) > GRACE_MS ? "ended" : status,
+    status: status === "open" && !live && Date.now() - Number(r.at) > GRACE_MS ? "ended" : settling && status === "starting" ? "checking" : settling && status === "failed" ? "unknown" : status,
     state: live?.state ?? null,
     url: live?.rcUrl ?? null,
     error: r.error === null ? null : String(r.error),
@@ -70,9 +73,45 @@ export function jobs(): Job[] {
 }
 const jobById = (id: number) => db().prepare("SELECT * FROM jobs WHERE id = ?").get(id) as Row | undefined;
 
-/** A restart in the middle of a launch: nobody will finish it. */
-export function settleJobs(): void {
-  db().prepare("UPDATE jobs SET status = 'failed', error = 'holonet restarted during the launch' WHERE status = 'starting'").run();
+/** A restart in the middle of a launch: nobody is waiting for the launcher to say how it went. */
+export function resumeJobs(): void {
+  db().prepare("UPDATE jobs SET settle_at = at + ? WHERE status = 'starting' AND settle_at IS NULL").run(CONFIG.launcherWaitMs + CONFIG.launcherLateMs);
+}
+
+const label = (r: { id: number; kind: string; subject: string }) => `#${r.id}, ${r.kind} ${r.subject}`.trim();
+function isOpen(user: string, r: Parameters<typeof label>[0], session: string, late = false): void {
+  db().prepare("UPDATE jobs SET status = 'open', session = ?, error = NULL, settle_at = NULL WHERE id = ?").run(session, r.id);
+  audit(user, "job_opened", { job: r.id, ...(late ? { late } : {}) });
+  notify(`Holonet: ${user} opened a Claude session (${label(r)}).`);
+}
+function isNot(user: string, r: Parameters<typeof label>[0], error: string, late = false): void {
+  db().prepare("UPDATE jobs SET status = 'failed', error = ?, settle_at = NULL WHERE id = ?").run(error, r.id);
+  audit(user, "job_failed", { job: r.id, error, ...(late ? { late } : {}) });
+  notify(`Holonet: ${user} tried to open a Claude session (${label(r)}) and it failed: ${error}`);
+}
+
+const due = pacer();
+/** Finds out about the launches nobody said the end of, from the sessions the launcher has opened. */
+export async function settleJobs(now = Date.now()): Promise<void> {
+  const rows = due(db().prepare("SELECT * FROM jobs WHERE status = 'starting'").all() as Row[], now);
+  if (!rows.length) return;
+  let older = false;
+  const list = await ask("/sessions").then((r) => r.sessions as { id: string; job: number; at: number | null }[], (err) => ((older = err instanceof TooOld), null));
+  for (const r of rows) {
+    const user = String(r.user);
+    const job = { id: Number(r.id), kind: String(r.kind), subject: String(r.subject) };
+    // the numbers start again with a new database: an older session is not this one
+    const found = list?.find((s) => s.job === job.id && (s.at ?? now) >= Number(r.at) - 5000);
+    if (found) isOpen(user, job, found.id, true);
+    else if (list && now > Number(r.settle_at)) isNot(user, job, "it took too long and no session was opened", true);
+    else if (now > Number(r.settle_at) + (older ? 0 : GIVE_UP_MS)) {
+      const error = String(r.error ?? "the launcher did not say");
+      // failed, but with its settle_at: that is how it is told from one that is known to have failed
+      db().prepare("UPDATE jobs SET status = 'failed', error = ? WHERE id = ?").run(error, job.id);
+      audit(user, "job_unknown", { job: job.id, error });
+      notify(`Holonet: nobody could say whether the Claude session ${user} asked for (${label(job)}) was opened: ${error}`);
+    }
+  }
 }
 
 export async function launch(who: Who, body: Record<string, unknown>, site: Site): Promise<Job> {
@@ -80,21 +119,25 @@ export async function launch(who: Who, body: Record<string, unknown>, site: Site
   if (!task) throw new JobError(400, "unknown task");
   if (!confirmed(who, `launch:${taskKey(task)}`, body.proof, site)) throw new JobError(403, "not confirmed");
   if (!launcherReady()) throw new JobError(503, "the launcher is not running");
+  const sure = await honoursDeadlines();
   const facts = await factsOf(task, snapshot());
   if (!facts) throw new JobError(409, "there is nothing to do about it any more");
   const subject = subjectOf(task);
-  if (jobs().some((j) => j.kind === task.kind && j.subject === subject && (j.status === "open" || j.status === "starting"))) throw new JobError(409, "there is already a session on this");
+  if (jobs().some((j) => j.kind === task.kind && j.subject === subject && (j.status === "open" || j.status === "starting" || j.status === "checking"))) throw new JobError(409, "there is already a session on this");
   const id = Number(db().prepare("INSERT INTO jobs (at, user, kind, subject, facts, status) VALUES (?, ?, ?, ?, ?, 'starting')").run(Date.now(), who.user, task.kind, subject, JSON.stringify(facts)).lastInsertRowid);
   audit(who.user, "job_launched", { job: id, kind: task.kind, subject });
   try {
     const { session } = await ask("/launch", { job: id, kind: task.kind, subject: `${task.kind} ${subject}`.trim(), lang: body.lang === "es" ? "es" : "en", facts });
-    db().prepare("UPDATE jobs SET status = 'open', session = ? WHERE id = ?").run(String(session), id);
-    notify(`Holonet: ${who.user} opened a Claude session (#${id}, ${task.kind} ${subject}).`);
+    isOpen(who.user, { id, kind: task.kind, subject }, String(session));
   } catch (err) {
-    const error = (err as Error).message;
-    db().prepare("UPDATE jobs SET status = 'failed', error = ? WHERE id = ?").run(error, id);
-    notify(`Holonet: ${who.user} tried to open a Claude session (#${id}, ${task.kind} ${subject}) and it failed: ${error}`);
-    throw err;
+    const said = (err as Error).message;
+    if (!mayBeDone(err, sure)) {
+      isNot(who.user, { id, kind: task.kind, subject }, said);
+      throw err;
+    }
+    const error = sure ? said : `${said}: ${OLDER}`;
+    db().prepare("UPDATE jobs SET error = ?, settle_at = ? WHERE id = ?").run(error, Date.now() + CONFIG.launcherLateMs, id);
+    audit(who.user, "job_checking", { job: id, error });
   }
   return toJob(jobById(id)!);
 }

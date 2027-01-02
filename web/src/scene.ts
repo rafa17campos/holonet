@@ -8,7 +8,7 @@ import { FUEL_PLACES, fuelOf, quotaLevel, type Fuel, type FuelPlace } from "../.
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { fuelKey, fuelTitle, refills, tankText, type Refill } from "./quotas.ts";
 import { NEBULA, nebulaArt, roomArt, windowArt, type RoomTheme } from "./rooms.ts";
-import { staleText } from "./health.ts";
+import { forecastNote, staleText } from "./health.ts";
 import { trendOf } from "./trends.ts";
 import { CELL, FALCON, LAN_ICON, RACK, TABLE, TANK, eyeArt, falconArt, gateArt, lampArt, lanIconArt, podArt, podGlowArt, rackArt, rackHeight, tableArt, tankArt } from "./art.ts";
 import { ago, fixShort, t, tFactionShort, tSessionState, tWhatShort } from "./i18n.ts";
@@ -848,7 +848,8 @@ export class Scene {
     this.snapRect(x - 4, y - 4, w + 8, h + 8);
     ctx.fillStyle = "#07131f";
     this.snapRect(x, y, w, h);
-    const note = trend.forecast ? t("diskFull").replace("{d}", String(trend.forecast.days)) : t("diskSteady");
+    const said = trend.forecast ? t("diskFull").replace("{d}", String(trend.forecast.days)) : trend.forecastAt !== null ? t("diskSteady") : "";
+    const note = [said, forecastNote(trend)].filter(Boolean).join(" · ");
     const footer = 14 * k;
     const lane = (h - footer) / 2;
     const chart = (values: (number | null)[], name: string, top: number, color: string) => {
@@ -1664,7 +1665,7 @@ export class Scene {
     this.hit({ x, y, w, h }, { type: "session", session: s });
   }
 
-  /** "campos-hub · free 16 min": where, what state, how long. */
+  /** "my-app · free 16 min": where, what state, how long. */
   private pilotNote(s: Session): string {
     // in a place of its own the machine is obvious; next to the pod or in the hangar it is not
     const own = ["bridge", "planet1", "planet2"].includes(this.placeOf(s.host) ?? "");

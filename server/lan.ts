@@ -22,6 +22,7 @@ import { connect as tlsConnect } from "node:tls";
 import { gunzipSync } from "node:zlib";
 import type { LanDevice, LanHa, LanKind, LanPast, LanPort, LanWhat, Settings } from "../shared/types.ts";
 import { CONFIG } from "./config.ts";
+import { isHomeNet } from "./settings.ts";
 
 // --- ports ---------------------------------------------------------------------
 
@@ -77,6 +78,7 @@ export function hostsOf(cidr: string): string[] {
   const [base, bitsText] = cidr.split("/");
   const bits = Number(bitsText);
   if (!(bits >= 22 && bits <= 30)) throw new Error(`refusing to scan ${cidr}: use a /22 to /30`);
+  if (!isHomeNet(cidr)) throw new Error(`refusing to scan ${cidr}: it is not a home network`);
   const size = 2 ** (32 - bits);
   const start = (ipToInt(base) & ~(size - 1)) >>> 0;
   return Array.from({ length: size - 2 }, (_, i) => intToIp(start + 1 + i));
@@ -435,11 +437,14 @@ export const clean = (s: string | null | undefined, n = 80) => {
   return t ? t.slice(0, n) : null;
 };
 
+/** Stops at the next "<", so that a page full of unfinished titles takes no longer than any other. */
+export const titleOf = (html: string) => clean(html.match(/<title[^<>]*>([^<]*)<\/title>/i)?.[1]?.replace(/&amp;/g, "&"));
+
 async function webInfo(ip: string, port: number): Promise<LanPort["web"]> {
   const scheme = TLS_PORTS.has(port) ? "https" : "http";
   try {
     const r = await httpGet(`${scheme}://${ip}:${port}/`, 2500);
-    const title = clean(r.body.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.replace(/&amp;/g, "&"));
+    const title = titleOf(r.body);
     const server = clean(String(r.headers.server ?? "")) ;
     const location = clean(String(r.headers.location ?? ""), 120);
     return { status: r.status, title, server, redirect: location, cert: r.cert };

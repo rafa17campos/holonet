@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,9 +56,16 @@ const socket = join(dir, "run/launcher.sock");
 writeFileSync(fake, `#!${process.execPath}
 const fs = require("node:fs"), db = ${JSON.stringify(join(dir, "agents.json"))}, args = process.argv.slice(2);
 const list = fs.existsSync(db) ? JSON.parse(fs.readFileSync(db, "utf8")) : [{ id: "11111111", kind: "background", name: "mine", startedAt: 1 }];
-if (args[0] === "agents") console.log(JSON.stringify(list));
+const slow = ${JSON.stringify(join(dir, "slow"))}, how = fs.existsSync(slow) ? fs.readFileSync(slow, "utf8") : "";
+if (args[0] === "agents" && how === "blind" && fs.existsSync(slow + "-bg")) process.exit(4);
+else if (args[0] === "agents") console.log(JSON.stringify(list));
 else if (args[0] === "stop") fs.writeFileSync(db, JSON.stringify(list.filter((a) => a.id !== args[1])));
-else {
+else if (how) {
+  // it starts it and is killed, does not list it yet or cannot list any; or it says no
+  fs.writeFileSync(slow + "-bg", "");
+  if (how === "killed") process.kill(process.pid, "SIGTERM");
+  if (how === "refused") console.error("Remote Control is not on for this account"), process.exit(1);
+} else {
   fs.writeFileSync(${JSON.stringify(join(dir, "last.json"))}, JSON.stringify({ args, env: process.env }));
   list.push({ id: String(Math.random()).slice(2, 10), kind: "background", name: args[args.indexOf("--name") + 1], startedAt: Date.now() });
   fs.writeFileSync(db, JSON.stringify(list));
@@ -110,4 +117,38 @@ test("the permission mode can be chosen, but not one without any check", async (
   assert.equal(args[args.indexOf("--permission-mode") + 1], "auto");
   const bypass = start("bypassPermissions");
   assert.equal(await new Promise((resolve) => bypass.once("exit", resolve)), 2);
+});
+
+test("what nobody waits for any more is not done, and a session can be found afterwards", async () => {
+  writeFileSync(join(dir, "agents.json"), "[]");
+  const socketPath = await new Promise<string>((resolve) => {
+    const other = spawn(process.execPath, ["launcher/main.ts"], { stdio: ["ignore", "pipe", "inherit"], env: { PATH: process.env.PATH, HOME: dir, LAUNCHER_WORKDIR: dir, LAUNCHER_DIR: join(dir, "run-late"), LAUNCHER_CLAUDE: fake, LAUNCHER_GH: fake, LAUNCHER_MERGE: "acme" } });
+    after(() => other.kill());
+    other.stdout.once("data", () => resolve(join(dir, "run-late/launcher.sock")));
+  });
+  rmSync(join(dir, "last.json"), { force: true });
+  const ref = { repo: "acme/app", number: 7, head: "a".repeat(40), base: "main", deleteBranch: true };
+  for (const [path, body] of [["/launch", { job: 21, kind: "container", lang: "en", facts: web }], ["/merge", ref]] as const) {
+    const late = await post(path, { ...body, deadline: Date.now() - 1 }, socketPath);
+    assert.equal(late.status, 503, JSON.stringify(late.body));
+  }
+  assert.ok(!existsSync(join(dir, "last.json")), "nothing was run");
+  assert.equal((await post("/launch", { job: 22, kind: "container", lang: "en", facts: web, deadline: Date.now() + 60_000 }, socketPath)).status, 200);
+  const list = await new Promise<{ sessions: { id: string; job: number }[] }>((resolve) => request({ socketPath, path: "/sessions" }, (res) => {
+    let text = "";
+    res.on("data", (d) => (text += d)).on("end", () => resolve(JSON.parse(text)));
+  }).end());
+  assert.deepEqual(list.sessions.map((s) => s.job), [22]);
+  for (const [how, status, error] of [
+    ["killed", 504, "it may be open: it was stopped (SIGTERM) and said nothing"],
+    ["not listed", 504, "it may be open: it is not among the sessions of Claude Code yet"],
+    ["blind", 504, "it may be open: it ended with code 4 and said nothing"],
+    ["refused", 502, "Remote Control is not on for this account"],
+  ] as const) {
+    writeFileSync(join(dir, "slow"), how);
+    rmSync(join(dir, "slow-bg"), { force: true });
+    const out = await post("/launch", { job: 23, kind: "container", lang: "en", facts: web }, socketPath);
+    assert.deepEqual([out.status, out.body.error], [status, error], how);
+  }
+  rmSync(join(dir, "slow"));
 });

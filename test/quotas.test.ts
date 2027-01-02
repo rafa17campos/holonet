@@ -18,7 +18,7 @@ process.env.HOLONET_CLAUDE_DIRS = join(dir, "claude");
 process.env.HOLONET_PROC_DIR = "/proc";
 process.env.HOLONET_LAUNCHER_SOCKET = join(dir, "run/launcher.sock");
 const { makePatch } = await import("../server/patch.ts");
-const { refreshPlans, snapshot } = await import("../server/state.ts");
+const { refreshLauncher, refreshPlans, snapshot } = await import("../server/state.ts");
 Object.assign(globalThis, { localStorage: { getItem: () => "en", setItem: () => undefined } });
 const { fuelTexts, fuelTitle, quotaPaceText, refills, tankText } = await import("../web/src/quotas.ts");
 const { mergeQuotas, quotaList, silentTools } = await import("../server/quotas.ts");
@@ -269,6 +269,8 @@ test("from the programs to an open page", async () => {
   const page = applyPatch(before, makePatch(before, snapshot()));
   assert.deepEqual(page.quotas.map((q) => [q.tool, q.error, ...q.limits.map((l) => Number(l.left!.toFixed(2)))]), [["claude", null, 0.05], ["codex", null, 0.5], ["agy", null, 0.6]]);
   assert.equal(page.sources.quotas.ok, true);
+  await refreshLauncher();
+  assert.equal(snapshot().sources.launcher.ok, true);
 
   const run = (tool: string) => JSON.parse(readFileSync(join(dir, `${tool}.json`), "utf8"));
   const claude = run("claude");
@@ -283,17 +285,42 @@ test("from the programs to an open page", async () => {
   rmSync(join(dir, "logged-out"));
 });
 
-test("a launcher that does not know, and none at all", async () => {
+test("a launcher that does not know, and none at all", async (t) => {
   launcher.kill();
   await new Promise((r) => launcher.once("exit", r));
   const old = createServer((_, res) => res.writeHead(404).end('{"error":"not found"}'));
   await new Promise<void>((r) => old.listen(socket, r));
+  t.after(() => old.close());
+  const told = async () => {
+    await refreshLauncher();
+    const { ok, off, error } = snapshot().sources.launcher;
+    return [ok, off ?? false, error];
+  };
+  assert.deepEqual(await told(), [false, false, "the launcher is older than holonet: restart it"]);
   await refreshPlans();
   const { ok, off, error } = snapshot().sources.quotas;
-  assert.deepEqual([ok, off, error], [false, undefined, "the launcher is older than holonet: restart it"]);
-  assert.ok(snapshot().quotas.every((q) => q.error && q.limits.length));
+  assert.deepEqual([ok, off, error], [true, undefined, null], "told once, by the launcher's own source");
+  assert.ok(snapshot().quotas.length && snapshot().quotas.every((q) => q.error === "the launcher is older than holonet: restart it" && q.at && q.limits.length));
   await new Promise((r) => old.close(r));
+  writeFileSync(socket, "");
+  assert.match(String((await told())[2]), /did not answer/, "killed: nobody listens at what it left");
   rmSync(socket, { force: true });
+  assert.deepEqual(await told(), [false, false, "the launcher is not running"], "its folder is there: it is set up, and stopped");
+  await refreshPlans();
+  assert.equal(snapshot().sources.quotas.ok, true);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 3600_000 });
+  await refreshPlans();
+  assert.equal(snapshot().sources.quotas.ok, true, "however long it has been");
+  t.mock.timers.reset();
+  assert.ok(snapshot().quotas.length && snapshot().quotas.every((q) => q.error === "the launcher is not running" && q.limits.length), "the last numbers stay, as old");
+  rmSync(join(dir, "run"), { recursive: true });
   await refreshPlans();
   assert.deepEqual([snapshot().quotas, snapshot().sources.quotas.off], [[], true]);
+  assert.deepEqual(await told(), [true, true, null]);
+  writeFileSync(join(dir, "run"), "");
+  assert.deepEqual(await told(), [true, true, null], "what docker-compose.yml puts there without one is not a folder");
+  rmSync(join(dir, "run"));
+  mkdirSync(join(dir, "run"));
+  await refreshPlans();
+  assert.deepEqual([(await told())[0], snapshot().sources.quotas.off], [false, true], "stopped, and nobody had asked for quotas");
 });

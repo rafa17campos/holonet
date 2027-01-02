@@ -14,8 +14,10 @@ import { collectHa } from "./homeassistant.ts";
 import { countPresence, presenceOf, readPresence, writePresence } from "./presence.ts";
 import type { PresenceBook } from "./presence.ts";
 import { settings } from "./settings.ts";
-import { collectHealth } from "./health.ts";
+import { collectHealth, forgetHealth, healthFailed, loadHealth } from "./health.ts";
+import { forgetTrends, trendsFailed } from "./trends.ts";
 import { githubOn, openPulls, withPrStates } from "./github.ts";
+import { OLDER, honoursDeadlines, launcherDown, launcherReady } from "./launcher.ts";
 import { noteImages } from "./images.ts";
 import { dropSpent, snooze, snoozes, withSnoozes } from "./snooze.ts";
 import { quotaList, refreshQuotas } from "./quotas.ts";
@@ -50,6 +52,7 @@ const sources: HoloState["sources"] = {
   lan: { ok: false, error: "not yet", at: null },
   github: { ok: false, error: "not yet", at: null },
   quotas: { ok: false, error: "not yet", at: null },
+  launcher: { ok: false, error: "not yet", at: null },
 };
 const off = (): SourceStatus => ({ ok: true, error: null, at: null, off: true });
 let primed = { infra: false, routes: false, sessions: false, alerts: false };
@@ -242,7 +245,9 @@ export async function refreshInfra(): Promise<void> {
     emit([...fresh, ...recovered(openOutages, fresh, infraUp(next))]);
     hosts = next;
     primed.infra = true;
-    sources.prometheus = failed.length ? partial(`${failed.length} queries failed: ${failed.join(", ")}`) : ok();
+    // also those of the slower rounds: what they say is old until they are answered
+    const unanswered = [...failed, ...healthFailed(), ...trendsFailed()];
+    sources.prometheus = unanswered.length ? partial(`${unanswered.length} queries failed: ${unanswered.join(", ")}`) : ok();
   } catch (err) {
     sources.prometheus = fail(err, sources.prometheus);
   }
@@ -261,6 +266,15 @@ export async function refreshInfra(): Promise<void> {
   dropSpent(hosts, answered ? alerts : null);
 }
 
+export function restoreHealth(): void {
+  health = loadHealth();
+}
+/** For another Prometheus: the health and the last 24 h of the one before go. */
+export function restartPrometheus(): void {
+  health = [];
+  forgetHealth();
+  forgetTrends();
+}
 export async function refreshHealth(): Promise<void> {
   health = await collectHealth(health);
 }
@@ -309,6 +323,17 @@ export async function viaGithub(part: string, ask: () => Promise<void>): Promise
   }
   const [error] = githubErrors.values();
   sources.github = error ? fail(error, sources.github) : ok();
+}
+
+/** The program on the host: stopped is not the same as never set up. */
+export async function refreshLauncher(): Promise<void> {
+  try {
+    if (launcherReady()) sources.launcher = (await honoursDeadlines()) ? ok() : partial(OLDER);
+    else if (launcherDown()) throw new Error("the launcher is not running");
+    else sources.launcher = off();
+  } catch (err) {
+    sources.launcher = fail(err, sources.launcher);
+  }
 }
 
 /** What is left of the plans of the AI tools. */

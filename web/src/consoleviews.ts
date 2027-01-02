@@ -8,14 +8,14 @@ import { quotaLevel, quotaPace } from "../../shared/quotas.ts";
 import type { Alert, Container, HoloState, HostState, LanDevice, Quota, QuotaLimit, Session, Snoozed } from "../../shared/types.ts";
 import { esc } from "./editor.ts";
 import { eventGroup, eventKey, eventPick, foldEvents } from "./eventlog.ts";
-import { DISK_SOON_DAYS, fillingUp, healthKind, healthText, staleText, tunnelText } from "./health.ts";
+import { DISK_SOON_DAYS, fillingUp, forecastNote, healthKind, healthText, staleText, tunnelText } from "./health.ts";
 import { ago, count, duration, fixShort, fixText, getLang, t, tEvent, tFaction, tHostRole, tLanKind, tLevel, tSessionState, tWhat, updateKind, worstText } from "./i18n.ts";
 import { lanName, lanRealName, lanTitles, newLanDevices } from "./landevices.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { mergeButton } from "./mergeview.ts";
 import { plain } from "./query.ts";
 import { lowQuotaTexts, nextJobText, quotaError, quotaName, quotaPaceText, quotaUsed, quotaWindow } from "./quotas.ts";
-import { checksHtml, pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes, worktreesChip } from "./repos.ts";
+import { checksHtml, pullAuthor, pullLink, pullNotes, size, spareMb, worktreeName, worktreeNotes, worktreesChip } from "./repos.ts";
 import { factionColor, pickKey, statusKey } from "./scene.ts";
 import { putOffUntil, snoozeAlert, snoozeUpdate, wakeButton } from "./snoozeview.ts";
 import { failingSources, sourceName, sourceNote, sourceStale, unasked } from "./sources.ts";
@@ -233,7 +233,9 @@ function containerRow(x: Container, down: Set<string>, stale: boolean): Row {
 }
 
 function hostNotes(st: HoloState, x: HostState): string {
-  const forecast = trendOf(x.id)?.forecast;
+  const trend = trendOf(x.id);
+  const forecast = trend?.forecast;
+  const note = trend ? forecastNote(trend) : "";
   const alerts = x.alerts.filter(firing).filter((a) => a.level !== "info");
   const cves = x.containers.filter(fixUrgent).length;
   const ups = x.containers.filter((k) => k.update).length;
@@ -244,7 +246,7 @@ function hostNotes(st: HoloState, x: HostState): string {
     staleText(x) ? tone("warn", staleText(x)!) : "",
     tunnelText(x) ? tone("warn", tunnelText(x)!) : "",
     ...ailing.map((i) => tone(i.level === "bad" ? "bad" : "warn", `${healthKind(i)}: ${healthText(i)}`)),
-    forecast ? tone(forecast.days < DISK_SOON_DAYS ? "warn" : "", `${t("diskSoon").replace("{d}", String(forecast.days))} (${forecast.mount})`) : "",
+    forecast ? tone(forecast.days < DISK_SOON_DAYS ? "warn" : "", `${t("diskSoon").replace("{d}", String(forecast.days))} (${forecast.mount})${note ? ` · ${note}` : ""}`) : trend?.forecastAt === null ? dim(note) : "",
     ups ? tone("upd", `▲ ${ups}`) : "",
     x.gpu ? esc(`GPU ${x.gpu.load === null ? "—" : `${Math.round(x.gpu.load * 100)}%`}${x.gpu.tempC !== null ? ` ${x.gpu.tempC} °C` : ""}`) : "",
     x.tunnelConnections !== null ? tone(x.tunnelConnections ? "" : "bad", `${t("tunnel")} ×${x.tunnelConnections}`) : "",
@@ -626,11 +628,11 @@ export function viewOf(id: ViewId, st: HoloState): View {
       };
     case "pulls":
       return {
-        columns: [{ id: "name", label: t("cxTitle") }, { id: "repo", label: "Repo", w: 24 }, { id: "number", label: "#", w: 6 }, { id: "state", label: t("colState"), w: 38, drop: 2 }, { id: "author", label: t("cxAuthor"), w: 18, drop: 1, named: true }, { id: "updated", label: t("cxUpdated"), w: 13, named: true }],
+        columns: [{ id: "name", label: t("cxTitle") }, { id: "repo", label: "Repo", w: 24 }, { id: "number", label: "#", w: 6 }, { id: "state", label: t("colState"), w: 38, drop: 2 }, { id: "author", label: t("cxAuthor"), w: 20, named: true }, { id: "updated", label: t("cxUpdated"), w: 13, drop: 2, named: true }],
         rows: st.pulls.map((p) => ({
           key: `pr:${p.url}`,
           tone: p.checks === "fail" || p.conflict ? "bad" : isReady(p) ? "warn" : p.draft ? "off" : "",
-          cells: { name: h(`<b>${esc(p.title)}</b>`), repo: c(p.repo.split("/")[1] ?? p.repo), number: c(String(p.number), p.number), state: h(pullNotes(p).join(" · ")), author: c(p.author), updated: when(p.updatedAt) },
+          cells: { name: h(`<b>${esc(p.title)}</b>`), repo: c(p.repo.split("/")[1] ?? p.repo), number: c(String(p.number), p.number), state: h(pullNotes(p).join(" · ")), author: h(pullAuthor(p)), updated: when(p.updatedAt) },
           url: p.url,
           copy: p.url,
           acts: mergeButton(p, st),

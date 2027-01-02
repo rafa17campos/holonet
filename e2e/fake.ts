@@ -79,6 +79,7 @@ export const full = (): HoloState => ({
   health: [
     { id: "b1", kind: "backup", host: "beta", subject: "nightly", level: "bad", at: now - 9 * DAY },
     { id: "c1", kind: "cert", host: null, subject: "*.example.com", level: "ok", at: now + 60 * DAY, cert: { issuer: "Acme CA", sites: ["app.example.com"] } },
+    { id: "d1", kind: "disk", host: "gamma", subject: "sdq", level: "warn", at: null, goneSince: now - 3 * HOUR, disk: { failing: false, reallocated: 0, pending: 0, years: 2 } },
     { id: "r1", kind: "reboot", host: "alpha", subject: "alpha", level: "warn", at: now - 2 * DAY },
   ],
   snoozed: [
@@ -86,12 +87,12 @@ export const full = (): HoloState => ({
     { key: "update:alpha/cache", kind: "update", host: "alpha", subject: "cache", detail: "3.0", until: null, reason: "", user: "alice", at: now - HOUR },
   ],
   pulls: [
-    { repo: "acme/app", number: 7, title: "Tidy up", url: "https://github.com/acme/app/pull/7", draft: false, author: "alice", updatedAt: now - HOUR, checks: "ok", conflict: false, head: "7".repeat(40), base: "main", autoDelete: false, merge: "deploys" },
-    { repo: "acme/lib", number: 9, title: "Later", url: "https://github.com/acme/lib/pull/9", draft: true, author: "bob", updatedAt: now - DAY, checks: null, conflict: false, head: "9".repeat(40), base: "main", autoDelete: true, merge: "merges" },
+    { repo: "acme/app", number: 7, title: "Tidy up", url: "https://github.com/acme/app/pull/7", draft: false, author: "alice", fork: false, updatedAt: now - HOUR, checks: "ok", conflict: false, head: "7".repeat(40), base: "main", autoDelete: false, merge: "deploys" },
+    { repo: "acme/lib", number: 9, title: "Later", url: "https://github.com/acme/lib/pull/9", draft: true, author: "bob", fork: true, updatedAt: now - DAY, checks: null, conflict: false, head: "9".repeat(40), base: "main", autoDelete: true, merge: "merges" },
   ],
   worktrees: [
     { repo: "app", path: "/work/app-tidy", branch: "tidy", title: "tidy up", session: null, pr: null, mb: 6000, usedAt: now - 9 * DAY, dirty: 0, own: 0, locked: false, spare: true },
-    { repo: "app", path: "/work/app-wip", branch: "wip", title: null, session: "s2", pr: null, mb: 200, usedAt: now, dirty: 2, own: 1, locked: false, spare: false },
+    { repo: "app", path: "/work/app-wip", branch: "wip", title: null, session: "s2", pr: null, prUnknown: true, mb: 200, usedAt: now, dirty: 2, own: 1, locked: false, spare: false },
   ],
   quotas: [
     { tool: "claude", at: now, error: null, limits: [{ scope: null, hours: 5, left: 0.08, resetsAt: now + HOUR }, { scope: null, hours: 168, left: 0.6, resetsAt: now + 3 * DAY }] },
@@ -99,13 +100,13 @@ export const full = (): HoloState => ({
   ],
   sources: {
     prometheus: answered, grafana: answered, sessions: answered, routes: answered, lan: answered,
-    github: { ok: false, error: "HTTP 401", at: now - HOUR }, quotas: { ok: true, error: null, at: null, off: true },
+    github: { ok: false, error: "HTTP 401", at: now - HOUR }, quotas: { ok: true, error: null, at: null, off: true }, launcher: answered,
   },
 });
 
 // --- a server that says only that ----------------------------------------------------------
 
-const trends: Trends = { at: now, stepS: 3600, hosts: { alpha: { cpu: [0.1, 0.9, 0.3], mem: [0.2, 0.2, 0.2], disk: [0.3, 0.3, 0.3], forecast: { mount: "/", days: 9, gibPerDay: 2 } } } };
+const trends: Trends = { at: now, stepS: 3600, hosts: { alpha: { cpu: [0.1, 0.9, 0.3], mem: [0.2, 0.2, 0.2], disk: [0.3, 0.3, 0.3], forecast: { mount: "/", days: 9, gibPerDay: 2 }, forecastAt: now - 3 * HOUR }, beta: { cpu: [0.1, 0.1, 0.1], mem: [0.2, 0.2, 0.2], disk: [null, null, null], forecast: null, forecastAt: null } } };
 export const finding = { id: "CVE-2099-0001", pkg: "libacme", installed: "1.0", fixed: "1.1", severity: "CRITICAL", title: "A made-up flaw" };
 const details: VulnDetails = { host: "alpha", container: "web", tag: "1.0", scannedAt: new Date(now - 3 * DAY).toISOString(), findings: [finding], assessed: [], canMark: true };
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp", ".json": "application/json" };

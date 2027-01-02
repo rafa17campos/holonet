@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +14,8 @@ import { parseList, slugOf, worktrees, type FoundWorktree } from "../launcher/wo
 process.env.HOLONET_DATA_DIR = mkdtempSync(join(tmpdir(), "holonet-wt-"));
 const { readPulls } = await import("../server/github.ts");
 const { canMerge, deploysFrom, waitingPulls } = await import("../shared/pulls.ts");
-const { isSpare, worksIn } = await import("../server/worktrees.ts");
+const { isSpare, refreshWorktrees, worksIn, worktreeList } = await import("../server/worktrees.ts");
+const { CONFIG } = await import("../server/config.ts");
 
 test("worktrees: what is only there, what it frees and who is left out", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "holonet-repos-")));
@@ -58,6 +61,83 @@ test("a worktree can go only when nothing would be lost with it", () => {
   assert.ok(spare(found({ own: 2 }), pr("merged")), "squashed: the commits are in the pull request");
   assert.ok(!spare(found({ own: 2 }), pr("merged", "older")), "commits made after the merge");
   assert.ok(!spare(found({ own: 2 }), pr("closed")));
+  assert.ok(!isSpare({ found: found(), pr: undefined }, old, false, now), "nobody has said whether it has a pull request");
+});
+
+test("a pull request nobody has said anything about is not the same as none", async (t) => {
+  const box = mkdtempSync(join(tmpdir(), "holonet-wtl-"));
+  const path = join(box, "l.sock");
+  const names = Array.from({ length: 65 }, (_, i) => `b${i}`);
+  const old = Date.now() - 9 * 86400_000;
+  const at = (branch: string, over: object = {}) => ({ repo: "app", slug: "acme/app", path: `/w/${branch}`, branch, head: "abc", mb: 1, usedAt: old, dirty: 0, own: 0, locked: false, ...over });
+  const found = [at("done", { own: 2 }), ...names.map((n) => at(n)), at("hidden", { slug: "acme/hidden" }), at("elsewhere", { slug: null })];
+  const launcher = createServer((_, res) => res.end(JSON.stringify({ worktrees: found }))).listen(path);
+  const real = { ...CONFIG };
+  const realFetch = globalThis.fetch;
+  t.after(() => {
+    launcher.close();
+    Object.assign(CONFIG, real);
+    globalThis.fetch = realFetch;
+  });
+  await once(launcher, "listening");
+  writeFileSync(join(box, "token"), "t");
+  Object.assign(CONFIG, { launcherSocket: path, githubTokenFile: "" });
+  const told = (branch: string, now = Date.now()) => {
+    const row = worktreeList([], now).find((w) => w.path === `/w/${branch}`)!;
+    return [row.pr?.number ?? null, row.prUnknown ?? false, row.spare];
+  };
+
+  await refreshWorktrees();
+  assert.deepEqual([told("b0"), told("elsewhere")], [[null, true, false], [null, false, true]], "without a token");
+
+  CONFIG.githubTokenFile = join(box, "token");
+  let down: boolean | "second" = true;
+  globalThis.fetch = (async (_: string, init: { body: string }) => {
+    if (down === true || (down && init.body.includes('\\"b64\\"'))) return new Response("", { status: 502 });
+    const data: Record<string, unknown> = {};
+    for (const [, alias, name, branch] of JSON.parse(init.body).query.matchAll(/(b\d+): repository\(owner: "acme", name: "(\w+)"\) \{ pullRequests\(headRefName: "(\w+)"/g)) {
+      data[alias] = name === "hidden" ? null : { pullRequests: { nodes: branch === "done" ? [{ number: 8, url: "https://github.com/acme/app/pull/8", state: "MERGED", headRefOid: "abc" }] : branch === "b64" ? [{ number: 7, url: "https://github.com/acme/app/pull/7", state: "OPEN", headRefOid: "abc" }] : [] } };
+    }
+    return Response.json({ data });
+  }) as typeof fetch;
+  t.mock.method(console, "error", () => undefined);
+  await refreshWorktrees();
+  assert.deepEqual(told("b0"), [null, true, false], "GitHub down since the start");
+
+  down = false;
+  await refreshWorktrees();
+  assert.deepEqual([told("b0"), told("b64"), told("hidden")], [[null, false, true], [7, false, false], [null, true, false]], "all of them are asked about, however many");
+
+  down = true;
+  await refreshWorktrees();
+  assert.deepEqual([told("b0"), told("b64")], [[null, false, true], [7, false, false]], "what it said last is kept");
+
+  // not for ever: a pull request may have been opened since
+  const now = Date.now();
+  const MIN = 60_000;
+  await refreshWorktrees(now + 30 * MIN);
+  assert.deepEqual(told("b0", now + 30 * MIN), [null, false, true]);
+  await refreshWorktrees(now + 40 * MIN);
+  assert.deepEqual([told("b0", now + 40 * MIN), told("elsewhere", now + 40 * MIN)], [[null, true, false], [null, false, true]]);
+
+  down = "second";
+  await refreshWorktrees(now + 50 * MIN);
+  assert.deepEqual([told("b0", now + 50 * MIN), told("b64", now + 50 * MIN)], [[null, false, true], [null, true, false]], "a batch that fails does not take the others with it");
+
+  // the launcher stopped: they are still there, and after a while nobody knows how
+  CONFIG.launcherSocket = join(box, "stopped.sock");
+  await refreshWorktrees(now + 60 * MIN);
+  assert.deepEqual(told("elsewhere", now + 60 * MIN), [null, false, true]);
+  assert.deepEqual(told("elsewhere", now + 90 * MIN), [null, false, false]);
+  assert.deepEqual([told("done", now + 90 * MIN), worktreeList([], now + 90 * MIN).find((w) => w.path === "/w/done")!.own], [[8, false, false], 0], "what GitHub had said by then still holds");
+  CONFIG.launcherSocket = path;
+
+  CONFIG.githubTokenFile = "";
+  await refreshWorktrees(now + 61 * MIN);
+  assert.deepEqual(told("b0", now + 61 * MIN), [null, true, false], "without a token, at once");
+  CONFIG.launcherSocket = "";
+  await refreshWorktrees();
+  assert.deepEqual(worktreeList([]), []);
 });
 
 test("a session works in a worktree by its folder or because it was told to", () => {
@@ -74,13 +154,14 @@ test("readPulls: every repository together, the newest first", () => {
   const checks = (state: string) => ({ statusCheckRollup: { state } });
   const list = readPulls({ viewer: { repositories: { nodes: [
     { nameWithOwner: "acme/app", pullRequests: { nodes: [node(1, "2026-01-01T00:00:00Z", { ...checks("FAILURE"), mergeable: "CONFLICTING" })] } },
-    { nameWithOwner: "acme/web", pullRequests: { nodes: [node(2, "2026-01-02T00:00:00Z", { isDraft: true, author: null })] } },
+    { nameWithOwner: "acme/web", pullRequests: { nodes: [node(2, "2026-01-02T00:00:00Z", { isDraft: true, author: null, isCrossRepository: true })] } },
   ] } } });
   assert.deepEqual(list.map((p) => [p.repo, p.number, p.checks, p.draft, p.conflict, p.author, p.head]), [["acme/web", 2, null, true, false, null, "c2"], ["acme/app", 1, "fail", false, true, "alice", "c1"]]);
+  assert.deepEqual(list.map((p) => p.fork), [true, false]);
 });
 
 test("waitingPulls: only what nobody else is going to move", () => {
-  const pull = (number: number, over: Partial<OpenPull> = {}): OpenPull => ({ repo: "acme/app", number, title: "t", url: `u${number}`, draft: false, author: "alice", updatedAt: 0, checks: "ok", conflict: false, head: "a", base: "main", autoDelete: false, merge: "merges", ...over });
+  const pull = (number: number, over: Partial<OpenPull> = {}): OpenPull => ({ repo: "acme/app", number, title: "t", url: `u${number}`, draft: false, author: "alice", fork: false, updatedAt: 0, checks: "ok", conflict: false, head: "a", base: "main", autoDelete: false, merge: "merges", ...over });
   const pulls = [pull(1), pull(2, { checks: "fail" }), pull(3, { conflict: true }), pull(4, { draft: true }), pull(5, { checks: "pending" }), pull(6, { checks: null }), pull(7, { draft: true, checks: "fail" }), pull(8, { checks: "fail" }), pull(9)];
   const at = (number: number, state: string) => ({ state, pr: { number, repo: "acme/app", url: `u${number}` } }) as Session;
   assert.deepEqual(waitingPulls({ pulls, sessions: [at(8, "busy"), at(9, "busy")] }).map((p) => p.number), [1, 2, 3]);

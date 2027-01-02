@@ -141,9 +141,13 @@ All read-only.
   pending reboots (`node_reboot_required`, from `apt_info.py` of the
   node_exporter textfile collectors; on Debian, the package
   `prometheus-node-exporter-collectors`). They make the *Backups, disks,
-  expiries and reboots* list (`server/health.ts`). And the last 24 hours of
+  expiries and reboots* list (`server/health.ts`). One that was there and has been
+  missing for 12 minutes, or whose query fails for that long, turns amber and says *no data*
+  and from when the last are, for 14 days; after that it is taken for something you no longer
+  have. And the last 24 hours of
   every machine with a forecast of when its disk fills up, from the slope of
-  the last 14 days (`server/trends.ts`).
+  the last 14 days (`server/trends.ts`): without new numbers it says from when it is, and
+  after 6 hours that there is no data.
 - **Grafana** alert API: firing and pending alerts. Without a token it is off.
 - **Local session registries** (`~/.claude/sessions`, `~/.claude-rc/sessions`
   of the machine holonet runs on): every live session there, with or without
@@ -160,7 +164,8 @@ All read-only.
   behind on disk, see "Forgotten worktrees".
 - **Quotas** (optional, through the launcher): what is spent of the plans of
   Claude Code, Codex and Antigravity, see "Quota used".
-- **Hooks** on other machines post session events to `/api/hook`.
+- **Hooks** on other machines post session events to `/api/hook`. Up to 50
+  machines and 200 sessions each are kept; yours in the settings go first.
 - **vulnwatch API** (optional, `vulnwatchUrl` in the settings): the CRITICAL
   and HIGH findings of each container with what each one is (its title, in
   English) and their fixed versions, and the
@@ -179,7 +184,8 @@ All read-only.
 - **Home LAN scan** (`server/lan.ts`, every 15 minutes, first one 10 s after
   start) from the server's network, unprivileged and with no extra tools: a
   TCP connect to port 80 of every address of the home network in the
-  settings (empty turns it off) so the kernel ARPs them, then
+  settings (empty turns it off; only 10/8, 172.16/12, 192.168/16 and 100.64/10
+  are taken) so the kernel ARPs them, then
   `/proc/net/arp`; mDNS (legacy unicast), SSDP/UPnP and NetBIOS names; about 30
   common TCP ports with the page title, TLS certificate and SSH banner; the
   maker from the MAC prefix (Wireshark's `manuf`, downloaded to the data dir
@@ -270,7 +276,9 @@ passkeys. A login gives an HttpOnly, Secure, SameSite=Strict cookie: owners
 stay in for 30 days since their last visit (180 at most), agents for 12 hours.
 Sessions survive restarts (only their hashes are kept); a new password
 closes all of them, and removing a passkey closes the ones it opened. After 5 failed passwords every attempt waits 2, 4, 8…
-seconds (up to 15 minutes); passkeys still work. Logins, failures, saves and
+seconds (up to 15 minutes), whoever it is for; passkeys still work. Logging in
+forgets the failures of that account only; all of them count half every
+6 hours. Logins, failures, saves and
 marks go to the audit log.
 
 ## Giving tasks to Claude
@@ -312,7 +320,13 @@ What keeps it in bounds:
   those few;
 - the launcher listens on a Unix socket only you can open, with at most 3
   sessions at once and 10 launches an hour, and only closes sessions it opened;
-- every launch goes to the audit log and, if configured, to Telegram.
+- every launch goes to the audit log and, if configured, to Telegram. One that takes too
+  long is *not known yet* until holonet finds its session in the launcher's list, or
+  sees that there is none. After an hour without an answer it stays unknown.
+
+A launcher that is set up but stopped, or older than holonet, is one of the data
+sources that do not answer. If you no longer use it, take `HOLONET_LAUNCHER_HOST_DIR`
+out of holonet's `.env`.
 
 The templates are in `launcher/templates` (`alert`, `container` and `updates`,
 in `es` and `en`). To change them, copy the ones you want to a folder of yours,
@@ -335,8 +349,18 @@ another branch), and the button says so first, next to the branch it goes into.
 - the GitHub token of holonet stays read-only. The launcher merges, with the
   `gh` of your user and its login, only in the repositories of the owners you
   listed, and asks GitHub again whether it is ready before doing it;
+- the button and its dialog say who wrote it. One that comes from a fork, which anybody can
+  open, says so and is not merged from here unless `LAUNCHER_MERGE_FORKS=1`;
+- at most 10 merges an hour (`LAUNCHER_MAX_MERGES`);
+- the passkey is checked by holonet, not by the launcher: for whoever gets into the container
+  or into your user on the host, the limits above are the only ones;
 - even when ticked, the branch stays when another open pull request builds on it (deleting it
   would close that one), when it got newer commits, or when it is in a fork;
+- things wait their turn in the launcher, and nothing is started once holonet has stopped
+  waiting (100 s). When it is not known how a merge that had started went, the page says
+  so and holonet asks GitHub until it knows; the audit log and Telegram get it then. It
+  stays unknown when GitHub does not say for an hour, when it is still in a merge queue
+  after a day, and when the launcher is older than holonet and may still do it;
 - what GitHub refuses is shown in its own words. A login of `gh` without the
   `workflow` scope, for instance, may not merge changes to workflows;
 - every merge goes to the audit log and, if configured, to Telegram.
@@ -350,12 +374,16 @@ them with the session and the pull request each one was for and the space
 deleting it would free (files shared with a cache through hard links do not
 count).
 
-The ones under *Nothing pending* have no session, no lock, nothing
-uncommitted, no commit that is only there (a merged pull request at the same
-commit counts as elsewhere), no open pull request, and nobody has touched them
-in 3 days. Files git ignores, a local `.env` for instance, are not looked at:
-check before deleting. From 5 GB on there is a chip about it. holonet only
-tells; `git worktree remove <folder>` is yours to run.
+The ones under *Nothing pending* have no session, no lock, nothing uncommitted,
+no commit that is only there (a merged pull request at the same commit counts
+as elsewhere), no open pull request, and nobody has touched them in 3 days.
+Whether there is a pull request is asked to GitHub: when it has not said for 35
+minutes, or without a token (see Settings), the worktree is marked *PR not
+known* and is never among them. Nor is any once the launcher has been silent
+for that long: they stay listed, as they were. One whose repository is not on GitHub has none. Files git
+ignores, a local `.env` for instance, are not looked at: check before deleting.
+From 5 GB on there is a chip about it. holonet only tells; `git worktree remove
+<folder>` is yours to run.
 
 ## Quota used
 
@@ -465,7 +493,8 @@ API:
   applicable"), `POST /api/passkey/add/options`, `/api/passkey/add`,
   `/api/passkey/confirm/options`, `/api/passkey/invite`, `/api/passkey/remove`
   and `/api/account/forget`; owners only, `PUT /api/settings`, `POST`/`DELETE /api/snooze` (put off / bring back), `GET`/`POST
-  /api/jobs` and `POST /api/jobs/close` (tasks for Claude);
+  /api/jobs` and `POST /api/jobs/close` (tasks for Claude), `POST /api/merge`
+  (merge a pull request) and `GET /api/merge?id=` (how one not known yet is going);
 - `POST /api/hook` with the hooks' Bearer token.
 
 The stream sends the whole state once, then a `patch` event with only what
@@ -574,10 +603,10 @@ The compose project lives in `~/docker/docker-compose/holonet`
 State on disk (`HOLONET_DATA_DIR`) is append-only JSON lines: `events.jsonl`
 (every log event, kept back to the last 10,000 when it passes 4 MB) and
 `hook-sessions.jsonl` (each change of a remote session, last line per key
-wins, tombstones for forgotten ones; compacted at 1 MB) and `lan.jsonl`. The
+wins, tombstones for forgotten ones; compacted past 1 MB, once it has doubled) and `lan.jsonl`. The
 settings are `settings.json`, rewritten only when you save. Accounts,
-passkeys, open sessions, the audit log (every login, failure, save, mark and
-task), the tasks for Claude, what was put off and the image each container last
+passkeys, open sessions, the audit log (every login, failure, save, mark,
+task and merge), the tasks for Claude, the merges asked for, what was put off and the image each container last
 ran (an update is a change of image id, so rebuilds of the same tag and updates
 made while holonet was off are logged too) are in `holonet.db` (SQLite, mode 600);
 `users.json`, `sessions.json` and `audit.jsonl` of older versions are taken in

@@ -1,7 +1,7 @@
 // Unit tests for the server's pure parts: run with `npm test`.
 
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -71,6 +71,42 @@ test("applyHook drops a report that arrives after a newer one", () => {
   assert.equal(s?.state, "idle");
 });
 
+test("a clock far ahead does not leave a session deaf to what comes next", () => {
+  const now = Date.now();
+  const ev = (name: string, sentAt: number) => ({ host: "testhost", sentAt, event: { session_id: "ahead-1", hook_event_name: name, prompt: "hola" } });
+  const state = () => collectHookSessions(new Set()).find((x) => x.id === "ahead-1")?.state;
+  applyHook(ev("UserPromptSubmit", now + 365 * 86400_000), now);
+  applyHook(ev("Stop", now + 1000), now + 1000);
+  assert.equal(state(), "idle", "the clock was put right");
+  applyHook(ev("UserPromptSubmit", now + 3000), now + 3000);
+  applyHook(ev("Stop", now + 2000), now + 3000);
+  assert.equal(state(), "busy", "and the order counts again");
+});
+
+test("a clock that is always ahead still tells which report came first", () => {
+  const now = Date.now();
+  const hour = 3600_000;
+  const ev = (name: string, sentAt: number) => applyHook({ host: "testhost", sentAt: sentAt + hour, event: { session_id: "fast-1", hook_event_name: name, prompt: "hola" } }, now);
+  ev("UserPromptSubmit", now);
+  ev("Stop", now + 2000);
+  ev("UserPromptSubmit", now + 1000);
+  assert.equal(collectHookSessions(new Set()).find((x) => x.id === "fast-1")?.state, "idle", "the prompt arrived late");
+});
+
+test("so many machines can report, and the ones in the settings keep their place", () => {
+  const now = Date.now();
+  const from = (host: string, at: number) => applyHook({ host, event: { session_id: `many-${host}`, hook_event_name: "Stop" } }, at);
+  loadSettings();
+  const kept = settings();
+  assert.ok(saveSettings({ ...kept, hosts: [hostSettings("mine")] }).ok);
+  from("mine", now - 5000);
+  for (let i = 0; i < 120; i++) from(`made-up-${i}`, now - 4000 + i);
+  const hosts = new Set(collectHookSessions(new Set()).map((s) => s.host));
+  assert.equal(hosts.size, 50);
+  assert.deepEqual([hosts.has("mine"), hosts.has("made-up-119"), hosts.has("made-up-0")], [true, true, false]);
+  assert.ok(saveSettings({ ...settings(), hosts: kept.hosts }).ok);
+});
+
 test("an idle reminder clears a session stuck as busy", () => {
   applyHook({ host: "testhost", event: { session_id: "stuck-1", hook_event_name: "UserPromptSubmit", prompt: "go" } });
   applyHook({ host: "testhost", event: { session_id: "stuck-1", hook_event_name: "Notification", notification_type: "idle_prompt", message: "Claude is waiting for your input" } });
@@ -129,6 +165,7 @@ const state = (over: Partial<HoloState> = {}): HoloState => ({
     lan: { ok: true, error: null, at: 1 },
     github: { ok: true, error: null, at: null, off: true },
     quotas: { ok: true, error: null, at: null, off: true },
+    launcher: { ok: true, error: null, at: null, off: true },
   },
   ...over,
 });
@@ -174,6 +211,16 @@ test("Journal appends lines, skips a torn one and compacts atomically", async ()
   assert.equal(readFileSync(path, "utf8").trim().split("\n").length, 3);
 });
 
+test("a journal that stays big after compacting waits until it doubles", async () => {
+  const { Journal } = await import("../server/journal.ts");
+  const j = new Journal<{ n: number }>(join(process.env.HOLONET_DATA_DIR!, "j-big.jsonl"), 200);
+  const many = Array.from({ length: 40 }, (_, n) => ({ n: 100 + n })); // 400 bytes
+  j.compact(many);
+  let added = 0;
+  for (; !j.oversized; added++) j.append({ n: 100 });
+  assert.equal(added, 41);
+});
+
 test("hook sessions survive a restart from the journal, tombstones included", async () => {
   const { readFileSync } = await import("node:fs");
   applyHook({ host: "testhost", event: { session_id: "persist-1", hook_event_name: "UserPromptSubmit", prompt: "hola" } });
@@ -189,6 +236,7 @@ test("hostsOf lists the usable addresses and refuses big ranges", () => {
   assert.equal(all[0], "10.20.30.1");
   assert.equal(all.at(-1), "10.20.30.254");
   assert.throws(() => hostsOf("10.0.0.0/8"));
+  assert.throws(() => hostsOf("203.0.113.0/24"), /not a home network/);
 });
 
 test("readArp keeps complete entries of the subnet", () => {
@@ -291,6 +339,8 @@ test("validateSettings accepts a full document and rejects the dangerous bits", 
   assert.match(String(bad({ hosts: [hostSettings("Bad Id")] })), /not valid/);
   assert.match(String(bad({ routes: [{ url: "https://x.org", host: "nobody" }] })), /no machine/);
   assert.match(String(bad({ lanCidr: "10.0.0.0/8" })), /22 to \/30/);
+  for (const lanCidr of ["203.0.113.0/24", "172.15.0.0/24", "172.32.0.0/24", "192.167.0.0/24", "100.63.0.0/22", "100.128.0.0/22", "127.0.0.0/24", "169.254.0.0/24"]) assert.match(String(bad({ lanCidr })), /must be inside/, lanCidr);
+  for (const lanCidr of ["", "10.0.0.0/22", "172.16.0.0/24", "172.31.255.0/24", "192.168.1.0/24", "100.64.0.0/22", "100.127.252.0/22"]) assert.equal(typeof bad({ lanCidr }), "object", lanCidr);
   assert.match(String(bad({ hosts: [hostSettings("alpha", { diskMount: "/x; rm -rf" })] })), /not valid/);
 });
 
@@ -308,6 +358,21 @@ test("saveSettings needs the current revision and keeps the previous file", () =
   assert.equal(factionOf("my-app", "acme/my-app"), "jawa");
   assert.ok(saveSettings({ ...settings(), factions: { "my-app": "hunter" } }).ok);
   assert.equal(factionOf("my-app", "acme/my-app"), "hunter", "your choice before the rules");
+});
+
+test("a network saved before it was checked does not stop the start, and is not saved again", (t) => {
+  const warn = t.mock.method(console, "warn", () => undefined);
+  const path = join(process.env.HOLONET_DATA_DIR!, "settings.json");
+  const before = readFileSync(path, "utf8");
+  writeFileSync(path, JSON.stringify({ ...settings(), lanCidr: "203.0.113.0/24" }));
+  loadSettings();
+  assert.equal(settings().lanCidr, "203.0.113.0/24");
+  assert.equal(warn.mock.callCount(), 1);
+  const again = saveSettings({ ...settings() });
+  assert.match(!again.ok ? again.error : "saved", /must be inside/);
+  assert.ok(saveSettings({ ...settings(), lanCidr: "" }).ok);
+  writeFileSync(path, before);
+  loadSettings();
 });
 
 test("applyLanSettings: your label wins, machines are matched by LAN address or name", () => {

@@ -1,7 +1,7 @@
 // Logging in: nothing is shown without a session. With a passkey (fingerprint,
 // face, device PIN) where the browser has them, or user and password.
 
-import type { Account, Job, JobTask, MergeRef, Merged, PasskeyHere, Role, Settings } from "../../shared/types.ts";
+import type { Account, Job, JobTask, MergeRef, MergeAnswer, MergeState, Merged, PasskeyHere, Role, Settings } from "../../shared/types.ts";
 import { getLang, t } from "./i18n.ts";
 
 const esc = (s: unknown) =>
@@ -140,16 +140,25 @@ export async function launchJob(task: JobTask): Promise<{ ok: true; job: Job } |
 }
 
 /** Merges a pull request at that commit; `why` is a NotConfirmed or what the server said. */
-export async function mergePull(pull: MergeRef): Promise<{ ok: true; done: Merged } | { ok: false; why: string }> {
+export async function mergePull(pull: MergeRef): Promise<{ ok: true; done: MergeAnswer } | { ok: false; why: string }> {
   const proven = await prove({ for: "merge", pull });
   if (typeof proven === "string") return { ok: false, why: proven };
   try {
     const res = await post("api/merge", { pull, ...proven });
-    const body = (await res.json()) as Partial<Merged> & { error?: string };
-    return res.ok && body.merged ? { ok: true, done: body as Merged } : { ok: false, why: res.status === 403 ? "unconfirmed" : (body.error ?? `HTTP ${res.status}`) };
+    const body = (await res.json()) as Partial<Merged> & { checking?: number; error?: string };
+    return res.ok && (body.merged || body.checking) ? { ok: true, done: body as MergeAnswer } : { ok: false, why: res.status === 403 ? "unconfirmed" : (body.error ?? `HTTP ${res.status}`) };
   } catch {
     return { ok: false, why: t("loginOffline") };
   }
+}
+
+/** How a merge nobody said the end of is going; null when the server does not answer now. */
+export async function mergeState(id: number): Promise<MergeState | null> {
+  const res = await fetch(`api/merge?id=${id}`).catch(() => null);
+  if (res?.status === 401) startOver();
+  // not for us any more, or not there: nobody is going to say
+  if (res?.status === 403 || res?.status === 404) return { state: "unknown", branch: null, error: null };
+  return res?.ok ? res.json().catch(() => null) : null;
 }
 
 export async function getJobs(): Promise<{ ready: boolean; passkey: PasskeyHere; jobs: Job[] } | null> {

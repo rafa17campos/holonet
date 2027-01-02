@@ -647,6 +647,14 @@ test("nothing is cut off sideways, with the card and without it, down to a small
   assert.deepEqual(wide, []);
 });
 
+test("a disk with no data is not a steady one, and an old forecast says from when it is", async () => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await run("machines");
+  const notes = (id: string) => page.locator(`.cx-list [data-key="h:${id}"]`);
+  await notes("alpha").filter({ hasText: /disk full in ~9 days \(\/\) · data from 3h ago/ }).waitFor();
+  await notes("beta").filter({ hasText: "no data to tell whether it fills up" }).waitFor();
+});
+
 test("a pull request is merged with a passkey for the commit on screen", async () => {
   const asked: { url: string; body: { pull: unknown; for?: string; proof?: unknown } }[] = [];
   let answer: [number, object] = [502, { error: "gh: refusing to allow it without `workflow` scope" }];
@@ -660,7 +668,7 @@ test("a pull request is merged with a passkey for the commit on screen", async (
   const dialog = page.locator(".legend.jobs-dlg:not([hidden])");
   await run("pulls tidy");
   await press("M");
-  assert.match(await dialog.innerText(), /Tidy up[\s\S]*acme\/app #7[\s\S]*main[\s\S]*also deploys/);
+  assert.match(await dialog.innerText(), /Tidy up[\s\S]*Author: alice[\s\S]*acme\/app #7[\s\S]*main[\s\S]*also deploys/);
   assert.ok(await dialog.locator("[name=branch]").isChecked(), "deleted unless told otherwise");
   await dialog.locator("[name=branch]").uncheck();
   assert.equal(asked.length, 0, "nothing before the yes");
@@ -680,6 +688,18 @@ test("a pull request is merged with a passkey for the commit on screen", async (
   await dialog.getByText("Merged.").waitFor();
   assert.deepEqual(asked.map((a) => a.body.pull), [{ ...pull, deleteBranch: true }, { ...pull, deleteBranch: true }]);
   await press("Escape");
+  // nobody could say how it went: it says so, and follows it until somebody can
+  let state: object = { state: "checking", branch: null, error: null };
+  await page.route("**/api/merge?id=5", (r) => r.fulfill({ json: state }));
+  answer = [202, { checking: 5 }];
+  await press("M");
+  await dialog.locator("[data-go]").click();
+  await dialog.getByText("Not known yet whether it was merged").waitFor();
+  assert.ok(await dialog.locator("[data-go]").isDisabled());
+  assert.equal(await dialog.locator(".f-status.bad").count(), 0, "not known is not failed");
+  state = { state: "merged", branch: "unknown", error: null };
+  await dialog.getByText("It is not known whether the branch was deleted").waitFor();
+  await press("Escape");
   push((st) => void Object.assign(st.pulls[0], { autoDelete: true, merge: "merges", base: "next" }));
   await page.waitForFunction(() => document.querySelector(".cx-list [data-merge]")?.getAttribute("data-merge")?.includes('"next"'));
   await press("M");
@@ -688,5 +708,67 @@ test("a pull request is merged with a passkey for the commit on screen", async (
   await press("Escape");
   push((st) => void (st.pulls[0].merge = null));
   await page.waitForFunction(() => !document.querySelector(".cx-list [data-merge]"));
+  // one that anybody may have written says so, in the narrowest list and before the yes
+  push((st) => void Object.assign(st.pulls[0], { merge: "merges", fork: true, author: "mallory" }));
+  await page.setViewportSize({ width: 830, height: 700 });
+  await page.locator('.cx-list [data-key^="pr:"]', { hasText: "mallory · from a fork" }).waitFor();
+  await press("M");
+  assert.match(await dialog.innerText(), /mallory · from a fork[\s\S]*Read the changes first/);
+  await press("Escape");
+  await page.unrouteAll();
+});
+
+test("a merge not known yet says so on its row, keeps nobody from another, and is not asked about for ever", async () => {
+  let status = 200;
+  let looks = 0;
+  await page.route("**/api/passkey/confirm/options", (r) => r.fulfill({ json: { challenge: "AQ", rpId: "localhost", allow: [] } }));
+  await page.route("**/api/merge", (r) => r.fulfill({ status: 202, json: { checking: 6 } }));
+  await page.route("**/api/merge?id=6", (r) => (looks++, r.fulfill({ status, json: { state: "checking", branch: null, error: null } })));
+  await page.evaluate(() => {
+    const b = new Uint8Array([1]).buffer;
+    navigator.credentials.get = async () => ({ rawId: b, response: { clientDataJSON: b, authenticatorData: b, signature: b } }) as never;
+  });
+  const dialog = page.locator(".legend.jobs-dlg:not([hidden])");
+  const row = (title: string) => page.locator('.cx-list [data-key^="pr:"]', { hasText: title });
+  push((st) => void Object.assign(st.pulls[1], { draft: false, checks: "ok", fork: false }));
+  await run("pulls");
+  await row("Later").locator("[data-merge]").waitFor({ state: "attached" });
+  const ask = async () => {
+    await run("pulls tidy");
+    await press("M");
+    await dialog.locator("[data-go]").click();
+  };
+  await ask();
+  await dialog.getByText("Not known yet whether it was merged").waitFor();
+  await press("Escape");
+  await run("pulls later");
+  await press("M");
+  assert.match(await dialog.innerText(), /acme\/lib #9/);
+  assert.ok(await dialog.locator("[data-go]").isEnabled());
+  await press("Escape");
+  status = 404;
+  await ask();
+  await dialog.locator(".f-status.bad", { hasText: "Nobody could say whether it was merged" }).waitFor();
+  const before = looks;
+  await page.waitForTimeout(3500);
+  assert.equal(looks, before, "it is not asked again");
+  await press("Escape");
+  await run("pulls tidy");
+  push((st) => void (st.pulls[0].merging = true));
+  await row("Tidy up").filter({ hasText: "merge asked for, checking how it went" }).waitFor();
+  assert.equal(await row("Tidy up").locator("[data-merge]").count(), 0);
+  await page.unrouteAll();
+});
+
+test("a task nobody could say the end of is told apart from one that failed", async () => {
+  const job = { id: 4, at: now, user: "alice", kind: "alert", subject: "alpha", status: "checking", state: null, url: null, error: "timeout" };
+  await page.route("**/api/jobs", (r) => r.fulfill({ json: { jobs: [job], passkey: { address: "localhost", usable: true, elsewhere: [] }, ready: true } }));
+  const dialog = page.locator(".legend.jobs-dlg:not([hidden])");
+  await run("alerts disk");
+  await press("t");
+  await dialog.getByText("not known yet, checking").waitFor();
+  assert.equal(await dialog.locator(".bad-text, [data-launch]").count(), 0, "neither failed nor to be asked for again");
+  job.status = "unknown";
+  await dialog.locator(".bad-text", { hasText: "nobody could say whether it opened" }).waitFor({ timeout: 8000 });
   await page.unrouteAll();
 });

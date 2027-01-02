@@ -6,6 +6,7 @@ import type { MergeRules, OpenPull, PullRequest, Session } from "../shared/types
 import { deploysFrom } from "../shared/pulls.ts";
 import { CONFIG } from "./config.ts";
 import { ask, launcherReady } from "./launcher.ts";
+import { unsettledMerges } from "./settle.ts";
 
 type PrState = Pick<PullRequest, "state" | "checks">;
 const known = new Map<string, PrState>();
@@ -88,18 +89,21 @@ interface PullNode extends PrNode {
   mergeable?: string;
   headRefOid: string;
   baseRefName: string;
+  isCrossRepository?: boolean;
   author?: { login?: string } | null;
 }
 interface OwnRepos {
   viewer: { repositories: { nodes: { nameWithOwner: string; deleteBranchOnMerge?: boolean; pullRequests: { nodes: PullNode[] } }[] } };
 }
 
-let pulls: Omit<OpenPull, "merge">[] = [];
-let rules: MergeRules = { owners: [], deploys: [] };
+let pulls: Omit<OpenPull, "merge" | "merging">[] = [];
+const NO_RULES: MergeRules = { owners: [], deploys: [], forks: false };
+let rules = NO_RULES;
 export const openPulls = (): OpenPull[] => {
   const on = launcherReady();
   const mine = (repo: string) => rules.owners.some((o) => repo.toLowerCase().startsWith(`${o.toLowerCase()}/`));
-  return pulls.map((p) => ({ ...p, merge: !on || !mine(p.repo) ? null : deploysFrom(rules.deploys, p) ? "deploys" : "merges" }));
+  const merging = new Set(unsettledMerges().map((r) => r.url));
+  return pulls.map((p) => ({ ...p, ...(merging.has(p.url) ? { merging: true as const } : {}), merge: !on || !mine(p.repo) || (p.fork && !rules.forks) ? null : deploysFrom(rules.deploys, p) ? "deploys" : "merges" }));
 };
 /** Merged from here, until GitHub's answers stop listing them as open: one may have been asked for before. */
 const merged = new Set<string>();
@@ -110,14 +114,14 @@ export function dropPull(url: string): void {
 }
 
 const PULLS = `{ viewer { repositories(first: 100, ownerAffiliations: [OWNER], isArchived: false, orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { nameWithOwner deleteBranchOnMerge
-  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable headRefOid baseRefName author { login } statusCheckRollup { state } } } } } } }`;
+  pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number title url state isDraft updatedAt mergeable headRefOid baseRefName isCrossRepository author { login } statusCheckRollup { state } } } } } } }`;
 
 export function readPulls(data: OwnRepos): Omit<OpenPull, "merge">[] {
   return data.viewer.repositories.nodes
     .flatMap((r) =>
       r.pullRequests.nodes.map((n) => {
         const { state, checks } = readPr(n);
-        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING", head: n.headRefOid, base: n.baseRefName, autoDelete: r.deleteBranchOnMerge === true };
+        return { repo: r.nameWithOwner, number: n.number, title: n.title, url: n.url, draft: state === "draft", author: n.author?.login ?? null, fork: n.isCrossRepository === true, updatedAt: Date.parse(n.updatedAt), checks, conflict: n.mergeable === "CONFLICTING", head: n.headRefOid, base: n.baseRefName, autoDelete: r.deleteBranchOnMerge === true };
       }),
     )
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -128,11 +132,28 @@ export async function refreshPulls(): Promise<void> {
   const token = tokenNow();
   if (!token) return;
   // an older launcher, or one that was not told it may merge, has no answer: no button then
-  rules = launcherReady() ? await ask("/merge").then((r) => r as unknown as MergeRules, () => ({ owners: [], deploys: [] })) : { owners: [], deploys: [] };
+  rules = launcherReady() ? await ask("/merge").then((r) => r as unknown as MergeRules, () => NO_RULES) : NO_RULES;
   const data = await graphql<OwnRepos>(token, PULLS);
   const open = readPulls(data);
   pulls = open.filter((p) => !merged.has(p.url));
   for (const url of merged) if (!open.some((p) => p.url === url)) merged.delete(url);
+}
+
+interface PullNow {
+  state: "OPEN" | "CLOSED" | "MERGED";
+  headRefOid: string;
+  isInMergeQueue: boolean;
+  autoMergeRequest: object | null;
+}
+/** How one pull request is right now; `queued`: GitHub will merge it when its turn comes. Throws when it does not say. */
+export async function pullNow(repo: string, number: number): Promise<{ state: PullNow["state"]; head: string; queued: boolean }> {
+  const token = tokenNow();
+  const [owner, name] = repo.split("/");
+  if (!token || !NAME_RE.test(owner) || !NAME_RE.test(name)) throw new Error("no GitHub token");
+  const data = await graphql<{ repository: { pullRequest: PullNow | null } | null }>(token, `{ repository(owner: "${owner}", name: "${name}") { pullRequest(number: ${number}) { state headRefOid isInMergeQueue autoMergeRequest { enabledAt } } } }`);
+  const pr = data.repository?.pullRequest;
+  if (!pr) throw new Error(`github: ${repo} #${number} cannot be seen`);
+  return { state: pr.state, head: pr.headRefOid, queued: pr.isInMergeQueue || pr.autoMergeRequest !== null };
 }
 
 // --- the pull request of a branch -------------------------------------------------------
@@ -145,20 +166,41 @@ export interface BranchPr {
   head: string;
 }
 
-/** The newest pull request of each branch, by "owner/name#branch". */
-export async function branchPrs(branches: { slug: string; branch: string }[]): Promise<Map<string, BranchPr>> {
-  const out = new Map<string, BranchPr>();
+/** How many branches go in one query. */
+const BRANCHES = 60;
+
+/**
+ * The newest pull request of each branch, by "owner/name#branch": null when
+ * GitHub says it has none, nothing at all when it does not say.
+ */
+export async function branchPrs(branches: { slug: string; branch: string }[]): Promise<Map<string, BranchPr | null>> {
   const token = tokenNow();
-  const list = branches.filter((b) => b.slug.split("/").every((x) => NAME_RE.test(x))).slice(0, 60);
-  if (!token || !list.length) return out;
+  const list = branches.filter((b) => b.slug.split("/").every((x) => NAME_RE.test(x)));
+  const out = new Map<string, BranchPr | null>();
+  for (let i = 0; token && i < list.length; i += BRANCHES) {
+    try {
+      for (const [k, pr] of await askBranches(token, list.slice(i, i + BRANCHES))) out.set(k, pr);
+    } catch (err) {
+      // the others may do better
+      console.error("pull requests of the worktrees:", (err as Error).message);
+    }
+  }
+  return out;
+}
+
+async function askBranches(token: string, list: { slug: string; branch: string }[]): Promise<Map<string, BranchPr | null>> {
+  const out = new Map<string, BranchPr | null>();
   const parts = list.map(({ slug, branch }, i) => {
     const [owner, name] = slug.split("/");
     return `b${i}: repository(owner: "${owner}", name: "${name}") { pullRequests(headRefName: ${JSON.stringify(branch)}, first: 1, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { number url state isDraft headRefOid } } }`;
   });
-  const data = await graphql<Record<string, { pullRequests: { nodes: (PrNode & { number: number; url: string; headRefOid: string })[] } } | null>>(token, `{ ${parts.join(" ")} }`);
+  const data = await graphql<Record<string, { pullRequests: { nodes: (PrNode & { number: number; url: string; headRefOid: string })[] } | null } | null>>(token, `{ ${parts.join(" ")} }`);
   list.forEach(({ slug, branch }, i) => {
-    const n = data[`b${i}`]?.pullRequests.nodes[0];
-    if (n) out.set(`${slug}#${branch}`, { number: n.number, url: n.url, state: readPr(n).state!, head: n.headRefOid });
+    // A repository the token cannot see comes back empty: that is not "it has none".
+    const nodes = data[`b${i}`]?.pullRequests?.nodes;
+    if (!nodes) return;
+    const [n] = nodes;
+    out.set(`${slug}#${branch}`, n ? { number: n.number, url: n.url, state: readPr(n).state!, head: n.headRefOid } : null);
   });
   return out;
 }

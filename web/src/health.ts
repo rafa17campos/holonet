@@ -1,6 +1,6 @@
 // Words for the slow things: backups, disks, keys, certificates, reboots.
 
-import type { HealthItem, HoloState, HostState } from "../../shared/types.ts";
+import type { HealthItem, HoloState, HostState, HostTrend } from "../../shared/types.ts";
 import { ago, t } from "./i18n.ts";
 import { trendOf } from "./trends.ts";
 
@@ -10,7 +10,10 @@ export const DISK_SOON_DAYS = 30;
 const KIND = { backup: "hBackup", backup_check: "hCheck", offsite: "hOffsite", disk: "hDisk", key: "hKey", cert: "hCert", reboot: "hReboot" } as const;
 export const healthKind = (i: HealthItem) => t(KIND[i.kind]);
 
-export function healthText(i: HealthItem): string {
+/** What it said when it was last seen goes after saying that it is not seen. */
+export const healthText = (i: HealthItem): string => (i.goneSince === undefined ? healthSaid(i) : `${t("hNoData")} · ${t("dataFrom")} ${ago(i.goneSince)} · ${healthSaid(i)}`);
+
+function healthSaid(i: HealthItem): string {
   if (i.disk) {
     const d = i.disk;
     return [
@@ -43,6 +46,9 @@ export function staleText(h: HostState): string | null {
 
 /** "tunnel: no data for 2 h", when a cloudflared that had connections went quiet. */
 export const tunnelText = (h: HostState): string | null => (h.tunnelStale === null ? null : `${t("noTunnelData")} · ${t("dataFrom")} ${ago(h.tunnelStale)}`);
+
+/** Why not to take what is said of its disk at its word: there is no data, or it is not from now. */
+export const forecastNote = (tr: HostTrend): string => (tr.forecastAt === null ? t("diskNoData") : Date.now() - tr.forecastAt > 30 * 60_000 ? `${t("dataFrom")} ${ago(tr.forecastAt)}` : "");
 
 /** Machines whose disk fills up within DISK_SOON_DAYS. */
 export const fillingUp = (st: HoloState) =>

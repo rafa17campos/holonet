@@ -31,8 +31,9 @@ export function loadSettings(): void {
     current = emptySettings();
     return;
   }
-  const parsed = validateSettings(JSON.parse(readFileSync(file(), "utf8")));
+  const parsed = validateSettings(JSON.parse(readFileSync(file(), "utf8")), true);
   if (typeof parsed === "string") throw new Error(`${file()}: ${parsed}`);
+  if (parsed.lanCidr && !isHomeNet(parsed.lanCidr)) console.warn(`lanCidr: ${parsed.lanCidr} is not a home network and is not scanned: change it in the settings`);
   current = parsed;
 }
 
@@ -134,11 +135,21 @@ function url(v: unknown, where: string, allowEmpty: boolean): string {
 }
 const oneOf = <T extends string>(v: unknown, list: readonly T[], where: string): T => (list.includes(v as T) ? (v as T) : fail(`${where}: "${String(v)}" is not one of ${list.join(", ")}`));
 
-function cidr(v: unknown): string {
+/**
+ * The ranges of home networks (RFC 1918), and 100.64.0.0/10 (RFC 6598), which
+ * Tailscale uses. Carriers share that one among their customers, so outside a
+ * tailnet it can be somebody else's: what it never is, is the open internet.
+ */
+const HOME_RE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
+export const isHomeNet = (cidr: string): boolean => HOME_RE.test(cidr);
+
+function cidr(v: unknown, saved: boolean): string {
   const s = str(v ?? "", "lanCidr", 18);
   if (!s) return "";
   const [ip, bits] = s.split("/");
   if (!IPV4_RE.test(ip ?? "") || !/^\d+$/.test(bits ?? "") || Number(bits) < 22 || Number(bits) > 30) fail(`lanCidr: "${s}" must be an IPv4 network from /22 to /30`);
+  // One saved before this was checked must not keep holonet from starting: the scan refuses it.
+  if (!saved && !isHomeNet(s)) fail(`lanCidr: "${s}" must be inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10`);
   return s;
 }
 
@@ -174,7 +185,8 @@ export function readSources(raw: unknown): TokenSources | null {
 }
 export const sourcesKey = (s: TokenSources): string => JSON.stringify(TOKEN_SOURCES.map((k) => s[k]));
 
-export function validateSettings(raw: unknown): Settings | string {
+/** `saved`: read from disk, not sent by anybody. */
+export function validateSettings(raw: unknown, saved = false): Settings | string {
   try {
     const o = obj(raw, "settings");
     const rev = o.rev === undefined ? 0 : Number(o.rev);
@@ -263,7 +275,7 @@ export function validateSettings(raw: unknown): Settings | string {
       homeAssistantUrl: url(o.homeAssistantUrl ?? "", "homeAssistantUrl", true),
       localHost,
       allowedHosts: [...new Set(allowedHosts)],
-      lanCidr: cidr(o.lanCidr),
+      lanCidr: cidr(o.lanCidr, saved),
       hosts,
       routes,
       extraUnits,

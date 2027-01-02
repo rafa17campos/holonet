@@ -1,5 +1,5 @@
 // Append-only JSON lines file. Every change is one line at the end; nothing is
-// rewritten except a rare compaction (when the file outgrows `maxBytes`), and
+// rewritten except a rare compaction (see `oversized`), and
 // that goes through a temporary file and a rename, so a crash never leaves a
 // half-written file. A torn last line (power cut mid-append) is skipped.
 
@@ -8,6 +8,8 @@ import { dirname } from "node:path";
 
 export class Journal<T> {
   private size = 0;
+  /** What the last compaction left. */
+  private compacted = 0;
   private path: string;
   private maxBytes: number;
 
@@ -45,9 +47,9 @@ export class Journal<T> {
     this.size += Buffer.byteLength(line);
   }
 
-  /** True once the file is big enough to be worth compacting. */
+  /** True once compacting is worth it: past `maxBytes`, and twice what the last time could not get rid of. */
   get oversized(): boolean {
-    return this.size > this.maxBytes;
+    return this.size > this.maxBytes && this.size > 2 * this.compacted;
   }
 
   /** Replaces the whole file with `items` (oldest first), atomically. */
@@ -57,7 +59,7 @@ export class Journal<T> {
     const tmp = `${this.path}.tmp`;
     writeFileSync(tmp, text, { mode: 0o600 });
     renameSync(tmp, this.path);
-    this.size = Buffer.byteLength(text);
+    this.size = this.compacted = Buffer.byteLength(text);
   }
 }
 

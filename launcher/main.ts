@@ -10,10 +10,14 @@
 //   text of an alert comes from outside.
 // - holonet asks for a passkey before each launch; the limits here are for
 //   when something goes wrong there.
+// - Things are done one at a time. Each says until when holonet waits for it:
+//   what is still in the queue by then is dropped, not done behind its back.
 //
 // It can also merge pull requests and, if asked, delete their branch, only in the
 // repositories of the owners set here and only what GitHub calls ready
-// (merge.ts), with the GitHub CLI and its login.
+// (merge.ts), with the GitHub CLI and its login. The passkey is checked by
+// holonet, not here: whoever reaches the socket can ask for a merge, and the
+// owners, the forks left out and the limit per hour are what bounds it.
 //
 // It also tells which git worktrees were left on this machine and what is left
 // of the plans of the AI tools installed here, and only tells.
@@ -34,6 +38,9 @@
 //                       not in PATH [none]
 //   LAUNCHER_MERGE      GitHub users, separated by ",", in whose repositories it
 //                       may merge (holonet only lists those of its token's user) [none]
+//   LAUNCHER_MERGE_FORKS  1 to merge also pull requests that come from a fork,
+//                       which anybody can open [0]
+//   LAUNCHER_MAX_MERGES merges per hour [10]
 //   LAUNCHER_DEPLOYS    repositories where a merge goes to production, for the page
 //                       to say so, separated by ",": owner/name when it is into main,
 //                       owner/name#branch otherwise [none]
@@ -46,7 +53,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { merge, NotMerged, parseRules, said } from "./merge.ts";
+import { merge, NOT_KNOWN, NotMerged, parseRules, said, tooLate } from "./merge.ts";
 import { promptFor } from "./prompt.ts";
 import { parseTools, quotas } from "./quotas.ts";
 import { worktrees } from "./worktrees.ts";
@@ -61,6 +68,7 @@ const MODES = ["manual", "auto", "acceptEdits", "dontAsk", "plan"];
 const MODE = env.LAUNCHER_PERMISSION_MODE || "manual";
 const MAX_OPEN = Number(env.LAUNCHER_MAX_OPEN ?? 3);
 const MAX_HOUR = Number(env.LAUNCHER_MAX_HOUR ?? 10);
+const MAX_MERGES = Number(env.LAUNCHER_MAX_MERGES ?? 10);
 /** How our sessions are told apart from the ones a person opened. */
 const PREFIX = "holonet #";
 
@@ -105,10 +113,15 @@ async function launch(body: Record<string, unknown>): Promise<{ session: string 
   launches = launches.filter((t) => t > now - 3600_000);
   if (launches.length >= MAX_HOUR) throw new Refused(429, `already ${MAX_HOUR} launches in the last hour`);
   if ((await ours()).length >= MAX_OPEN) throw new Refused(429, `already ${MAX_OPEN} sessions open: close one first`);
+  if (tooLate(body)) throw new Refused(503, "Claude Code took too long to answer: nothing was opened");
   launches.push(now);
-  await claude(["--bg", "--permission-mode", MODE, "--remote-control", name, "--name", name, ...(env.LAUNCHER_MODEL ? ["--model", env.LAUNCHER_MODEL] : []), prompt]);
-  const session = (await ours()).find((a) => a.name === name && (a.startedAt ?? now) >= now - 5000)?.id;
-  if (!session) throw new Error("claude did not open the session");
+  const notKnown = (err: unknown) => new Refused(NOT_KNOWN, `it may be open: ${said(err)}`);
+  await claude(["--bg", "--permission-mode", MODE, "--remote-control", name, "--name", name, ...(env.LAUNCHER_MODEL ? ["--model", env.LAUNCHER_MODEL] : []), prompt]).catch((err) => {
+    const { killed, signal } = err as { killed?: boolean; signal?: string | null };
+    throw killed || signal ? notKnown(err) : err;
+  });
+  const session = (await ours().catch((err) => Promise.reject(notKnown(err)))).find((a) => a.name === name && (a.startedAt ?? now) >= now - 5000)?.id;
+  if (!session) throw notKnown(new Error("it is not among the sessions of Claude Code yet"));
   console.log(`opened ${session}: ${name}`);
   return { session };
 }
@@ -120,6 +133,9 @@ async function stop(body: Record<string, unknown>): Promise<{ stopped: boolean }
   console.log(`stopped ${found.id}: ${found.name}`);
   return { stopped: true };
 }
+
+/** The sessions opened here, with the number of the task each one is for. */
+const opened = async () => (await ours()).map((a) => ({ id: a.id, job: Number(a.name!.slice(PREFIX.length).split(" ")[0]), at: a.startedAt ?? null }));
 
 async function read(req: IncomingMessage): Promise<Record<string, unknown>> {
   let text = "";
@@ -144,16 +160,26 @@ const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
 let tools: ReturnType<typeof parseTools>;
 let rules: ReturnType<typeof parseRules>;
 try {
-  rules = parseRules(env.LAUNCHER_MERGE ?? "", env.LAUNCHER_DEPLOYS ?? "");
+  rules = parseRules(env.LAUNCHER_MERGE ?? "", env.LAUNCHER_DEPLOYS ?? "", env.LAUNCHER_MERGE_FORKS);
+  if (!Number.isSafeInteger(MAX_MERGES) || MAX_MERGES < 0) throw new Error("LAUNCHER_MAX_MERGES: not a number");
   tools = parseTools(env.LAUNCHER_QUOTAS ?? "", CLAUDE);
 } catch (err) {
   console.error((err as Error).message);
   process.exit(2);
 }
 
+let merges: number[] = [];
+
 async function mergeOne(body: Record<string, unknown>) {
+  // only the ones that get as far as merging count
+  const start = () => {
+    const now = Date.now();
+    merges = merges.filter((t) => t > now - 3600_000);
+    if (merges.length >= MAX_MERGES) throw new Refused(429, `already ${MAX_MERGES} merges in the last hour`);
+    merges.push(now);
+  };
   // in our own folder: gh must not take any repository there for the one meant
-  const done = await merge(body, rules, { path: env.LAUNCHER_GH ?? "gh", cwd: DIR, env: CLEAN });
+  const done = await merge(body, rules, { path: env.LAUNCHER_GH ?? "gh", cwd: DIR, env: CLEAN, start });
   console.log(`merged ${body.repo} #${body.number} at ${body.head}, branch: ${done.branch}`);
   return done;
 }
@@ -167,11 +193,19 @@ const server = createServer((req, res) => {
   }
   // in our own folder: it is about the account, not about any project
   if (req.method === "GET" && req.url === "/quotas") return void quotas(tools, { cwd: DIR, env: CLEAN }).then((list) => answer(200, { quotas: list }));
-  if (req.method === "GET" && req.url === "/merge") return void answer(200, rules);
+  // it also says that what is asked too late is dropped: older ones did not do it
+  if (req.method === "GET" && req.url === "/merge") return void answer(200, { ...rules, deadlines: true });
+  // not in turn: it is asked for when something in the queue takes too long
+  if (req.method === "GET" && req.url === "/sessions") return void opened().then((list) => answer(200, { sessions: list }), (err) => answer(502, { error: said(err) }));
   const work = req.method === "POST" && Object.hasOwn(WORK, req.url ?? "") ? WORK[req.url!] : null;
   if (!work) return void answer(404, { error: "not found" });
   read(req)
-    .then((body) => inTurn(() => work(body)))
+    .then((body) =>
+      inTurn(() => {
+        if (tooLate(body)) throw new Refused(503, "it waited too long for its turn: nothing was done");
+        return work(body);
+      }),
+    )
     .then((out) => answer(200, out))
     .catch((err) => {
       if (err instanceof Refused || err instanceof NotMerged) return answer(err.status, { error: err.message });

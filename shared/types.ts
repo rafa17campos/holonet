@@ -171,6 +171,8 @@ export interface HealthItem {
   level: "ok" | "warn" | "bad";
   /** Last success (backups), expiry (keys, certificates) or last time it was not pending (reboots), epoch ms. */
   at: number | null;
+  /** When it was last in Prometheus (epoch ms), once it has been missing for a while: the rest is from then. */
+  goneSince?: number;
   /** What a disk reports, as counts of bad sectors. */
   disk?: { failing: boolean; reallocated: number; pending: number; years: number | null };
   /** Who issued a web certificate and the watched sites that serve it. */
@@ -184,6 +186,8 @@ export interface HostTrend {
   disk: (number | null)[];
   /** The filesystem that fills up first at the pace of the last two weeks. */
   forecast: { mount: string; days: number; gibPerDay: number } | null;
+  /** When there were last numbers for it; null when there are none: then not filling up is not known either. */
+  forecastAt: number | null;
 }
 
 export interface Trends {
@@ -458,7 +462,8 @@ export interface Job {
   kind: JobTask["kind"];
   /** "server1/webapp", "server1", or empty for all the updates. */
   subject: string;
-  status: "starting" | "open" | "failed" | "closed" | "ended";
+  /** checking: the launcher did not say whether it opened, and it is being looked into; unknown: nobody could say. */
+  status: "starting" | "checking" | "open" | "failed" | "unknown" | "closed" | "ended";
   state: SessionState | null;
   /** The session on claude.ai. */
   url: string | null;
@@ -473,6 +478,8 @@ export interface OpenPull {
   url: string;
   draft: boolean;
   author: string | null;
+  /** It comes from somebody's copy of the repository: who wrote it may have no rights here. */
+  fork: boolean;
   updatedAt: number;
   checks: PullRequest["checks"];
   /** It does not merge cleanly. */
@@ -485,6 +492,8 @@ export interface OpenPull {
   autoDelete: boolean;
   /** What merging it from here does; null when it cannot be done from here. */
   merge: "merges" | "deploys" | null;
+  /** It was asked to be merged from here and nobody has said how it went yet. */
+  merging?: true;
 }
 
 /** A pull request as it was when somebody said yes to merging it. */
@@ -495,12 +504,22 @@ export interface MergeRules {
   owners: string[];
   /** Repositories where a merge goes straight to production, as owner/name (into main) or owner/name#branch. */
   deploys: string[];
+  /** Also the pull requests that come from a fork. */
+  forks: boolean;
 }
 
 export interface Merged {
   merged: true;
   /** Why the branch is still there, if it is: asked to keep it, others build on it, it has newer commits, it is in a fork. */
-  branch: "deleted" | "kept" | "stacked" | "moved" | "fork" | "failed";
+  branch: "deleted" | "kept" | "stacked" | "moved" | "fork" | "failed" | "unknown";
+}
+
+/** What asking for a merge gets: done, or not known yet and to be followed by that number. */
+export type MergeAnswer = Merged | { checking: number };
+export interface MergeState {
+  state: "checking" | "merged" | "failed" | "unknown";
+  branch: Merged["branch"] | null;
+  error: string | null;
 }
 
 /** A git worktree left on the machine holonet runs on. */
@@ -512,6 +531,8 @@ export interface Worktree {
   title: string | null;
   session: string | null;
   pr: PullRequest | null;
+  /** GitHub has not said whether its branch has one. */
+  prUnknown?: boolean;
   /** What deleting it would free. */
   mb: number;
   usedAt: number | null;
@@ -573,7 +594,7 @@ export interface SourceStatus {
   off?: boolean;
 }
 
-export type SourceKey = "prometheus" | "grafana" | "sessions" | "routes" | "lan" | "github" | "quotas";
+export type SourceKey = "prometheus" | "grafana" | "sessions" | "routes" | "lan" | "github" | "quotas" | "launcher";
 
 export interface HoloState {
   generatedAt: number;

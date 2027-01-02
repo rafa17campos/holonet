@@ -34,15 +34,18 @@ const PLACES: { [K in keyof HoloState]: ((st: HoloState) => Told) | null } = {
   events: () => [{ tap: more("list:log"), says: ["task s3", "cron", "gamma"] }],
   strayAlerts: (st) => [{ tap: ['[data-pk="alerts"]'], says: st.strayAlerts.map((a) => a.name) }],
   lan: (st) => [{ tap: more("list:lan"), says: st.lan.map((d) => d.ip) }],
-  health: (st) => [{ tap: ['[data-pk="alerts"]', ".h-ok:not(.snoozed) summary"], says: st.health.map((i) => i.subject) }],
+  health: (st) => [{ tap: ['[data-pk="alerts"]', ".h-ok:not(.snoozed) summary"], says: [...st.health.map((i) => i.subject), "no data · data from 3h ago"] }],
   snoozed: (st) => [{ tap: ['[data-pk="alerts"]', ".snoozed summary"], says: st.snoozed.map((s) => s.subject) }],
-  pulls: (st) => [{ tap: ['[data-pk="sessions"]'], says: st.pulls.map((p) => p.title) }],
+  pulls: (st) => [
+    { tap: ['[data-pk="sessions"]'], says: [...st.pulls.map((p) => p.title), "bob · from a fork"] },
+    { tap: [HOME], says: ["Tidy up · alice"] },
+  ],
   worktrees: (st) => [
-    { tap: ['[data-pk="sessions"]', '[data-wt="spare"] summary', '[data-wt="rest"] summary'], says: st.worktrees.map((w) => w.path) },
+    { tap: ['[data-pk="sessions"]', '[data-wt="spare"] summary', '[data-wt="rest"] summary'], says: [...st.worktrees.map((w) => w.path), "PR not known"] },
     { tap: [HOME, '.pk-card[data-page="view:worktrees"]'], says: st.worktrees.map((w) => w.path) },
   ],
   quotas: () => [{ tap: [HOME], says: ["Claude", "92%", "40%", "12 points over an even pace", "17 points under", "Codex", "please log in"] }],
-  sources: () => [{ tap: more("view:sources"), says: ["Prometheus", "Grafana", "Sessions", "Public sites", "LAN", "GitHub", "HTTP 401", "answering", "not set up"] }],
+  sources: () => [{ tap: more("view:sources"), says: ["Prometheus", "Grafana", "Sessions", "Public sites", "LAN", "GitHub", "Launcher", "HTTP 401", "answering", "not set up"] }],
 };
 
 let browser: Browser;

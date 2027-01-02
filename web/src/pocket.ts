@@ -14,7 +14,7 @@ import { viewPage, viewTitle } from "./consoleviews.ts";
 import { gaugeLevel, memNormal } from "./levels.ts";
 import { lowQuotaTexts, nextJobText, quotasHtml } from "./quotas.ts";
 import { mergeButton } from "./mergeview.ts";
-import { pullLink, pullNotes, pullsHtml, size, spareMb, worktreesChip, worktreesHtml } from "./repos.ts";
+import { pullAuthor, pullLink, pullNotes, pullsHtml, size, spareMb, worktreesChip, worktreesHtml } from "./repos.ts";
 import { newLanDevices } from "./landevices.ts";
 import type { Nav } from "./nav.ts";
 import type { Panel } from "./panel.ts";
@@ -139,7 +139,7 @@ export class PocketView {
       ...u.ailing.map((i) => card(i.level === "bad" ? "bad" : "warn", i.host ? `h:${i.host}` : null, `${healthKind(i)}: ${i.subject}`, healthText(i))),
       ...u.filling.map((f) => card("warn", `h:${f.host}`, `${f.host}: ${t("diskSoon").replace("{d}", String(f.days))}`, f.mount)),
       ...(st.routes.some((r) => r.blocked) ? [card("warn", "g", t("sitesBlocked"), t("blockadeHint"))] : []),
-      ...waitingPulls(st).map((p) => `<article class="pk-card warn"><strong>${pullLink(p, `${p.repo.split("/")[1]} #${p.number}`)}</strong><p>${esc(p.title)} · ${pullNotes(p).join(" · ")}</p>${mergeButton(p, st)}</article>`),
+      ...waitingPulls(st).map((p) => `<article class="pk-card warn"><strong>${pullLink(p, `${p.repo.split("/")[1]} #${p.number}`)}</strong><p>${esc(p.title)} · ${pullAuthor(p)} · ${pullNotes(p).join(" · ")}</p>${mergeButton(p, st)}</article>`),
       ...lowQuotaTexts(st).map((q) => card("warn", "q", q.title, q.note)),
       ...u.fresh.map((d) => card("warn", `l:${d.mac}`, t("lanNewChip").replace(/^./, (c) => c.toUpperCase()), `${d.names[0] ?? d.brand ?? ""} ${d.ip}`.trim())),
       ...(worktreesChip(st) ? [leads("warn", viewPage("worktrees"), `${size(spareMb(st.worktrees))} ${t("wtChip")}`, t("wtSpare"))] : []),

@@ -11,10 +11,10 @@ import { makePatch, stableKey } from "./patch.ts";
 import { applyHook, loadHookSessions } from "./sessions.ts";
 import { loadSettings, movesToken, saveSettings, settings, validateSettings } from "./settings.ts";
 import { notify } from "./telegram.ts";
-import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, viaGithub, refreshLan, refreshPlans, refreshRoutes, refreshSessions, snapshot, snoozeNow } from "./state.ts";
+import { currentSessions, digestSince, loadEvents, loadLan, refreshHealth, refreshInfra, viaGithub, refreshLan, refreshLauncher, refreshPlans, refreshRoutes, refreshSessions, restartPrometheus, restoreHealth, snapshot, snoozeNow } from "./state.ts";
 import { refreshPrs, refreshPulls } from "./github.ts";
-import { closeJob, jobs, launch, settleJobs } from "./jobs.ts";
-import { mergePull } from "./merge.ts";
+import { closeJob, jobs, launch, resumeJobs, settleJobs } from "./jobs.ts";
+import { mergePull, mergeState, resumeMerges, settleMerges } from "./merge.ts";
 import { JobError, launcherReady } from "./launcher.ts";
 import { wake } from "./snooze.ts";
 import { refreshTrends, trends } from "./trends.ts";
@@ -223,7 +223,7 @@ async function handleJobs(req: IncomingMessage, res: ServerResponse, url: string
     if (url === "/api/merge") {
       const done = await mergePull(who, body, siteOf(req));
       push();
-      return json(req, res, 200, done);
+      return json(req, res, "checking" in done ? 202 : 200, done);
     }
     if (url === "/api/jobs/close") {
       await closeJob(who, body.id);
@@ -284,6 +284,7 @@ async function handleSettings(req: IncomingMessage, res: ServerResponse): Promis
   // refresh what depends on what changed, then tell every open page
   const changed = (k: keyof typeof before) => JSON.stringify(before[k]) !== JSON.stringify(result.settings[k]);
   const jobs: Promise<void>[] = [];
+  if (changed("prometheusUrl")) restartPrometheus();
   if (changed("hosts") || changed("prometheusUrl") || changed("grafanaUrl") || changed("extraUnits") || changed("factions")) jobs.push(refreshInfra(), refreshHealth(), refreshTrends());
   if (changed("routes")) jobs.push(refreshRoutes());
   if (changed("localHost")) refreshSessions();
@@ -443,6 +444,11 @@ function route(req: IncomingMessage, res: ServerResponse): void {
   if (reading && !who) return;
   if (who && url === "/api/account") return json(req, res, 200, account(who, hostName(req)));
   if (who && url === "/api/jobs") return who.role === "owner" ? json(req, res, 200, { ready: launcherReady(), passkey: passkeyHere(who.user, hostName(req)), jobs: jobs() }) : json(req, res, 403, { error: "only an owner can do that" });
+  if (who && url.startsWith("/api/merge?")) {
+    if (who.role !== "owner") return json(req, res, 403, { error: "only an owner can do that" });
+    const state = mergeState(Number(new URL(url, "http://x").searchParams.get("id")));
+    return state ? json(req, res, 200, state) : json(req, res, 404, { error: "not found" });
+  }
   if (req.method === "GET" && url === "/api/state") return json(req, res, 200, snapshot());
   if (req.method === "GET" && url === "/api/stream") return openStream(req, res);
   if (req.method === "GET" && url === "/api/trends") return json(req, res, 200, trends());
@@ -552,7 +558,8 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 loadSettings();
 // opens it, and takes in the files of older versions
 backupDb();
-settleJobs();
+resumeJobs();
+resumeMerges();
 setInterval(() => {
   try {
     backupDb();
@@ -562,6 +569,7 @@ setInterval(() => {
 }, 86400_000);
 loadEvents();
 loadHookSessions();
+restoreHealth();
 loop(refreshSessions, 3_000);
 loop(refreshInfra, CONFIG.refreshMs);
 loop(refreshRoutes, CONFIG.routeRefreshMs);
@@ -570,6 +578,9 @@ loop(refreshTrends, CONFIG.trendsRefreshMs, 3_000);
 loop(() => viaGithub("sessions", () => refreshPrs(currentSessions())), CONFIG.prRefreshMs, 5_000);
 loop(() => viaGithub("pulls", refreshPulls), CONFIG.pullsRefreshMs, 4_000);
 loop(refreshWorktrees, CONFIG.worktreesRefreshMs, 20_000);
+loop(settleMerges, CONFIG.settleMs);
+loop(settleJobs, CONFIG.settleMs);
+loop(refreshLauncher, CONFIG.refreshMs);
 loop(refreshPlans, CONFIG.quotasRefreshMs, 6_000);
 loadLan();
 // the scan is gentle but not free: let the rest settle first

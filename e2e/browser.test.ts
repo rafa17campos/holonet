@@ -36,10 +36,11 @@ const prometheus = createServer((req, res) => {
   res.writeHead(failing ? 503 : 200, { "Content-Type": "application/json" }).end(JSON.stringify({ status: "success", data: { result } }));
 });
 
-/** A launcher that only knows of quotas: one about to run out, one that never answered and one with plenty left. */
+/** A launcher with little more than quotas: one about to run out, one that never answered and one with plenty left. */
 const launcher = createServer((req, res) => {
   const quotas = [{ tool: "claude", limits: [{ scope: null, hours: 5, left: 0.08, resetsAt: Date.now() + 3600_000 }, { scope: null, hours: 168, left: 0.6, resetsAt: Date.now() + 84 * 3600_000 }] }, { tool: "codex", error: "please log in" }, { tool: "agy", limits: [{ scope: "Gemini", hours: 168, left: 0.7, resetsAt: Date.now() + 42 * 3600_000 }] }];
-  res.writeHead(req.url === "/quotas" ? 200 : 404).end(JSON.stringify(req.url === "/quotas" ? { quotas } : { error: "not found" }));
+  const out = req.url === "/quotas" ? { quotas } : req.url === "/merge" ? { owners: [], deploys: [], forks: false, deadlines: true } : null;
+  res.writeHead(out ? 200 : 404).end(JSON.stringify(out ?? { error: "not found" }));
 });
 
 const machine = (id: string): HostSettings => ({ id, role: { es: "", en: "" }, place: null, lanIp: null, nodeJob: id, winJob: null, ohmJob: null, wudWatcher: id === "alpha" ? id : null, diskMount: null, memNormal: null });

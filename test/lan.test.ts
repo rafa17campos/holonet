@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { test } from "node:test";
-import { httpGet, sshBanner, tlsCert } from "../server/lan.ts";
+import { httpGet, sshBanner, titleOf, tlsCert } from "../server/lan.ts";
 
 async function withDevice(talk: (s: Socket) => void, run: (port: number) => Promise<void>): Promise<void> {
   const open = new Set<Socket>();
@@ -52,3 +52,12 @@ test("headers that never end are cut", () =>
   withDevice((s) => drip(s, "x", "HTTP/1.1 200 OK\r\nX-A: "), (port) => assert.rejects(within(2000, httpGet(`http://127.0.0.1:${port}/`, 200)))));
 
 test("a TLS port that says nothing useful is given up on", () => withDevice((s) => drip(s, "\x16"), async (port) => assert.equal(await within(1500, tlsCert("127.0.0.1", port, 300)), null)));
+
+test("the title of a page, at once however odd the page is", () => {
+  assert.equal(titleOf('<html><TITLE lang="en">\n My  router &amp; co </TITLE>'), "My router & co");
+  assert.equal(titleOf("<title></title>"), null);
+  assert.equal(titleOf("<h1>none</h1>"), null);
+  const from = performance.now();
+  assert.equal(titleOf("<title".repeat(40_000)), null);
+  assert.ok(performance.now() - from < 200);
+});

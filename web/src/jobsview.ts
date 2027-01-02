@@ -106,15 +106,15 @@ export class JobsView {
 
   private row(j: Job): string {
     const live = j.status === "open";
-    const state = live && j.state ? tSessionState(j.state) : t(({ open: "jobStarting", starting: "jobStarting", failed: "jobFailed", closed: "jobClosed", ended: "jobEnded" } as const)[j.status]);
-    return `<li><div class="grow"><strong>#${j.id} ${esc(this.name(j.kind, j.subject))}</strong><small${j.status === "failed" ? ' class="bad-text"' : ""}>${esc(state)}${j.error ? `: ${esc(j.error)}` : ""} · ${esc(ago(j.at))}</small></div>
+    const state = live && j.state ? tSessionState(j.state) : t(({ open: "jobStarting", starting: "jobStarting", checking: "jobChecking", failed: "jobFailed", unknown: "jobUnknown", closed: "jobClosed", ended: "jobEnded" } as const)[j.status]);
+    return `<li><div class="grow"><strong>#${j.id} ${esc(this.name(j.kind, j.subject))}</strong><small${j.status === "failed" || j.status === "unknown" ? ' class="bad-text"' : ""}>${esc(state)}${j.error && j.status !== "checking" ? `: ${esc(j.error)}` : ""} · ${esc(ago(j.at))}</small></div>
       ${j.url ? `<a class="btn small" href="${esc(j.url)}" target="_blank" rel="noreferrer">${esc(t("jobOpen"))}</a>` : ""}${live ? `<button class="btn small" data-end="${j.id}">${esc(t("accClose"))}</button>` : ""}</li>`;
   }
 
   private draw(): void {
     const task = this.task;
     const subject = !task || task.kind === "updates" ? "" : task.kind === "alert" ? task.host : `${task.host}/${task.name}`;
-    const same = task && this.jobs.find((j) => j.kind === task.kind && j.subject === subject && (j.status === "open" || j.status === "starting"));
+    const same = task && this.jobs.find((j) => j.kind === task.kind && j.subject === subject && (j.status === "open" || j.status === "starting" || j.status === "checking"));
     const main = !task || this.opened
       ? ""
       : same && !this.busy
@@ -125,9 +125,16 @@ export class JobsView {
             ? `<p class="hint">${esc(t("jobNoLauncher"))}</p>`
             : `<p>${esc(t("jobWhat"))}</p><button class="btn primary" data-launch ${this.busy ? "disabled" : ""}>${esc(t("jobConfirm"))}</button>`;
     const mine = this.jobs.find((j) => j.id === this.opened);
+    const how = !mine
+      ? ""
+      : mine.status === "checking"
+        ? `<p>${esc(t("jobCheckingLong"))}</p>`
+        : mine.status === "failed" || mine.status === "unknown"
+          ? `<p class="bad-text">${esc(t(mine.status === "failed" ? "jobFailed" : "jobUnknown"))}${mine.error ? `: ${esc(mine.error)}` : ""}</p>`
+          : `<p>${esc(t("jobDone"))}</p>${mine.url ? `<a class="btn primary" href="${esc(mine.url)}" target="_blank" rel="noreferrer">${esc(t("jobOpen"))}</a>` : `<p class="hint">${esc(t("jobStarting"))}</p>`}`;
     this.dlg.innerHTML = `<div class="legend-card"><button class="close" aria-label="${esc(t("close"))}">✕</button><h2>${esc(t("jobTitle"))}</h2>
       ${task ? `<p><b>${esc(this.name(task.kind, subject))}</b></p>` : ""}${main}
-      ${mine ? `<p>${esc(t("jobDone"))}</p>${mine.url ? `<a class="btn primary" href="${esc(mine.url)}" target="_blank" rel="noreferrer">${esc(t("jobOpen"))}</a>` : `<p class="hint">${esc(t("jobStarting"))}</p>`}` : ""}
+      ${how}
       <p class="f-status${this.status?.bad ? " bad" : ""}" role="status">${esc(this.status?.text ?? "")}</p>
       ${this.jobs.length ? `<h3>${esc(t("jobRecent"))}</h3><ul>${this.jobs.slice(0, 8).map((j) => this.row(j)).join("")}</ul>` : task ? "" : `<p class="hint">${esc(t("jobNone"))}</p>`}</div>`;
   }
