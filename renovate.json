@@ -2,10 +2,18 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended",
-    ":separateMajorReleases"
+    ":separateMajorReleases",
+    "helpers:pinGitHubActionDigestsToSemver"
   ],
   "minimumReleaseAge": "3 days",
   "packageRules": [
+    {
+      "description": "Base images by digest; not the images of deploy/docker-compose.yml, which follow main",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "pinDigests": true
+    },
     {
       "description": "Group all non-major updates",
       "matchUpdateTypes": [

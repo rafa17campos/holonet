@@ -1,5 +1,5 @@
 # holonet: build the web client, then run the server with Node's type stripping.
-FROM node:26.15.1-alpine3.24 AS web
+FROM node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f AS web
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -8,7 +8,7 @@ COPY --chown=1000:1000 shared ./shared
 COPY web ./web
 RUN npx vite build web
 
-FROM node:26.15.1-alpine3.24
+FROM node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f
 # Pick up Alpine security fixes released after the base image, and drop npm:
 # the server has no dependencies, and npm's bundled packages only add findings.
 RUN apk upgrade --no-cache \
