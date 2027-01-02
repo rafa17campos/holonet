@@ -51,5 +51,5 @@ test("what the row of a reboot says", () => {
   const row = (level: "ok" | "warn", at: number | null) => healthText({ id: "r", kind: "reboot", host: null, subject: "server1", level, at });
   assert.equal(row("ok", null), "not needed");
   assert.equal(row("warn", null), "pending");
-  assert.match(row("warn", Date.now() - 3 * DAY), /^pending \(it was not 3\s?d.* ago\)$/);
+  assert.match(row("warn", Date.now() - 3 * DAY), /^pending since 3\s?d.* ago$/);
 });
